@@ -47,7 +47,15 @@ class UILifecycleTests(unittest.TestCase):
         self.assertLessEqual(3+8+2+205+3+5,230)
         release=workflow.split('  release:\n',1)[1]
         build=workflow.split('  build:\n',1)[1].split('  release:\n',1)[0]
-        self.assertIn('needs: [native, uikit, build]',release)
+        required=re.findall(r'^    needs: \[([^\]]+)\]$',release,re.M)
+        self.assertEqual(len(required),1)
+        self.assertEqual([item.strip() for item in required[0].split(',')],['native','uikit','image-framework','build'])
+        framework=workflow.split('  image-framework:\n',1)[1].split('  collection:\n',1)[0]
+        matrix=workflow.split('  image-sdk-matrix:\n',1)[1].split('  image-framework:\n',1)[0]
+        self.assertIn('if: inputs.native_only != true',matrix)
+        self.assertIn('needs: image-sdk-matrix',framework)
+        self.assertIn('fail-fast: false',framework)
+        self.assertIn('fromJSON(needs.image-sdk-matrix.outputs.matrix)',framework)
         self.assertNotIn('    needs:',build)
         upload=uikit.split('uses: actions/upload-artifact@v4',1)[1]
         self.assertNotIn('.xcresult',upload)
