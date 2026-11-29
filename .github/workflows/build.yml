@@ -20,6 +20,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  image-sdk-matrix:
+    name: 固定图片 SDK 实现族
+    if: inputs.native_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证来源判定与精准红绿编排
+        run: |
+          python3 tests/run_image_framework_source_tests.py
+          python3 tests/test_image_framework_orchestration.py
+      - id: matrix
+        run: echo "value=$(python3 tests/run_image_framework_tests.py --matrix)" >> "$GITHUB_OUTPUT"
+
+  image-framework:
+    name: 动态图片框架 ${{ matrix.version }} 真实行为
+    needs: image-sdk-matrix
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.image-sdk-matrix.outputs.matrix) }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 获取固定官方 SDK
+        uses: actions/checkout@v4
+        with:
+          repository: SDWebImage/SDWebImage
+          ref: ${{ matrix.revision }}
+          path: tmp/image-sdk-upstream
+          persist-credentials: false
+      - name: 准备 XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: 生产来源红例及完整清理限写恢复
+        timeout-minutes: 43
+        run: python3 tests/run_image_framework_tests.py --version "${{ matrix.version }}" --sdk-source tmp/image-sdk-upstream
+      - name: 保存真实框架回归
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-framework-${{ matrix.version }}
+          path: |
+            tmp/image-framework-results/${{ matrix.version }}/*.log
+            tmp/image-framework-results/${{ matrix.version }}/summary.json
+            tmp/image-framework-results/${{ matrix.version }}/red/Results.xcresult
+            tmp/image-framework-results/${{ matrix.version }}/green/Results.xcresult
+          if-no-files-found: error
+
   collection:
     name: 集中采集真实脚本与干净目录回归
     runs-on: ubuntu-latest
@@ -244,7 +299,7 @@ jobs:
 
   release:
     name: 发布可下载测试包
-    needs: [native, uikit, build]
+    needs: [native, uikit, image-framework, build]
     if: inputs.native_only != true && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 5

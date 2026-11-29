@@ -3,6 +3,7 @@
 #import "AxsCacheKeeperImageWriteObservation.h"
 #import "AxsCacheKeeperImageLegacySource.h"
 #import "AxsCacheKeeperImageRuntimeSource.h"
+#import "AxsCacheKeeperImageFrameworkSource.h"
 #import "AxsCacheKeeperPolicy.h"
 #import "AxsCacheKeeperCleanupRules.h"
 #import <objc/runtime.h>
@@ -267,7 +268,10 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
     AxsCacheKeeperImageContract contract=AxsCacheKeeperImageContractUnknown;
     const void *sourceImplementations[AxsCacheKeeperImageMethodCount]={NULL};
     BOOL framework=[bundle.bundlePath.pathExtension isEqual:@"framework"] && [bundle.bundlePath.lastPathComponent isEqual:@"SDWebImage.framework"];
-    if (framework && [@[@"5.15.5",@"5.21.7"] containsObject:version]) {source=@"frameworkVersion";contract=AxsCacheKeeperImageContractModern;}
+    if (framework && [version isKindOfClass:NSString.class] &&
+        AxsCacheKeeperImageFrameworkVersionSupported(version.UTF8String,[version lengthOfBytesUsingEncoding:NSUTF8StringEncoding])) {
+        source=@"frameworkVersion";contract=AxsCacheKeeperImageContractModern;
+    }
     else if (AxsCacheKeeperImageKnownUUID(info.dli_fbase)) {source=@"imageUUID";contract=AxsCacheKeeperImageContractModern;}
     else {
         for (NSUInteger index=0;index<AxsCacheKeeperImageMethodCount;index++) {

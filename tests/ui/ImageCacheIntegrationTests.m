@@ -209,7 +209,10 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
         void (^barrier)(void)=test.contextBarrier;if (barrier) barrier();
         @synchronized(test) {test.contextReads++;return [test.context copy] ?: @{};}
     } observer:nil];
-    [self.engine usePinnedSDKForIntegrationTests];[self.engine startObserving];[self axs_cachekeeper_refresh];
+#if !AXS_CACHEKEEPER_IMAGE_FRAMEWORK_TESTING
+    [self.engine usePinnedSDKForIntegrationTests];
+#endif
+    [self.engine startObserving];[self axs_cachekeeper_refresh];
 }
 - (void)tearDown {
     self.contextBarrier=nil;[self.engine setObserver:nil];
@@ -266,6 +269,50 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     XCTAssertNotNil(axs_cachekeeper_image_cache_projection(self.engine.receipt));
 }
 - (NSData *)axs_cachekeeper_payload {return [@"owned image-cache fixture" dataUsingEncoding:NSUTF8StringEncoding];}
+#if AXS_CACHEKEEPER_IMAGE_FRAMEWORK_TESTING
+- (void)testFrameworkSourceAdmissionWithoutPinnedContract {
+    NSDictionary *check=self.engine.receipt[@"discoveryCheck"];
+    // This assertion is also run against the released source. A build/ABI/loader failure
+    // is not the expected RED: the runner requires source/unknownSource explicitly.
+    XCTAssertEqualObjects(check[@"source"],@"frameworkVersion",@"reviewed dynamic framework admission: %@",check);
+    if (![check[@"source"] isEqual:@"frameworkVersion"]) return;
+    XCTAssertEqualObjects(check[@"imageKind"],@"framework");
+    XCTAssertEqualObjects(check[@"stage"],@"complete");
+    XCTAssertEqualObjects(check[@"failure"],@"none");
+    XCTAssertEqualObjects([NSBundle bundleForClass:SDImageCache.class].infoDictionary[@"CFBundleShortVersionString"],
+        [NSBundle bundleForClass:self.class].infoDictionary[@"CacheKeeperSDKVersion"]);
+}
+- (void)testFrameworkMetadataRejectsNonStringAndEmbeddedNull {
+    NSBundle *sdkBundle=[NSBundle bundleForClass:SDImageCache.class];
+    NSString *version=sdkBundle.infoDictionary[@"CFBundleShortVersionString"];
+    const unichar suffix[]={0,'x'};
+    NSString *embedded=[version stringByAppendingString:[NSString stringWithCharacters:suffix length:2]];
+    Method method=class_getInstanceMethod(NSBundle.class,@selector(infoDictionary));
+    IMP original=method_getImplementation(method);
+    for (id invalid in @[@1,@[],@{},embedded,NSNull.null]) {
+        __block NSUInteger observations=0;
+        IMP replacement=imp_implementationWithBlock(^NSDictionary *(NSBundle *receiver) {
+            NSDictionary *value=((id (*)(id,SEL))original)(receiver,@selector(infoDictionary));
+            if (receiver!=sdkBundle) return value;
+            observations++;NSMutableDictionary *changed=[value mutableCopy];
+            if (invalid==NSNull.null) [changed removeObjectForKey:@"CFBundleShortVersionString"];
+            else changed[@"CFBundleShortVersionString"]=invalid;
+            return changed;
+        });
+        method_setImplementation(method,replacement);
+        @try {
+            AxsCacheKeeperImageCache *probe=[[AxsCacheKeeperImageCache alloc] initWithContextProvider:nil observer:nil];
+            NSDictionary *check=[probe discoveryDiagnosticsForIntegrationTests];
+            XCTAssertEqualObjects(check[@"source"],@"rejected");
+            XCTAssertEqualObjects(check[@"failure"],@"unknownSource");
+            XCTAssertGreaterThan(observations,0u);
+        } @finally {
+            method_setImplementation(method,original);XCTAssertTrue(imp_removeBlock(replacement));
+        }
+    }
+    XCTAssertEqualObjects([self.engine discoveryDiagnosticsForIntegrationTests][@"source"],@"frameworkVersion");
+}
+#endif
 - (void)testDiscoveryReceiptContainsCompleteContractWithoutOwnerClaims {
     NSDictionary *check=self.engine.receipt[@"discoveryCheck"];
     XCTAssertNotNil(axs_cachekeeper_image_discovery_projection(check));
@@ -284,9 +331,15 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     NSDictionary *check=[probe discoveryDiagnosticsForIntegrationTests];
     XCTAssertNotNil(axs_cachekeeper_image_discovery_projection(check));
     XCTAssertEqualObjects(check[@"classMask"],@15);
+#if AXS_CACHEKEEPER_IMAGE_FRAMEWORK_TESTING
+    XCTAssertEqualObjects(check[@"stage"],@"complete");
+    XCTAssertEqualObjects(check[@"source"],@"frameworkVersion");
+    XCTAssertEqualObjects(check[@"failure"],@"none");
+#else
     XCTAssertEqualObjects(check[@"stage"],@"source");
     XCTAssertEqualObjects(check[@"source"],@"rejected");
     XCTAssertEqualObjects(check[@"failure"],@"unknownSource");
+#endif
     XCTAssertEqualObjects(check[@"methodIndex"],@0);
     XCTAssertEqual(class_getMethodImplementation(SDImageCache.class,selector),before);
 }
