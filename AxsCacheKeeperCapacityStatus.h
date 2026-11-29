@@ -362,25 +362,48 @@ static inline BOOL axs_cachekeeper_capacity_same_file(const struct stat *a,const
         a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec &&
         a->st_ctimespec.tv_sec==b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec==b->st_ctimespec.tv_nsec;
 }
-static inline id axs_cachekeeper_capacity_read_plist(NSString *folder,NSString *name,NSUInteger limit,NSError **error) {
-    if (error) *error=nil;
-    int directory=axs_cachekeeper_open_directory(folder);if (directory<0) {axs_cachekeeper_capacity_io_error(error,errno);return nil;}
-    int fd=openat(directory,name.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
-    if (fd<0) {int code=errno;close(directory);axs_cachekeeper_capacity_io_error(error,code);return nil;}
-    struct stat before,after,path,parent,parentPath;id result=nil;
-    if (fstat(directory,&parent)) {close(fd);close(directory);axs_cachekeeper_capacity_io_error(error,EIO);return nil;}
-    if (fstat(fd,&before) || !S_ISREG(before.st_mode) || before.st_size<=0 || (uint64_t)before.st_size>limit) axs_cachekeeper_capacity_io_error(error,EINVAL);
-    else {
-        NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];NSUInteger readBytes=0;BOOL ok=YES;
-        while (readBytes<data.length) {ssize_t count=read(fd,(char *)data.mutableBytes+readBytes,data.length-readBytes);if (count<0 && errno==EINTR) continue;if (count<=0) {ok=NO;break;}readBytes+=(NSUInteger)count;}
-        char extra;ssize_t count;do {count=read(fd,&extra,1);} while (count<0 && errno==EINTR);
-        ok=ok && count==0 && !fstat(fd,&after) && !fstatat(directory,name.fileSystemRepresentation,&path,AT_SYMLINK_NOFOLLOW) &&
-            !lstat(folder.fileSystemRepresentation,&parentPath) && S_ISDIR(parentPath.st_mode) && parent.st_dev==parentPath.st_dev && parent.st_ino==parentPath.st_ino &&
-            axs_cachekeeper_capacity_same_file(&before,&after) && axs_cachekeeper_capacity_same_file(&before,&path);
-        if (ok) result=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nil error:error];
-        else axs_cachekeeper_capacity_io_error(error,ESTALE);
+// Optional metadata describes this exact FD read, never a second pathname source.
+static inline id axs_cachekeeper_capacity_read_plist_details(NSString *folder,NSString *name,NSUInteger limit,NSError **error,NSDictionary **details) {
+    if (error) *error=nil;if (details) *details=nil;
+    int directory=axs_cachekeeper_open_directory(folder),fd=-1;id result=nil;
+    NSString *reason=@"none";NSUInteger consumed=0;long long fileSize=-1;int code=0;
+    struct stat before,after,path,parent,parentPath;
+    if(directory<0){code=errno;reason=@"directoryOpen";goto finish;}
+    fd=openat(directory,name.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0){code=errno;reason=code==ENOENT ? @"missing" : code==ELOOP ? @"symbolicLink" : @"fileOpen";goto finish;}
+    if(fstat(directory,&parent)){code=errno;reason=@"directoryStat";goto finish;}
+    if(fstat(fd,&before)){code=errno;reason=@"fileStat";goto finish;}
+    fileSize=before.st_size;
+    if(!S_ISREG(before.st_mode)){code=EINVAL;reason=@"notRegular";goto finish;}
+    if(before.st_size<=0){code=EINVAL;reason=@"empty";goto finish;}
+    if((uint64_t)before.st_size>limit){code=EINVAL;reason=@"sizeLimit";goto finish;}
+    {
+        NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];
+        while(consumed<data.length){ssize_t count=read(fd,(char *)data.mutableBytes+consumed,data.length-consumed);
+            if(count<0 && errno==EINTR)continue;
+            if(count<0){code=errno;reason=@"readFailed";goto finish;}
+            if(!count){code=ESTALE;reason=@"changedDuringRead";goto finish;}consumed+=(NSUInteger)count;
+        }
+        char extra;ssize_t count;do {count=read(fd,&extra,1);} while(count<0 && errno==EINTR);
+        if(count>0)consumed++;
+        if(count<0){code=errno;reason=@"readFailed";goto finish;}
+        if(count || fstat(fd,&after) || fstatat(directory,name.fileSystemRepresentation,&path,AT_SYMLINK_NOFOLLOW) ||
+           lstat(folder.fileSystemRepresentation,&parentPath) || !S_ISDIR(parentPath.st_mode) || parent.st_dev!=parentPath.st_dev || parent.st_ino!=parentPath.st_ino ||
+           !axs_cachekeeper_capacity_same_file(&before,&after) || !axs_cachekeeper_capacity_same_file(&before,&path)) {
+            code=ESTALE;reason=@"changedDuringRead";goto finish;
+        }
+        result=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nil error:error];
+        if(!result)reason=@"invalidPlist";
     }
-    close(fd);close(directory);return result;
+finish:
+    if(fd>=0 && close(fd) && !code){code=errno;reason=@"closeFailed";result=nil;}
+    if(directory>=0 && close(directory) && !code){code=errno;reason=@"closeFailed";result=nil;}
+    if(code)axs_cachekeeper_capacity_io_error(error,code);
+    if(details)*details=@{@"reason":reason,@"readBytes":@(consumed),@"fileBytes":@(fileSize),@"byteLimit":@(limit)};
+    return result;
+}
+static inline id axs_cachekeeper_capacity_read_plist(NSString *folder,NSString *name,NSUInteger limit,NSError **error) {
+    return axs_cachekeeper_capacity_read_plist_details(folder,name,limit,error,NULL);
 }
 static inline BOOL axs_cachekeeper_capacity_atomic_write(NSDictionary *record,NSString *folder,NSString *name,NSUInteger limit,NSError **error) {
     if (error) *error=nil;NSData *data=[NSPropertyListSerialization dataWithPropertyList:record format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];

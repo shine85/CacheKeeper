@@ -24,10 +24,10 @@ def main():
         output=Path(workspace)
         flags=['xcrun','clang','-fobjc-arc','-fblocks','-Wall','-Wextra','-Werror=format','-Werror=implicit-function-declaration',
             '-DAXS_CACHEKEEPER_HOST_CLIENT_ONLY=1','-DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1',
-            '-I'+str(root),'-I'+str(root/'tests/include'),'-I'+str(source/'tools/diagnose'),'-framework','Foundation']
+            '-I'+str(root),'-I'+str(root/'tests'),'-I'+str(root/'tests/include'),'-I'+str(source/'tools/diagnose'),'-framework','Foundation']
         dependencies=[source/'tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m']+[root/name for name in (
             'AxsCacheKeeperCapacityService.m','AxsCacheKeeperCapacity.m','AxsCacheKeeperScanTask.m','AxsCacheKeeperDirectories.m',
-            'AxsCacheKeeperInstallation.m','AxsCacheKeeperHostEvidence.m','AxsCacheKeeperOperationInfo.m')]
+            'AxsCacheKeeperInstallation.m','AxsCacheKeeperHostEvidence.m','AxsCacheKeeperOperationInfo.m','AxsCacheKeeperReceipts.m')]
         fixture=output/'fixture';fixture.mkdir()
         old=subprocess.run(['git','show','d05e5ef4383e0d729795a292031ca8782f1ac917:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],cwd=root,capture_output=True,check=True,timeout=15).stdout
         import hashlib,re
@@ -64,6 +64,32 @@ def main():
         tests=output/'tests'
         subprocess.run(flags+[str(source/'tests/standalone_diagnostics_tests.m')]+list(map(str,dependencies))+['-o',str(tests)],check=True,timeout=60)
         subprocess.run([str(tests),str(fixture)],check=True,timeout=60)
+        reader=output/'reader'
+        subprocess.run(flags+[str(source/'tests/standalone_reader_tests.m'),'-o',str(reader)],check=True,timeout=60)
+        reader_home=output/'reader-home';reader_home.mkdir()
+        subprocess.run([str(reader),str(reader_home)],check=True,timeout=30)
+        coverage=output/'coverage'
+        subprocess.run(flags+[str(source/'tests/standalone_coverage_tests.m')]+list(map(str,dependencies))+['-o',str(coverage)],check=True,timeout=60)
+        for scenario in ('saved','large-auto','process','single-run','ready','budget'):
+            home=output/('coverage-'+scenario);home.mkdir()
+            subprocess.run([str(coverage),scenario,str(home)],check=True,timeout=60)
+        # Compile only the system-call boundary under the test name; use the actual atomic writer.
+        failed_core=output/'failed-core.o'
+        subprocess.run(flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-c',str(dependencies[0]),'-o',str(failed_core)],check=True,timeout=60)
+        failure=output/'output-failure'
+        subprocess.run(flags+[str(source/'tests/standalone_output_failure_tests.m'),str(failed_core)]+list(map(str,dependencies[1:]))+['-o',str(failure)],check=True,timeout=60)
+        failure_home=output/'output-failure-home';failure_home.mkdir()
+        subprocess.run([str(failure),str(failure_home)],check=True,timeout=60)
+        old_coverage=subprocess.run(['git','show','adc83634f0d0038f086bdefb82e1095dba6d4a14:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],cwd=root,capture_output=True,check=True,timeout=15).stdout
+        assert hashlib.sha256(old_coverage).hexdigest()=='b12e3092acc7d11535bb8f7ddbc80d77deea0d897305117c92f5449f39fcf564'
+        coverage_source=output/'coverage-before.m';coverage_source.write_bytes(old_coverage)
+        coverage_red=output/'coverage-red'
+        subprocess.run(flags+['-DAXS_CACHEKEEPER_COVERAGE_BASELINE=1',str(source/'tests/standalone_coverage_tests.m'),str(coverage_source)]+list(map(str,dependencies[1:]))+['-o',str(coverage_red)],check=True,timeout=60)
+        for scenario,message in [('saved','all 126 configured apps are covered in one invocation'),('large-auto','valid large cleanup receipt remains readable through compact projection')]:
+            home=output/('coverage-red-'+scenario);home.mkdir()
+            result=subprocess.run([str(coverage_red),scenario,str(home)],capture_output=True,text=True,timeout=60)
+            assert result.returncode==1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$',result.stderr,re.MULTILINE)==['FAIL: standalone: '+message],result.stdout+result.stderr
+            print('PASS: fixed 233.1 standalone coverage RED '+scenario)
         cli=output/'ckdiagnose'
         subprocess.run(flags+[str(source/'tools/diagnose/main.m')]+list(map(str,dependencies))+['-o',str(cli)],check=True,timeout=60)
         reports=output/'reports';reports.mkdir()
@@ -79,6 +105,8 @@ def main():
         while data['state']=='running' and time.monotonic()<deadline:
             time.sleep(.1);data=json.loads(report.read_text())
         assert data['state'] in ('complete','partial'),data
+        assert (report.parent/'完成.txt').is_file()
+        assert data['capacity']['startedAt']>=data['processWindow']['finishedAt']
         assert len(data['processWindow']['samples'])>=2
         assert data['safety']['processMemoryRead'] is False
         blocked=output/'not-directory';blocked.write_text('canary')
