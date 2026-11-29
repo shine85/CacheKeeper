@@ -33,6 +33,15 @@ static void axs_cachekeeper_coverage_large_auto(NSString *base) {
     NSString *folder=axs_cachekeeper_standalone_directory(base,@"large-auto"),*status=axs_cachekeeper_standalone_directory(folder,@"Status");
     NSString *bundle=@"test.large.auto";NSMutableDictionary *directories=[NSMutableDictionary new];
     for(NSUInteger i=0;i<4000;i++)directories[[NSString stringWithFormat:@"Library/Caches/private-%lu",(unsigned long)i]]=@{@"bytes":@123,@"removed":@4};
+    NSHashTable *identities=[NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsStrongMemory];
+    for(id row in directories.allValues)[identities addObject:row];
+    fprintf(stderr,"RECEIPT_FIXTURE literalRows=%lu uniqueRows=%lu xmlValid=%d binaryValid=%d\n",(unsigned long)directories.count,(unsigned long)identities.count,
+        [NSPropertyListSerialization propertyList:directories isValidForFormat:NSPropertyListXMLFormat_v1_0],
+        [NSPropertyListSerialization propertyList:directories isValidForFormat:NSPropertyListBinaryFormat_v1_0]);
+    // Real directory statistics are separate objects; a compiler-interned literal can exceed XML reference-width limits.
+    for(NSString *key in directories.allKeys)directories[key]=[directories[key] mutableCopy];
+    [identities removeAllObjects];for(id row in directories.allValues)[identities addObject:row];
+    axs_cachekeeper_standalone_require(identities.count==4000 && [NSPropertyListSerialization propertyList:directories isValidForFormat:NSPropertyListXMLFormat_v1_0],"independent real directory rows form a valid XML receipt fixture");
     [AxsCacheKeeperReceipts configureWithStatusFolder:status];
     axs_cachekeeper_standalone_require([AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"waiting" message:@"private-source-message" failed:0 effectivePaths:@[] discoveredPaths:@[] directories:directories],"actual receipt writer saves large valid cleanup status");
     NSString *path=[status stringByAppendingPathComponent:[bundle stringByAppendingString:@".auto.plist"]];NSData *before=[NSData dataWithContentsOfFile:path];

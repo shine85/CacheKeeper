@@ -82,7 +82,8 @@ def main():
             run_scenario('coverage '+scenario,[str(coverage),scenario,str(home)])
         # Compile only the system-call boundary under the test name; use the actual atomic writer.
         failed_core=output/'failed-core.o'
-        subprocess.run(flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-c',str(dependencies[0]),'-o',str(failed_core)],check=True,timeout=60)
+        compile_flags=[flag for flag in flags if flag not in ('-framework','Foundation')]
+        subprocess.run(compile_flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-c',str(dependencies[0]),'-o',str(failed_core)],check=True,timeout=60)
         failure=output/'output-failure'
         subprocess.run(flags+[str(source/'tests/standalone_output_failure_tests.m'),str(failed_core)]+list(map(str,dependencies[1:]))+['-o',str(failure)],check=True,timeout=60)
         failure_home=output/'output-failure-home';failure_home.mkdir()
