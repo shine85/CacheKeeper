@@ -135,6 +135,8 @@ class NativeOrchestrationTests(unittest.TestCase):
         fixture_end = source.index("static NSCachedURLResponse *cktask_response(", fixture_start)
         fixture = source[fixture_start:fixture_end]
         self.assertIn("configuration.protocolClasses=@[[AxsCacheKeeperTaskFixtureProtocol class]]", source)
+        self.assertNotIn("@property(nonatomic,strong) dispatch_semaphore_t release;", source)
+        self.assertIn("dispatch_semaphore_t resumeGate", source)
         self.assertIn("[task resume]", fixture)
         self.assertLess(fixture.index("[task resume]"), fixture.index("ckcheck(task.currentRequest!=nil"))
         self.assertIn("forDataTask:task", source)

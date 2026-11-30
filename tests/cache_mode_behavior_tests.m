@@ -54,7 +54,7 @@ static void ckstore(NSURLCache *cache,NSString *name) {
 }
 @interface AxsCacheKeeperTaskFixtureGate : NSObject
 @property(nonatomic,strong) dispatch_semaphore_t started;
-@property(nonatomic,strong) dispatch_semaphore_t release;
+@property(nonatomic,strong) dispatch_semaphore_t resumeGate;
 @property(nonatomic) BOOL stopped;
 @end
 @implementation AxsCacheKeeperTaskFixtureGate
@@ -79,7 +79,7 @@ static NSLock *cktask_gates_lock;
     }
     dispatch_semaphore_signal(gate.started);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
-        dispatch_semaphore_wait(gate.release,DISPATCH_TIME_FOREVER);
+        dispatch_semaphore_wait(gate.resumeGate,DISPATCH_TIME_FOREVER);
         @synchronized (gate) { if (gate.stopped) return; }
         NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
             headerFields:@{@"Cache-Control":@"no-store",@"Content-Type":@"application/octet-stream"}];
@@ -94,7 +94,7 @@ static NSLock *cktask_gates_lock;
     AxsCacheKeeperTaskFixtureGate *gate=cktask_gates[key];
     @synchronized (gate) { if (gate) gate.stopped=YES; }
     [cktask_gates_lock unlock];
-    if (gate) dispatch_semaphore_signal(gate.release);
+    if (gate) dispatch_semaphore_signal(gate.resumeGate);
 }
 @end
 static NSURLSessionDataTask *ckactive_data_task(NSURLCache *cache,NSString *name,NSURLSession **sessionOut) {
@@ -103,7 +103,7 @@ static NSURLSessionDataTask *ckactive_data_task(NSURLCache *cache,NSString *name
     NSURLRequest *request=ckrequest(name);
     AxsCacheKeeperTaskFixtureGate *gate=[AxsCacheKeeperTaskFixtureGate new];
     gate.started=dispatch_semaphore_create(0);
-    gate.release=dispatch_semaphore_create(0);
+    gate.resumeGate=dispatch_semaphore_create(0);
     [cktask_gates_lock lock];
     cktask_gates[request.URL.absoluteString]=gate;
     [cktask_gates_lock unlock];
@@ -140,7 +140,7 @@ static void ckfinish_active_task(NSURLSessionDataTask *task) {
     AxsCacheKeeperTaskFixtureGate *gate=cktask_gates[key];
     @synchronized (gate) { if (gate) gate.stopped=YES; }
     [cktask_gates_lock unlock];
-    if (gate) dispatch_semaphore_signal(gate.release);
+    if (gate) dispatch_semaphore_signal(gate.resumeGate);
     [task cancel];
     [cktask_gates_lock lock];
     [cktask_gates removeObjectForKey:key];

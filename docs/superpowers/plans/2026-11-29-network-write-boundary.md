@@ -50,3 +50,4 @@
 
 - [ ] 2026-11-30 root cause from fixed Swift Foundation source: task store/get/remove use dataTask.currentRequest and no-op/return nil when absent. The real-I/O fixture had only constructed suspended tasks, so its forDataTask: assertion did not exercise storage. A controlled resumed-task NSURLProtocol fixture was drafted in the test source; still unverified until macOS Foundation runs both initializers, cross-process persistence and cancellation cleanup.
 - [ ] macOS Foundation 行为和网络并发回归仍待执行；只有当前源码同 SHA 的 CI 通过才把本工作包标为完整。Windows 定向 runner 明确报告 `UNAVAILABLE`/退出码 2，未运行。
+- [ ] macOS Foundation test `cache-mode-behavior` 在 SHA `fc0d39df688a32a828fd3d98d7335b73fe15ccf9` 首次执行时，测试夹具属性 `release` 与 Objective-C ARC 冲突导致编译失败；Theos/deb、ZIP、图片 SDK 矩阵均通过，但原生聚合失败且 UIKit/Release 跳过。修复只改测试信号量属性名为 `resumeGate`，回归约束已覆盖；Windows native orchestration 22/22、py_compile 与 diff-check 通过。需将修正后的当前三文件同 SHA 再推送复验，Foundation 结果仍未验证。
