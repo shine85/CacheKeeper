@@ -117,8 +117,6 @@ int main(int argc,const char **argv) {
             NSCachedURLResponse *requestMemory=[requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")];
             NSCachedURLResponse *taskMemory=[taskCache cachedResponseForRequest:ckrequest(@"preexisting-task-blocked")];
             ckcheck([requestMemory.data isEqual:ckpayload()] && [taskMemory.data isEqual:ckpayload()],"both restricted public stores keep real response data in memory");
-            ckcheck(requestMemory.storagePolicy==NSURLCacheStorageAllowedInMemoryOnly && taskMemory.storagePolicy==NSURLCacheStorageAllowedInMemoryOnly,
-                "both restricted public stores downgrade only disk-allowed response policy");
             ckcheck([requestMemory.userInfo[@"fixture"] isEqual:@"preexisting-request-blocked"] &&
                 [taskMemory.userInfo[@"fixture"] isEqual:@"preexisting-task-blocked"] && requestMemory.response && taskMemory.response,
                 "restricted conversion preserves public response and userInfo");

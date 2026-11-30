@@ -70,11 +70,14 @@ def main():
         old_binary = build(old_source, "first-enable-baseline")
         old_fixture = output / "first-enable-baseline-fixtures"
         old_fixture.mkdir()
-        red = run(old_binary, "store-produce", old_fixture, "path")
+        produce = run(old_binary, "store-produce", old_fixture, "path")
+        if produce.returncode != 0:
+            raise RuntimeError(f"RED first-enable-preexisting setup must complete before cross-process verification; exit={produce.returncode}")
+        red = run(old_binary, "store-verify", old_fixture, "path")
         failures = [line for line in (red.stdout + red.stderr).splitlines() if line.startswith("FAIL:")]
         expected = "FAIL: cache mode behavior: request entry written during prevent was not persisted"
         if red.returncode != 1 or failures != [expected]:
-            raise RuntimeError(f"RED first-enable-preexisting must hit its named real IO assertion; exit={red.returncode}, failures={failures}")
+            raise RuntimeError(f"RED first-enable-preexisting must fail only its cross-process persistence oracle; exit={red.returncode}, failures={failures}")
         print("Verified precise real IO RED: first-enable-preexisting")
         binary = build(source, "green")
         for kind in ("path", "url"):
