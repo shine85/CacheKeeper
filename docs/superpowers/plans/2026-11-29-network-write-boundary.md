@@ -47,3 +47,6 @@
 5. 跨进程读取才是该 fixture 的持久化证据；容量数值、内存命中和回调次数不能代替。
 
 新文件，无旧版本可备份。
+
+- [ ] 2026-11-30 root cause from fixed Swift Foundation source: task store/get/remove use dataTask.currentRequest and no-op/return nil when absent. The real-I/O fixture had only constructed suspended tasks, so its forDataTask: assertion did not exercise storage. A controlled resumed-task NSURLProtocol fixture was drafted in the test source; still unverified until macOS Foundation runs both initializers, cross-process persistence and cancellation cleanup.
+- [ ] macOS Foundation 行为和网络并发回归仍待执行；只有当前源码同 SHA 的 CI 通过才把本工作包标为完整。Windows 定向 runner 明确报告 `UNAVAILABLE`/退出码 2，未运行。

@@ -129,6 +129,31 @@ class NativeOrchestrationTests(unittest.TestCase):
                 with self.subTest(wrapper=signature, forbidden=forbidden):
                     self.assertNotIn(forbidden, body)
 
+    def test_real_task_store_fixture_resumes_task_before_store_and_uses_task_api(self):
+        source = (ROOT / "tests/cache_mode_behavior_tests.m").read_text(encoding="utf-8")
+        fixture_start = source.index("static NSURLSessionDataTask *ckactive_data_task(")
+        fixture_end = source.index("static NSCachedURLResponse *cktask_response(", fixture_start)
+        fixture = source[fixture_start:fixture_end]
+        self.assertIn("configuration.protocolClasses=@[[AxsCacheKeeperTaskFixtureProtocol class]]", source)
+        self.assertIn("[task resume]", fixture)
+        self.assertLess(fixture.index("[task resume]"), fixture.index("ckcheck(task.currentRequest!=nil"))
+        self.assertIn("forDataTask:task", source)
+        self.assertIn("getCachedResponseForDataTask:task", source)
+        self.assertIn("cktask_response(taskCache,blockedTask)", source)
+
+    def test_task_persistence_verifier_uses_a_resumed_task_and_task_getter(self):
+        source = (ROOT / "tests/cache_mode_behavior_tests.m").read_text(encoding="utf-8")
+        start = source.index('if ([action isEqual:@"store-verify"])')
+        end = source.index('            }\n            ckcheck([action isEqual:@"verify"]', start)
+        verifier = source[start:end]
+        self.assertIn("ckactive_data_task(taskCache,", verifier)
+        self.assertIn("cktask_response(taskCache,blockedTask)", verifier)
+        self.assertIn("cktask_response(taskCache,toggledTask)", verifier)
+        self.assertIn("cktask_response(taskCache,restoredTask)", verifier)
+        self.assertNotIn("cachedResponseForRequest:blockedTask", verifier)
+        self.assertNotIn("cachedResponseForRequest:toggledTask", verifier)
+        self.assertIn("ckwait(^BOOL{return [cache cachedResponseForRequest:request]!=nil;})", verifier)
+
     def test_staged_diagnostics_source_keeps_its_local_fixture_headers(self):
         source = (ROOT / "tests/run_diagnostics_red.py").read_text(encoding="utf-8")
         tree = ast.parse(source)

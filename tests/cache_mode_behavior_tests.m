@@ -52,15 +52,109 @@ static NSString *cktask_nil_store_outcome(NSURLCache *cache, NSURLSessionDataTas
 static void ckstore(NSURLCache *cache,NSString *name) {
     [cache storeCachedResponse:ckresponse(name,NSURLCacheStorageAllowed) forRequest:ckrequest(name)];
 }
-static void ckstore_data_task(NSURLCache *cache,NSString *name) {
-    NSURLSession *session=[NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
-    NSURLSessionDataTask *task=[session dataTaskWithRequest:ckrequest(name)];
-    [cache storeCachedResponse:ckresponse(name,NSURLCacheStorageAllowed) forDataTask:task];
+@interface AxsCacheKeeperTaskFixtureGate : NSObject
+@property(nonatomic,strong) dispatch_semaphore_t started;
+@property(nonatomic,strong) dispatch_semaphore_t release;
+@property(nonatomic) BOOL stopped;
+@end
+@implementation AxsCacheKeeperTaskFixtureGate
+@end
+static NSMutableDictionary<NSString *,AxsCacheKeeperTaskFixtureGate *> *cktask_gates;
+static NSLock *cktask_gates_lock;
+@interface AxsCacheKeeperTaskFixtureProtocol : NSURLProtocol
+@end
+@implementation AxsCacheKeeperTaskFixtureProtocol
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+    return [request.URL.host isEqualToString:@"cachekeeper-fixture.invalid"];
 }
-static void ckstore_data_task_with_policy(NSURLCache *cache,NSString *name,NSURLCacheStoragePolicy policy) {
-    NSURLSession *session=[NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
-    NSURLSessionDataTask *task=[session dataTaskWithRequest:ckrequest(name)];
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading {
+    NSString *key=self.request.URL.absoluteString;
+    [cktask_gates_lock lock];
+    AxsCacheKeeperTaskFixtureGate *gate=cktask_gates[key];
+    [cktask_gates_lock unlock];
+    if (!gate) {
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil]];
+        return;
+    }
+    dispatch_semaphore_signal(gate.started);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        dispatch_semaphore_wait(gate.release,DISPATCH_TIME_FOREVER);
+        @synchronized (gate) { if (gate.stopped) return; }
+        NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+            headerFields:@{@"Cache-Control":@"no-store",@"Content-Type":@"application/octet-stream"}];
+        [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocol:self didLoadData:[NSData data]];
+        [self.client URLProtocolDidFinishLoading:self];
+    });
+}
+- (void)stopLoading {
+    NSString *key=self.request.URL.absoluteString;
+    [cktask_gates_lock lock];
+    AxsCacheKeeperTaskFixtureGate *gate=cktask_gates[key];
+    @synchronized (gate) { if (gate) gate.stopped=YES; }
+    [cktask_gates_lock unlock];
+    if (gate) dispatch_semaphore_signal(gate.release);
+}
+@end
+static NSURLSessionDataTask *ckactive_data_task(NSURLCache *cache,NSString *name,NSURLSession **sessionOut) {
+    static dispatch_once_t once;
+    dispatch_once(&once,^{ cktask_gates=[NSMutableDictionary dictionary];cktask_gates_lock=[NSLock new]; });
+    NSURLRequest *request=ckrequest(name);
+    AxsCacheKeeperTaskFixtureGate *gate=[AxsCacheKeeperTaskFixtureGate new];
+    gate.started=dispatch_semaphore_create(0);
+    gate.release=dispatch_semaphore_create(0);
+    [cktask_gates_lock lock];
+    cktask_gates[request.URL.absoluteString]=gate;
+    [cktask_gates_lock unlock];
+    NSURLSessionConfiguration *configuration=[NSURLSessionConfiguration ephemeralSessionConfiguration];
+    configuration.URLCache=cache;
+    configuration.protocolClasses=@[[AxsCacheKeeperTaskFixtureProtocol class]];
+    NSURLSession *session=[NSURLSession sessionWithConfiguration:configuration];
+    NSURLSessionDataTask *task=[session dataTaskWithRequest:request];
+    [task resume];
+    ckcheck(dispatch_semaphore_wait(gate.started,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))==0,
+        "fixture task reaches controlled URL protocol");
+    ckcheck(task.currentRequest!=nil,"resumed fixture task has a current request");
+    if (sessionOut) *sessionOut=session;
+    return task;
+}
+static NSURLSession *cktask_fixture_session(NSURLCache *cache) {
+    NSURLSessionConfiguration *configuration=[NSURLSessionConfiguration ephemeralSessionConfiguration];
+    configuration.URLCache=cache;
+    return [NSURLSession sessionWithConfiguration:configuration];
+}
+static NSCachedURLResponse *cktask_response(NSURLCache *cache,NSURLSessionDataTask *task) {
+    dispatch_semaphore_t completed=dispatch_semaphore_create(0);
+    __block NSCachedURLResponse *result=nil;
+    [cache getCachedResponseForDataTask:task completionHandler:^(NSCachedURLResponse *response) {
+        result=response;
+        dispatch_semaphore_signal(completed);
+    }];
+    if (dispatch_semaphore_wait(completed,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))!=0) return nil;
+    return result;
+}
+static void ckfinish_active_task(NSURLSessionDataTask *task) {
+    NSString *key=task.originalRequest.URL.absoluteString;
+    [cktask_gates_lock lock];
+    AxsCacheKeeperTaskFixtureGate *gate=cktask_gates[key];
+    @synchronized (gate) { if (gate) gate.stopped=YES; }
+    [cktask_gates_lock unlock];
+    if (gate) dispatch_semaphore_signal(gate.release);
+    [task cancel];
+    [cktask_gates_lock lock];
+    [cktask_gates removeObjectForKey:key];
+    [cktask_gates_lock unlock];
+}
+static NSURLSessionDataTask *ckstore_data_task(NSURLCache *cache,NSString *name,NSURLSession **sessionOut) {
+    NSURLSessionDataTask *task=ckactive_data_task(cache,name,sessionOut);
+    [cache storeCachedResponse:ckresponse(name,NSURLCacheStorageAllowed) forDataTask:task];
+    return task;
+}
+static NSURLSessionDataTask *ckstore_data_task_with_policy(NSURLCache *cache,NSString *name,NSURLCacheStoragePolicy policy,NSURLSession **sessionOut) {
+    NSURLSessionDataTask *task=ckactive_data_task(cache,name,sessionOut);
     [cache storeCachedResponse:ckresponse(name,policy) forDataTask:task];
+    return task;
 }
 static BOOL ckwait(BOOL (^condition)(void)) {
     NSTimeInterval end=NSProcessInfo.processInfo.systemUptime+3;
@@ -143,9 +237,10 @@ int main(int argc,const char **argv) {
             ckcheck([cktask_nil_store_outcome(taskCache,nilTask) isEqual:taskNilBefore],"task nil behavior matches unhooked Foundation");
             NSCachedURLResponse *requestEntry=ckresponse(@"preexisting-request-blocked",NSURLCacheStorageAllowed);
             [requestCache storeCachedResponse:requestEntry forRequest:ckrequest(@"preexisting-request-blocked")];
-            ckstore_data_task(taskCache,@"preexisting-task-blocked");
+            NSURLSession *blockedSession=nil;
+            NSURLSessionDataTask *blockedTask=ckstore_data_task(taskCache,@"preexisting-task-blocked",&blockedSession);
             NSCachedURLResponse *requestMemory=[requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")];
-            NSCachedURLResponse *taskMemory=[taskCache cachedResponseForRequest:ckrequest(@"preexisting-task-blocked")];
+            NSCachedURLResponse *taskMemory=cktask_response(taskCache,blockedTask);
             ckcheck([requestMemory.data isEqual:ckpayload()] && [taskMemory.data isEqual:ckpayload()],"both restricted public stores keep real response data in memory");
             ckcheck([requestMemory.userInfo[@"fixture"] isEqual:@"preexisting-request-blocked"] &&
                 [taskMemory.userInfo[@"fixture"] isEqual:@"preexisting-task-blocked"] && requestMemory.response && taskMemory.response,
@@ -156,44 +251,73 @@ int main(int argc,const char **argv) {
                 [requestHTTP.allHeaderFields[@"Content-Type"] isEqual:@"application/octet-stream"] &&
                 [taskHTTP.allHeaderFields[@"Cache-Control"] isEqual:@"public, max-age=3600"],
                 "restricted conversion preserves response status and headers for request and task entries");
+            ckfinish_active_task(blockedTask);
+            [blockedSession invalidateAndCancel];
             [requestCache storeCachedResponse:ckresponse(@"strict-memory",NSURLCacheStorageAllowedInMemoryOnly) forRequest:ckrequest(@"strict-memory")];
             ckcheck([requestCache cachedResponseForRequest:ckrequest(@"strict-memory")].storagePolicy==NSURLCacheStorageAllowedInMemoryOnly,
                 "already stricter memory-only policy is not upgraded");
-            ckstore_data_task_with_policy(taskCache,@"strict-none",NSURLCacheStorageNotAllowed);
-            ckcheck([taskCache cachedResponseForRequest:ckrequest(@"strict-none")] == nil,
+            NSURLSession *strictSession=nil;
+            NSURLSessionDataTask *strictTask=ckstore_data_task_with_policy(taskCache,@"strict-none",NSURLCacheStorageNotAllowed,&strictSession);
+            ckcheck(cktask_response(taskCache,strictTask) == nil,
                 "not-allowed response policy is never upgraded to memory or disk storage");
+            ckfinish_active_task(strictTask);
+            [strictSession invalidateAndCancel];
             ckcheck(axs_cachekeeper_configure_network_cache(NO),"disable after restricted stores");
             ckcheck([ckrequest_nil_store_outcome(requestCache,nilRequest) isEqual:requestNilBefore],"disabled request nil behavior matches unhooked Foundation");
             ckcheck([cktask_nil_store_outcome(taskCache,nilTask) isEqual:taskNilBefore],"disabled task nil behavior matches unhooked Foundation");
             [requestCache storeCachedResponse:ckresponse(@"preexisting-request-restored",NSURLCacheStorageAllowed) forRequest:ckrequest(@"preexisting-request-restored")];
-            ckstore_data_task(taskCache,@"preexisting-task-restored");
+            NSURLSession *restoredSession=nil;
+            NSURLSessionDataTask *restoredTask=ckstore_data_task(taskCache,@"preexisting-task-restored",&restoredSession);
+            ckcheck([cktask_response(taskCache,restoredTask).data isEqual:ckpayload()],"disabled task store keeps real response data readable");
+            ckfinish_active_task(restoredTask);
+            [restoredSession invalidateAndCancel];
             ckcheck(axs_cachekeeper_configure_network_cache(YES),"re-enable after restored writes");
             NSCachedURLResponse *toggledRequest=ckresponse(@"toggle-request-blocked",NSURLCacheStorageAllowed);
-            NSCachedURLResponse *toggledTask=ckresponse(@"toggle-task-blocked",NSURLCacheStorageAllowed);
             [requestCache storeCachedResponse:toggledRequest forRequest:ckrequest(@"toggle-request-blocked")];
-            ckstore_data_task(taskCache,@"toggle-task-blocked");
+            NSURLSession *toggledSession=nil;
+            NSURLSessionDataTask *toggledTask=ckstore_data_task(taskCache,@"toggle-task-blocked",&toggledSession);
             ckcheck([requestCache cachedResponseForRequest:ckrequest(@"toggle-request-blocked")].storagePolicy==NSURLCacheStorageAllowedInMemoryOnly &&
-                [taskCache cachedResponseForRequest:ckrequest(@"toggle-task-blocked")].storagePolicy==NSURLCacheStorageAllowedInMemoryOnly,
+                cktask_response(taskCache,toggledTask).storagePolicy==NSURLCacheStorageAllowedInMemoryOnly,
                 "re-enabled request and task entries return to memory-only policy");
+            ckfinish_active_task(toggledTask);
+            [toggledSession invalidateAndCancel];
             ckcheck(axs_cachekeeper_configure_network_cache(NO),"final disable after toggled restricted writes");
             [NSThread sleepForTimeInterval:1];
         } else {
             if ([action isEqual:@"store-verify"]) {
                 NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request",url);
                 NSURLCache *taskCache=ckpreexisting_cache(root,@"preexisting-task",url);
+                NSURLSession *blockedSession=nil,*toggledSession=nil,*restoredSession=nil;
+                NSURLSessionDataTask *blockedTask=ckactive_data_task(taskCache,@"preexisting-task-blocked",&blockedSession);
+                NSURLSessionDataTask *toggledTask=ckactive_data_task(taskCache,@"toggle-task-blocked",&toggledSession);
+                NSURLSessionDataTask *restoredTask=ckactive_data_task(taskCache,@"preexisting-task-restored",&restoredSession);
                 ckcheck([requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")]==nil,"request entry written during prevent was not persisted");
-                ckcheck([taskCache cachedResponseForRequest:ckrequest(@"preexisting-task-blocked")]==nil,"task entry written during prevent was not persisted");
+                ckcheck(cktask_response(taskCache,blockedTask)==nil,"task entry written during prevent was not persisted");
                 ckcheck([requestCache cachedResponseForRequest:ckrequest(@"toggle-request-blocked")]==nil &&
-                    [taskCache cachedResponseForRequest:ckrequest(@"toggle-task-blocked")]==nil,
+                    cktask_response(taskCache,toggledTask)==nil,
                     "re-enabled request and task writes do not persist across process exit");
                 for (NSArray *pair in @[@[requestCache,@"preexisting-request-restored"],@[taskCache,@"preexisting-task-restored"]]) {
                     NSURLCache *cache=pair[0];NSString *name=pair[1];
-                    NSCachedURLResponse *saved=ckwait(^BOOL{return [cache cachedResponseForRequest:ckrequest(name)]!=nil;}) ? [cache cachedResponseForRequest:ckrequest(name)] : nil;
+                    __block NSCachedURLResponse *saved=nil;
+                    if (cache==taskCache) {
+                        saved=cktask_response(taskCache,restoredTask);
+                        ckwait(^BOOL{ if (!saved) saved=cktask_response(taskCache,restoredTask); return saved!=nil; });
+                    } else {
+                        NSURLRequest *request=ckrequest(name);
+                        saved=ckwait(^BOOL{return [cache cachedResponseForRequest:request]!=nil;}) ?
+                            [cache cachedResponseForRequest:request] : nil;
+                    }
                     ckcheck([saved.data isEqual:ckpayload()],"disabled public store entry persists across process exit");
                     ckcheck([saved.userInfo[@"fixture"] isEqual:name],"public userInfo survives disabled store");
                     ckcheck(saved.response && saved.response.expectedContentLength==NSURLResponseUnknownLength,
                         "response remains present after public store");
                 }
+                ckfinish_active_task(blockedTask);
+                ckfinish_active_task(toggledTask);
+                ckfinish_active_task(restoredTask);
+                [blockedSession invalidateAndCancel];
+                [toggledSession invalidateAndCancel];
+                [restoredSession invalidateAndCancel];
                 puts("PASS: preexisting nonshared NSURLCache request/task stores restrict and restore across processes");
                 return 0;
             }
