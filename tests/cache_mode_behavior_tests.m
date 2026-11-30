@@ -97,6 +97,22 @@ int main(int argc,const char **argv) {
             // Foundation can defer persistence. Cross-process reads below, not
             // this delay or currentDiskUsage, are the durability oracle.
             [NSThread sleepForTimeInterval:1];
+        } else if ([action isEqual:@"store-red-produce"]) {
+            // Isolate the historical defect: an existing private NSURLCache is
+            // created before the first prevent hook, then only its request store
+            // is exercised. Keep this producer compatible with pre-hook source
+            // so unrelated newer invariants cannot mask the disk-persistence RED.
+            NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request",url);
+            ckcheck(axs_cachekeeper_configure_network_cache(YES),"first enable after preexisting cache");
+            [requestCache storeCachedResponse:ckresponse(@"preexisting-request-blocked",NSURLCacheStorageAllowed)
+                forRequest:ckrequest(@"preexisting-request-blocked")];
+            [NSThread sleepForTimeInterval:1];
+        } else if ([action isEqual:@"store-red-verify"]) {
+            NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request",url);
+            ckcheck([requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")] == nil,
+                "request entry written during prevent was not persisted");
+            puts("PASS: preexisting request entry was not persisted across processes");
+            return 0;
         } else if ([action isEqual:@"store-produce"]) {
             // These nonshared caches are born before the first enable installs
             // hooks. The storage wrapper, rather than the capacity ledger, must

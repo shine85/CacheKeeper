@@ -62,7 +62,10 @@ def main():
             if red.returncode != 1 or failures != [expected]:
                 raise RuntimeError(f"RED {name} must hit only its named real IO assertion; exit={red.returncode}, failures={failures}")
             print("Verified precise real IO RED:", name)
-        baseline = "f1fa0bbf7d6ff50eb5633550a0d9c1345eeac28a"
+        # This parent predates the store-entry hooks while retaining the current
+        # initializer behavior. The dedicated fixture below exercises only the
+        # old persistence defect, not invariants introduced by later revisions.
+        baseline = "7393411a88820a4661c51e69db48c1c9f0458f08"
         baseline_source = subprocess.check_output(
             ["git", "show", f"{baseline}:AxsCacheKeeperNetworkCache.m"], cwd=root, timeout=15)
         old_source = output / "first-enable-baseline.m"
@@ -70,10 +73,10 @@ def main():
         old_binary = build(old_source, "first-enable-baseline")
         old_fixture = output / "first-enable-baseline-fixtures"
         old_fixture.mkdir()
-        produce = run(old_binary, "store-produce", old_fixture, "path")
+        produce = run(old_binary, "store-red-produce", old_fixture, "path")
         if produce.returncode != 0:
             raise RuntimeError(f"RED first-enable-preexisting setup must complete before cross-process verification; exit={produce.returncode}")
-        red = run(old_binary, "store-verify", old_fixture, "path")
+        red = run(old_binary, "store-red-verify", old_fixture, "path")
         failures = [line for line in (red.stdout + red.stderr).splitlines() if line.startswith("FAIL:")]
         expected = "FAIL: cache mode behavior: request entry written during prevent was not persisted"
         if red.returncode != 1 or failures != [expected]:
