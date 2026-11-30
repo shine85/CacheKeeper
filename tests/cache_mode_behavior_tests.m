@@ -32,12 +32,20 @@ static NSCachedURLResponse *ckresponse(NSString *name, NSURLCacheStoragePolicy p
     return [[NSCachedURLResponse alloc] initWithResponse:response data:ckpayload() userInfo:@{@"fixture":name} storagePolicy:policy];
 }
 static NSString *ckrequest_nil_store_outcome(NSURLCache *cache, NSURLRequest *request) {
-    @try { [cache storeCachedResponse:nil forRequest:request]; }
+    SEL selector=@selector(storeCachedResponse:forRequest:);
+    IMP implementation=[cache methodForSelector:selector];
+    void (*store)(id,SEL,NSCachedURLResponse *,NSURLRequest *)=(void (*)(id,SEL,NSCachedURLResponse *,NSURLRequest *))implementation;
+    NSCachedURLResponse *response=nil;
+    @try { store(cache,selector,response,request); }
     @catch (NSException *exception) { return exception.name ?: @"<unnamed exception>"; }
     return @"no exception";
 }
 static NSString *cktask_nil_store_outcome(NSURLCache *cache, NSURLSessionDataTask *task) {
-    @try { [cache storeCachedResponse:nil forDataTask:task]; }
+    SEL selector=@selector(storeCachedResponse:forDataTask:);
+    IMP implementation=[cache methodForSelector:selector];
+    void (*store)(id,SEL,NSCachedURLResponse *,NSURLSessionDataTask *)=(void (*)(id,SEL,NSCachedURLResponse *,NSURLSessionDataTask *))implementation;
+    NSCachedURLResponse *response=nil;
+    @try { store(cache,selector,response,task); }
     @catch (NSException *exception) { return exception.name ?: @"<unnamed exception>"; }
     return @"no exception";
 }
