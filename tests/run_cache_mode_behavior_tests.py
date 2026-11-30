@@ -65,7 +65,10 @@ def main():
         # This parent predates the store-entry hooks while retaining the current
         # initializer behavior. The dedicated fixture below exercises only the
         # old persistence defect, not invariants introduced by later revisions.
-        baseline = "7393411a88820a4661c51e69db48c1c9f0458f08"
+        # Fixed 0.7.2-238.1 source predates both store-entry hooks. A later
+        # intermediate commit already contains those hooks and cannot serve as
+        # the missing-hook RED baseline.
+        baseline = "f1fa0bbf7d6ff50eb5633550a0d9c1345eeac28a"
         baseline_source = subprocess.check_output(
             ["git", "show", f"{baseline}:AxsCacheKeeperNetworkCache.m"], cwd=root, timeout=15)
         old_source = output / "first-enable-baseline.m"
@@ -73,6 +76,10 @@ def main():
         old_binary = build(old_source, "first-enable-baseline")
         old_fixture = output / "first-enable-baseline-fixtures"
         old_fixture.mkdir()
+        control = run(old_binary, "store-red-control-produce", old_fixture, "path")
+        control.check_returncode()
+        control_verify = run(old_binary, "store-red-control-verify", old_fixture, "path")
+        control_verify.check_returncode()
         produce = run(old_binary, "store-red-produce", old_fixture, "path")
         if produce.returncode != 0:
             raise RuntimeError(f"RED first-enable-preexisting setup must complete before cross-process verification; exit={produce.returncode}")

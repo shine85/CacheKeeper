@@ -107,6 +107,20 @@ int main(int argc,const char **argv) {
             [requestCache storeCachedResponse:ckresponse(@"preexisting-request-blocked",NSURLCacheStorageAllowed)
                 forRequest:ckrequest(@"preexisting-request-blocked")];
             [NSThread sleepForTimeInterval:1];
+        } else if ([action isEqual:@"store-red-control-produce"]) {
+            // Positive control for the RED oracle: the same Foundation cache
+            // layout must persist a normal Allowed response across processes.
+            NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request-control",url);
+            [requestCache storeCachedResponse:ckresponse(@"preexisting-request-control",NSURLCacheStorageAllowed)
+                forRequest:ckrequest(@"preexisting-request-control")];
+            [NSThread sleepForTimeInterval:1];
+        } else if ([action isEqual:@"store-red-control-verify"]) {
+            NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request-control",url);
+            NSCachedURLResponse *saved=ckwait(^BOOL{return [requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-control")]!=nil;}) ?
+                [requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-control")] : nil;
+            ckcheck([saved.data isEqual:ckpayload()],"unrestricted positive control persists across processes");
+            puts("PASS: unrestricted positive control persisted across processes");
+            return 0;
         } else if ([action isEqual:@"store-red-verify"]) {
             NSURLCache *requestCache=ckpreexisting_cache(root,@"preexisting-request",url);
             ckcheck([requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")] == nil,
