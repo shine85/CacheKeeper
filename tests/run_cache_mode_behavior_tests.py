@@ -20,7 +20,9 @@ def main():
         return 2
     root = pathlib.Path(__file__).resolve().parents[1]
     (root / "tmp").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="cache-mode-", dir=root / "tmp") as directory:
+    results = root / "tmp" / "cache-mode"
+    results.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cache-mode-", dir=results) as directory:
         output = pathlib.Path(directory)
         flags = [compiler, "clang", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror=format",
                  "-Werror=implicit-function-declaration", "-I" + str(root / "tests/include"), "-I" + str(root), "-framework", "Foundation"]
@@ -60,8 +62,26 @@ def main():
             if red.returncode != 1 or failures != [expected]:
                 raise RuntimeError(f"RED {name} must hit only its named real IO assertion; exit={red.returncode}, failures={failures}")
             print("Verified precise real IO RED:", name)
+        baseline = "f1fa0bbf7d6ff50eb5633550a0d9c1345eeac28a"
+        baseline_source = subprocess.check_output(
+            ["git", "show", f"{baseline}:AxsCacheKeeperNetworkCache.m"], cwd=root, timeout=15)
+        old_source = output / "first-enable-baseline.m"
+        old_source.write_bytes(baseline_source)
+        old_binary = build(old_source, "first-enable-baseline")
+        old_fixture = output / "first-enable-baseline-fixtures"
+        old_fixture.mkdir()
+        red = run(old_binary, "store-produce", old_fixture, "path")
+        failures = [line for line in (red.stdout + red.stderr).splitlines() if line.startswith("FAIL:")]
+        expected = "FAIL: cache mode behavior: request entry written during prevent was not persisted"
+        if red.returncode != 1 or failures != [expected]:
+            raise RuntimeError(f"RED first-enable-preexisting must hit its named real IO assertion; exit={red.returncode}, failures={failures}")
+        print("Verified precise real IO RED: first-enable-preexisting")
         binary = build(source, "green")
         for kind in ("path", "url"):
+            store_fixture = output / (kind + "-preexisting")
+            store_fixture.mkdir()
+            run(binary, "store-produce", store_fixture, kind).check_returncode()
+            run(binary, "store-verify", store_fixture, kind).check_returncode()
             fixture = output / kind
             fixture.mkdir()
             run(binary, "produce", fixture, kind).check_returncode()

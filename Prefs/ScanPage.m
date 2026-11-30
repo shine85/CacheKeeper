@@ -334,10 +334,10 @@
         NSDictionary *result=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.network.plist",self.bundle]];
         NSDictionary *network=axs_cachekeeper_network_projection(result);
         if (network) {
-            NSString *status=network[@"policyObservation"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"磁盘容量已置零" : @"限制未生效") :
-                ([result[@"applied"] boolValue] ? @"未限制或已恢复容量" : @"容量恢复待重试");
+            NSString *status=network[@"policyObservation"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
+                ([result[@"applied"] boolValue] ? @"未限制存储入口或已恢复容量请求" : @"容量恢复待重试");
             NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
-            cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingFormat:@"\n%@\n当时容量设置：%@。实际写盘效果未验证。",axs_cachekeeper_presentation_saved_runtime(result,panelVersion),status];
+            cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingFormat:@"\n%@\n当时NSURLCache策略：%@；覆盖范围限于公开存储入口，实际写盘效果未验证。",axs_cachekeeper_presentation_saved_runtime(result,panelVersion),status];
         }
         cell.detailTextLabel.numberOfLines=0;
         [toggle addTarget:self action:@selector(axs_cachekeeper_network_changed:) forControlEvents:UIControlEventValueChanged];

@@ -49,6 +49,8 @@ static void (*axs_cachekeeper_original_set_capacity)(id, SEL, NSUInteger);
 static id (*axs_cachekeeper_original_init_path)(id __attribute__((ns_consumed)), SEL, NSUInteger, NSUInteger, NSString *) __attribute__((ns_returns_retained));
 static id (*axs_cachekeeper_original_init_url)(id __attribute__((ns_consumed)), SEL, NSUInteger, NSUInteger, NSURL *) __attribute__((ns_returns_retained));
 static void (*axs_cachekeeper_original_set_shared)(id, SEL, NSURLCache *);
+static void (*axs_cachekeeper_original_store_request)(id, SEL, NSCachedURLResponse *, NSURLRequest *);
+static void (*axs_cachekeeper_original_store_task)(id, SEL, NSCachedURLResponse *, NSURLSessionDataTask *);
 
 static void axs_cachekeeper_unknown_initialization_source(void) {
     static dispatch_once_t once;
@@ -331,9 +333,46 @@ static void axs_cachekeeper_set_shared(id object, SEL selector, NSURLCache *cach
     axs_cachekeeper_track_cache(cache);
     axs_cachekeeper_original_set_shared(object, selector, cache);
 }
+static NSCachedURLResponse *axs_cachekeeper_restricted_response(NSCachedURLResponse *response) {
+    if (!response) return response;
+    BOOL prevent;
+    @synchronized (axs_cachekeeper_cache_lock) { prevent=axs_cachekeeper_prevent_network; }
+    if (!prevent || response.storagePolicy!=NSURLCacheStorageAllowed) return response;
+    // Read public fields and construct a base Foundation response outside the
+    // policy lock. Restricted conversion preserves these fields, not subclass
+    // identity or subclass-only state.
+    NSURLResponse *originalResponse=response.response;
+    NSData *data=response.data;
+    NSDictionary *userInfo=response.userInfo;
+    return [[NSCachedURLResponse alloc] initWithResponse:originalResponse data:data userInfo:userInfo
+        storagePolicy:NSURLCacheStorageAllowedInMemoryOnly];
+}
+static void axs_cachekeeper_store_request(NSURLCache *cache, SEL selector, NSCachedURLResponse *response, NSURLRequest *request) {
+    NSCachedURLResponse *forwarded=axs_cachekeeper_restricted_response(response);
+    axs_cachekeeper_original_store_request(cache,selector,forwarded,request);
+}
+static void axs_cachekeeper_store_task(NSURLCache *cache, SEL selector, NSCachedURLResponse *response, NSURLSessionDataTask *task) {
+    NSCachedURLResponse *forwarded=axs_cachekeeper_restricted_response(response);
+    axs_cachekeeper_original_store_task(cache,selector,forwarded,task);
+}
 BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {
     // 未启用时连 Hook 和共享缓存都不初始化；关闭后的重复刷新也不重写容量。
     if (!prevent && !atomic_load(&axs_cachekeeper_network_hooks_requested)) return YES;
+    // Preflight the complete selector set before the first replacement is
+    // installed. A missing required selector must not leave a half-hooked
+    // NSURLCache whose surviving wrappers call a NULL original IMP.
+    SEL pathInitializer=@selector(initWithMemoryCapacity:diskCapacity:diskPath:);
+    SEL urlInitializer=@selector(initWithMemoryCapacity:diskCapacity:directoryURL:);
+    SEL requestStore=@selector(storeCachedResponse:forRequest:);
+    SEL taskStore=@selector(storeCachedResponse:forDataTask:);
+    SEL sharedSetter=@selector(setSharedURLCache:);
+    Class cacheMetaClass=object_getClass(NSURLCache.class);
+    if (!class_getInstanceMethod(NSURLCache.class,@selector(setDiskCapacity:)) ||
+        !class_getInstanceMethod(NSURLCache.class,pathInitializer) ||
+        !class_getInstanceMethod(NSURLCache.class,requestStore) ||
+        !class_getInstanceMethod(NSURLCache.class,taskStore) ||
+        !class_getInstanceMethod(cacheMetaClass,sharedSetter)) return NO;
+    BOOL urlInitializerAvailable=[NSURLCache instancesRespondToSelector:urlInitializer];
     atomic_store(&axs_cachekeeper_network_hooks_requested,true);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -342,13 +381,20 @@ BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {
         axs_cachekeeper_cache_lock = [NSObject new];
         axs_cachekeeper_network_class_image=class_getImageName(NSURLCache.class);
         MSHookMessageEx(NSURLCache.class, @selector(setDiskCapacity:), (IMP)axs_cachekeeper_set_capacity, (IMP *)&axs_cachekeeper_original_set_capacity);
-        MSHookMessageEx(NSURLCache.class, @selector(initWithMemoryCapacity:diskCapacity:diskPath:), (IMP)axs_cachekeeper_init_path, (IMP *)&axs_cachekeeper_original_init_path);
-        SEL urlInitializer = @selector(initWithMemoryCapacity:diskCapacity:directoryURL:);
-        if ([NSURLCache instancesRespondToSelector:urlInitializer])
+        MSHookMessageEx(NSURLCache.class, pathInitializer, (IMP)axs_cachekeeper_init_path, (IMP *)&axs_cachekeeper_original_init_path);
+        if (urlInitializerAvailable)
             MSHookMessageEx(NSURLCache.class, urlInitializer, (IMP)axs_cachekeeper_init_url, (IMP *)&axs_cachekeeper_original_init_url);
-        MSHookMessageEx(object_getClass(NSURLCache.class), @selector(setSharedURLCache:), (IMP)axs_cachekeeper_set_shared, (IMP *)&axs_cachekeeper_original_set_shared);
+        MSHookMessageEx(NSURLCache.class, requestStore, (IMP)axs_cachekeeper_store_request, (IMP *)&axs_cachekeeper_original_store_request);
+        MSHookMessageEx(NSURLCache.class, taskStore, (IMP)axs_cachekeeper_store_task, (IMP *)&axs_cachekeeper_original_store_task);
+        MSHookMessageEx(cacheMetaClass, sharedSetter, (IMP)axs_cachekeeper_set_shared, (IMP *)&axs_cachekeeper_original_set_shared);
     });
-    if (!axs_cachekeeper_original_set_capacity) return NO;
+    // Every installed wrapper calls its captured IMP. Treat a partial hook set
+    // as unapplied; otherwise an unsupported/missed runtime hook can leave a
+    // callable wrapper with a NULL original (or report the policy as active).
+    if (!axs_cachekeeper_original_set_capacity || !axs_cachekeeper_original_init_path ||
+        (urlInitializerAvailable && !axs_cachekeeper_original_init_url) ||
+        !axs_cachekeeper_original_set_shared || !axs_cachekeeper_original_store_request ||
+        !axs_cachekeeper_original_store_task) return NO;
     BOOL applied=YES;NSArray *instances;uint64_t policy;
     @synchronized (axs_cachekeeper_cache_lock) {
         if (axs_cachekeeper_prevent_network!=prevent) {

@@ -40,6 +40,95 @@ class NativeOrchestrationTests(unittest.TestCase):
         return {"name": name, "command": [sys.executable, "-c", code],
                 "timeout_seconds": timeout, "dependencies": dependencies}
 
+    def test_network_cache_configuration_requires_every_installed_original(self):
+        source = (ROOT / "AxsCacheKeeperNetworkCache.m").read_text(encoding="utf-8")
+        start = source.index("BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {")
+        end = source.index("    BOOL applied=YES;", start)
+        gate = source[start:end]
+        import re
+        installed = re.findall(
+            r"MSHookMessageEx\([^;]*?\(IMP \*\)&(axs_cachekeeper_original_\w+)\)", source)
+        self.assertEqual(len(installed), 6, "update audit when the production hook set changes")
+        for original_name in installed:
+            condition = "!" + original_name
+            with self.subTest(original=original_name):
+                self.assertIn(condition, gate)
+        self.assertIn("urlInitializerAvailable && !axs_cachekeeper_original_init_url", gate)
+
+    def test_network_cache_preflights_required_selectors_before_installing_hooks(self):
+        source = (ROOT / "AxsCacheKeeperNetworkCache.m").read_text(encoding="utf-8")
+        start = source.index("BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {")
+        end = source.index("    BOOL applied=YES;", start)
+        body = source[start:end]
+        required_checks = (
+            "!class_getInstanceMethod(NSURLCache.class,@selector(setDiskCapacity:))",
+            "!class_getInstanceMethod(NSURLCache.class,pathInitializer)",
+            "!class_getInstanceMethod(NSURLCache.class,requestStore)",
+            "!class_getInstanceMethod(NSURLCache.class,taskStore)",
+            "!class_getInstanceMethod(cacheMetaClass,sharedSetter)",
+        )
+        preflight_end = body.index("atomic_store(&axs_cachekeeper_network_hooks_requested,true)")
+        preflight = body[:preflight_end]
+        first_hook = body.index("MSHookMessageEx(")
+        for expression in required_checks:
+            with self.subTest(expression=expression):
+                self.assertIn(expression, preflight)
+                self.assertLess(preflight.index(expression), first_hook)
+        self.assertLess(body.index("if (!class_getInstanceMethod"), first_hook)
+        self.assertIn("if (urlInitializerAvailable)\n            MSHookMessageEx(NSURLCache.class, urlInitializer", body)
+
+    def test_network_store_hooks_keep_foundation_calls_outside_policy_lock(self):
+        source = (ROOT / "AxsCacheKeeperNetworkCache.m").read_text(encoding="utf-8")
+
+        def function_body(signature):
+            start = source.index(signature)
+            opening = source.index("{", start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == "{":
+                    depth += 1
+                elif source[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source[opening + 1:index]
+            self.fail("unclosed function body: " + signature)
+
+        restricted = function_body("static NSCachedURLResponse *axs_cachekeeper_restricted_response(")
+        lock_start = restricted.index("@synchronized (axs_cachekeeper_cache_lock)")
+        lock_open = restricted.index("{", lock_start)
+        lock_close = restricted.index("}", lock_open)
+        locked_snapshot = restricted[lock_open + 1:lock_close]
+        self.assertIn("prevent=axs_cachekeeper_prevent_network", locked_snapshot)
+        for forbidden in ("storagePolicy", ".response", ".data", ".userInfo", "initWithResponse:", "original_store_"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, locked_snapshot)
+        self.assertIn("response.storagePolicy", restricted[lock_close + 1:])
+        self.assertIn("response.userInfo", restricted[lock_close + 1:])
+        self.assertIn("initWithResponse:originalResponse", restricted[lock_close + 1:])
+
+        real_tests = (ROOT / "tests/network_cache_tests.m").read_text(encoding="utf-8")
+        for response, method, observed_original in (("requestResponse", "forRequest:", "==requestResponse"),
+                                                     ("taskResponse", "forDataTask:", "==taskResponse")):
+            with self.subTest(method=method):
+                self.assertIn(f"[cache storeCachedResponse:{response} {method}", real_tests)
+                self.assertIn(observed_original, real_tests)
+        self.assertIn("restrictedRequest!=requestResponse", real_tests)
+        self.assertIn("restrictedTask!=taskResponse", real_tests)
+
+        wrappers = (
+            ("static void axs_cachekeeper_store_request(", "axs_cachekeeper_original_store_request"),
+            ("static void axs_cachekeeper_store_task(", "axs_cachekeeper_original_store_task"),
+        )
+        for signature, original in wrappers:
+            body = function_body(signature)
+            self.assertIn("axs_cachekeeper_restricted_response(response)", body)
+            self.assertIn(original + "(cache,selector,forwarded,", body)
+            self.assertEqual(body.count(original + "("), 1,
+                             "each storage hook must forward exactly once to its captured Foundation IMP")
+            for forbidden in ("diskCapacity", "setDiskCapacity:", "axs_cachekeeper_apply_capacity"):
+                with self.subTest(wrapper=signature, forbidden=forbidden):
+                    self.assertNotIn(forbidden, body)
+
     def test_staged_diagnostics_source_keeps_its_local_fixture_headers(self):
         source = (ROOT / "tests/run_diagnostics_red.py").read_text(encoding="utf-8")
         tree = ast.parse(source)

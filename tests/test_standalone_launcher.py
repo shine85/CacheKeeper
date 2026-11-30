@@ -13,7 +13,7 @@ BASH=shutil.which('bash')
 @unittest.skipUnless(BASH,'bash unavailable')
 class LauncherTests(unittest.TestCase):
     def test_missing_roothide_never_starts(self):
-        result=subprocess.run([BASH,str(SOURCE/'tools/diagnose/run.sh')],text=True,capture_output=True,timeout=10)
+        result=subprocess.run([BASH,str(SOURCE/'tools/diagnose/run.sh')],text=True,encoding='utf-8',capture_output=True,timeout=10)
         self.assertNotEqual(result.returncode,0)
         self.assertNotIn('"state":"started"',result.stdout)
         self.assertIn('jbroot',result.stderr)
@@ -38,14 +38,14 @@ class LauncherTests(unittest.TestCase):
             executable(package/'ckdiagnose','#!/bin/sh\n[ "$1" = --background ] && [ "$2" = --output ] && [ -d "$3" ] && [ "$4" = --duration ] && [ "$5" = 90 ] || exit 90\nprintf \'{"state":"started"}\\n\'\n')
             environment=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],CK_FIXTURE_ROOT=str(root))
             for _ in range(2):
-                result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,capture_output=True,timeout=10)
+                result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertIn('"state":"started"',result.stdout)
             self.assertTrue((package/'.jbroot').is_symlink())
             self.assertEqual((package/'.jbroot/usr/lib/libroothide.dylib').stat().st_ino,(root/'usr/lib/libroothide.dylib').stat().st_ino)
             (package/'.jbroot').unlink();wrong=base/'wrong';(wrong/'usr/lib').mkdir(parents=True);(wrong/'usr/lib/libroothide.dylib').write_bytes(b'other')
             (package/'.jbroot').symlink_to(wrong,target_is_directory=True)
-            result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,capture_output=True,timeout=10)
+            result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)
             self.assertNotEqual(result.returncode,0)
             self.assertNotIn('"state":"started"',result.stdout)
 

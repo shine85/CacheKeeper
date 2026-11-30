@@ -115,11 +115,40 @@ def _root(root):
         by_id[ident]=dict(values,category=category);depths[ident]=depth
     if not nodes:_need(not any(totals.values()) and measurement['state']!='complete','diagnosticMissingNodes')
     errors=measurement.get('cursorErrors',{})
-    if measurement['state']=='complete' and errors:
-        _need(_number(errors['enumerationErrors'])==_number(errors['statErrors'])==0 and errors['errors']==[] and errors['errorsTruncated'] is False,'diagnosticCompleteErrors')
+    sanitized_errors=None
+    if errors:
+        _need(type(errors) is dict,'diagnosticCursorErrors')
+        counters={key:_number(errors[key]) for key in ('enumerationErrors','statErrors','omittedErrorCount')}
+        _need(all(value<=2**32-1 for value in counters.values()),'diagnosticCursorErrorCounterRange')
+        truncated=errors.get('errorsTruncated');details=errors.get('errors')
+        _need(type(truncated) is bool and type(details) is list and len(details)<=16,'diagnosticCursorErrorShape')
+        safe_details=[];enumerated=statted=0
+        for item in details:
+            _need(type(item) is dict and item.get('stage') in ('entryStat','enumerate') and
+                  item.get('reason') in ('identityChanged','permissionDenied','readFailure') and
+                  item.get('errorDomain')=='posix','diagnosticCursorErrorValue')
+            code=_number(item.get('errorCode'));count=_number(item.get('count'))
+            _need(code<=255 and 0<count<=2**32-1,'diagnosticCursorErrorRange')
+            safe_details.append(dict(stage=item['stage'],errorDomain='posix',errorCode=code,reason=item['reason'],count=count))
+            if item['stage']=='enumerate':enumerated+=count
+            else:statted+=count
+        if not truncated:
+            _need(counters['omittedErrorCount']==0 and enumerated==counters['enumerationErrors'] and
+                  statted==counters['statErrors'],'diagnosticCursorErrorTotals')
+        else:
+            maximum=2**32-1;saturated=counters['enumerationErrors']==maximum or counters['statErrors']==maximum
+            _need(not (counters['enumerationErrors']<maximum and enumerated>counters['enumerationErrors']) and
+                  not (counters['statErrors']<maximum and statted>counters['statErrors']),'diagnosticCursorErrorLowerBound')
+            missing=max(counters['enumerationErrors']-enumerated,0)+max(counters['statErrors']-statted,0)
+            omitted=counters['omittedErrorCount']
+            _need((omitted or saturated) and (omitted>=maximum or saturated or omitted==missing) and
+                  (omitted>=missing),'diagnosticCursorErrorTruncation')
+        if measurement['state']=='complete':
+            _need(counters['enumerationErrors']==counters['statErrors']==0 and not details and not truncated,'diagnosticCompleteErrors')
+        sanitized_errors=dict(**counters,errorsTruncated=truncated,samples=safe_details)
     cache=sum(categories.get(key,{}).get('logicalBytes',0) for key in ('Library/Caches','tmp')) if measurement['state']=='complete' else None
     return dict(roles=roles,ownersCount=len(owners),state=measurement['state'],logicalBytes=totals['logicalBytes'],
-                allocatedBytes=totals['allocatedBytes'],categories=categories,standardCacheLogicalBytes=cache)
+                allocatedBytes=totals['allocatedBytes'],categories=categories,standardCacheLogicalBytes=cache,errors=sanitized_errors)
 
 
 def _capacity(data,bundles):

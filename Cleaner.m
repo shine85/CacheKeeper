@@ -58,8 +58,8 @@ static void axs_cachekeeper_refresh_network(void) {
     BOOL applied = inactiveObservation || axs_cachekeeper_configure_network_cache(prevent);
     axs_cachekeeper_restore_pending = !prevent && !applied;
     NSString *message = inactiveObservation ? @"此宿主进程当前未启用网络缓存限制" : !readable ? @"配置不可读或字段无效，未限制网络缓存" :
-        (prevent ? (applied ? @"标准 NSURLCache 磁盘容量已置 0" : @"磁盘容量设置未生效，自动模式仍会退出后清理") :
-        (applied ? (restoring ? @"未禁止网络缓存，已恢复 APP 请求的容量" : @"已读取配置；当前模式／选项未请求网络限制") : @"关闭后的容量恢复尚未成功；下次刷新时重试，可重新启动 APP 恢复"));
+        (prevent ? (applied ? @"已配置标准 NSURLCache 容量与存储入口限制；实际写盘效果未验证" : @"标准 NSURLCache 限制未全部应用，自动模式仍会退出后清理") :
+        (applied ? (restoring ? @"未限制标准 NSURLCache 存储入口；已恢复容量请求" : @"已读取配置；当前模式／选项未请求网络限制") : @"关闭后的容量恢复尚未成功；下次刷新时重试，可重新启动 APP 恢复"));
     if (prevent == axs_cachekeeper_previous_prevent && [message isEqual:axs_cachekeeper_previous_message]) return;
     axs_cachekeeper_previous_prevent = prevent;
     axs_cachekeeper_previous_message=nil;

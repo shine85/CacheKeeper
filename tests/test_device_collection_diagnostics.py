@@ -68,6 +68,21 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsNone(result['apps'][0]['capacity']['standardCacheLogicalBytes'])
         self.assertIsNone(result['apps'][0]['capacity']['roots'][0]['standardCacheLogicalBytes'])
 
+    def test_partial_root_preserves_sanitized_cursor_error_stage_and_code(self):
+        data=source();capacity=data['capacityMeasurement'];capacity['state']='partial';capacity['completedRoots']=2;capacity['failedRoots']=1
+        failed=capacity['roots'][0]['measurement'];failed['state']='readError'
+        failed['cursorErrors']={'enumerationErrors':0,'statErrors':1,'errorsTruncated':False,'omittedErrorCount':0,
+            'errors':[{'stage':'entryStat','errorDomain':'posix','errorCode':1,'reason':'permissionDenied','count':1,
+                       'path':'/private/user/document-name'}]}
+        result=self.run_analysis(data);root=result['apps'][0]['capacity']['roots'][0]
+        self.assertEqual(root['state'],'readError')
+        self.assertEqual(root['errors'],{'enumerationErrors':0,'statErrors':1,'errorsTruncated':False,'omittedErrorCount':0,
+            'samples':[{'stage':'entryStat','errorDomain':'posix','errorCode':1,'reason':'permissionDenied','count':1}]})
+        self.assertNotIn('/private/user/document-name',json.dumps(result))
+        data['capacityMeasurement']['roots'][0]['measurement']['cursorErrors']['statErrors']=0
+        with self.assertRaisesRegex(ValueError,'diagnosticCursorErrorTotals'):
+            self.run_analysis(data)
+
     def test_components_compare_saved_records_without_claiming_freshness(self):
         baseline=source();data=copy.deepcopy(baseline);data['generatedAt']=9999
         result=self.run_analysis(data,baseline);components=result['apps'][0]['components']
