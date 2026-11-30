@@ -119,11 +119,6 @@ static NSURLSessionDataTask *ckactive_data_task(NSURLCache *cache,NSString *name
     if (sessionOut) *sessionOut=session;
     return task;
 }
-static NSURLSession *cktask_fixture_session(NSURLCache *cache) {
-    NSURLSessionConfiguration *configuration=[NSURLSessionConfiguration ephemeralSessionConfiguration];
-    configuration.URLCache=cache;
-    return [NSURLSession sessionWithConfiguration:configuration];
-}
 static NSCachedURLResponse *cktask_response(NSURLCache *cache,NSURLSessionDataTask *task) {
     dispatch_semaphore_t completed=dispatch_semaphore_create(0);
     __block NSCachedURLResponse *result=nil;
@@ -241,7 +236,11 @@ int main(int argc,const char **argv) {
             NSURLSessionDataTask *blockedTask=ckstore_data_task(taskCache,@"preexisting-task-blocked",&blockedSession);
             NSCachedURLResponse *requestMemory=[requestCache cachedResponseForRequest:ckrequest(@"preexisting-request-blocked")];
             NSCachedURLResponse *taskMemory=cktask_response(taskCache,blockedTask);
-            ckcheck([requestMemory.data isEqual:ckpayload()] && [taskMemory.data isEqual:ckpayload()],"both restricted public stores keep real response data in memory");
+            fprintf(stderr,"DIAGNOSTIC: restricted request response=%s dataLength=%lu; task response=%s dataLength=%lu\n",
+                requestMemory ? "present" : "nil",(unsigned long)requestMemory.data.length,
+                taskMemory ? "present" : "nil",(unsigned long)taskMemory.data.length);
+            ckcheck([requestMemory.data isEqual:ckpayload()],"restricted request store keeps real response data in memory");
+            ckcheck([taskMemory.data isEqual:ckpayload()],"restricted task store keeps real response data in memory");
             ckcheck([requestMemory.userInfo[@"fixture"] isEqual:@"preexisting-request-blocked"] &&
                 [taskMemory.userInfo[@"fixture"] isEqual:@"preexisting-task-blocked"] && requestMemory.response && taskMemory.response,
                 "restricted conversion preserves public response and userInfo");
