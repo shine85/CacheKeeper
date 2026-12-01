@@ -23,4 +23,4 @@ actual=$(stat -L -c '%d:%i' -- "$directory/.jbroot/usr/lib/libroothide.dylib")
 chmod u+x "$directory/ckdiagnose"
 mkdir -p "$directory/reports"
 output=$(jbroot "$directory/reports")
-exec "$directory/ckdiagnose" --background --output "$output" --duration 90
+exec "$directory/ckdiagnose" --background --output "$output" --duration 600

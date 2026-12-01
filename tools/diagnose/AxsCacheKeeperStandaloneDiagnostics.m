@@ -144,6 +144,155 @@ NSDictionary *axs_cachekeeper_diagnose_saved(NSString *folder,NSArray<NSString *
     }
     return @{@"state":failed || detailLimited ? @"partial" : @"complete",@"detailBudgetApplied":@(detailLimited),@"observation":@"savedRecords",@"capturedAt":@(NSDate.date.timeIntervalSince1970),@"configurationSource":configuration[@"state"],@"nonAtomic":@YES,@"apps":apps,@"omittedApps":@0,@"requestedApps":@(bundles.count),@"attemptedComponents":@(attempted),@"actualReadBytes":@(readBytes),@"recordsAreNotLiveVerification":@YES};
 }
+
+static const NSUInteger AxsCacheKeeperTimelineSamples=2048,AxsCacheKeeperTimelineBytes=8*1024*1024;
+static const uint64_t AxsCacheKeeperTimelineReadBytes=256*1024*1024,AxsCacheKeeperTimelineTickBytes=20*1024*1024;
+static NSArray *AxsCacheKeeperTimelineSignature(NSString *folder,NSString *name) {
+    int directory=axs_cachekeeper_open_directory(folder);if(directory<0)return @[@"directoryError",@(errno)];
+    struct stat value;int result=fstatat(directory,name.fileSystemRepresentation,&value,AT_SYMLINK_NOFOLLOW),code=errno;
+    if(close(directory) && !result)return @[@"closeError",@(errno)];
+    if(result)return @[@"statError",@(code)];
+    return @[@"statHint",@(value.st_dev),@(value.st_ino),@(value.st_mode),@(value.st_size),
+        @(value.st_mtimespec.tv_sec),@(value.st_mtimespec.tv_nsec),@(value.st_ctimespec.tv_sec),@(value.st_ctimespec.tv_nsec)];
+}
+@interface AxsCacheKeeperStandaloneTimeline ()
+@property(nonatomic,copy) NSString *folder;
+@property(nonatomic,strong) NSMutableArray *sources,*samples;
+@property(nonatomic,strong) NSMutableDictionary *configurationSource,*desired,*configurationEvents,*bundleSources;
+@property(nonatomic,strong) NSMutableSet *bundles;
+@property(nonatomic) NSUInteger cursor,droppedSamples,readFailures,deferredReads,storedBytes,omittedBundles;
+@property(nonatomic) uint64_t readBytes,tickReadBytes;
+@property(nonatomic) NSTimeInterval started,lastSample,maximumGap;
+@property(nonatomic) BOOL sampled,partial,readBudgetExceeded;
+- (void)sampleAtUptime:(NSTimeInterval)uptime force:(BOOL)force;
+@end
+@implementation AxsCacheKeeperStandaloneTimeline
+- (instancetype)initWithFolder:(NSString *)folder bundles:(NSArray<NSString *> *)bundles uptime:(NSTimeInterval)uptime {
+    if((self=[super init])){_folder=[folder copy];_started=uptime;_lastSample=uptime;_sources=[NSMutableArray new];_samples=[NSMutableArray new];_bundles=[NSMutableSet new];_desired=[NSMutableDictionary new];
+        _configurationEvents=[NSMutableDictionary new];_bundleSources=[NSMutableDictionary new];_configurationSource=[@{@"component":@"configuration",@"folder":folder,@"name":@"appEnabled.plist",@"limit":@(1024*1024)} mutableCopy];
+        for(NSString *bundle in bundles)[self addBundle:bundle];}
+    return self;
+}
+- (void)addBundle:(NSString *)bundle {
+    if(!axs_cachekeeper_bundle_id(bundle) || [self.bundles containsObject:bundle])return;
+    if(self.bundles.count>=2048){self.partial=YES;self.omittedBundles++;return;}[self.bundles addObject:bundle];
+    NSMutableArray *sources=[NSMutableArray new];self.bundleSources[bundle]=sources;
+    for(NSArray *pair in @[@[@"image",@"imagecache"],@[@"network",@"network"],@[@"host",@"host"]]){
+        NSMutableDictionary *source=[@{@"bundle":bundle,@"component":pair[0],@"folder":[self.folder stringByAppendingPathComponent:@"Status"],
+            @"name":[NSString stringWithFormat:@"%@.%@.plist",bundle,pair[1]],@"limit":@(AxsCacheKeeperDiagnoseStateLimit)} mutableCopy];
+        [sources addObject:source];[self.sources addObject:source];}
+}
+- (void)append:(NSDictionary *)value source:(NSMutableDictionary *)source uptime:(NSTimeInterval)uptime {
+    NSData *canonical=[NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:nil];
+    if(!canonical){self.partial=YES;self.droppedSamples++;return;}
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];CC_SHA256(canonical.bytes,(CC_LONG)canonical.length,bytes);
+    NSData *digest=[NSData dataWithBytes:bytes length:sizeof(bytes)],*previous=source[@"lastDigest"];
+    if([previous isEqual:digest])return;
+    source[@"lastDigest"]=digest;
+    if(!previous && [value[@"state"] isEqual:@"missing"])return;
+    NSMutableDictionary *row=[value mutableCopy];row[@"component"]=source[@"component"];if(source[@"bundle"])row[@"bundle"]=source[@"bundle"];
+    row[@"elapsed"]=@(MAX(0,uptime-self.started));row[@"observedAt"]=@(NSDate.date.timeIntervalSince1970);
+    row[@"observation"]=previous ? @"publishedChangeObserved" : @"initialSavedObservation";
+    id updated=value[@"data"][@"updated"];if(updated)row[@"sourceUpdated"]=updated;
+    if([source[@"component"] isEqual:@"image"]){
+        row[@"processAliasesScope"]=@"thisSampleOnly";
+        NSDictionary *oldRuntime=source[@"runtimeInfo"],*runtime=value[@"data"][@"runtimeInfo"];
+        row[@"producerBoundary"]=!oldRuntime || !runtime ? @"unknown" : [oldRuntime isEqual:runtime] ? @"sameSavedProducer" : @"changedOrRestarted";
+        if(runtime)source[@"runtimeInfo"]=runtime;else [source removeObjectForKey:@"runtimeInfo"];
+    }
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+    if(!encoded || encoded.length>128*1024 || self.samples.count>=AxsCacheKeeperTimelineSamples || encoded.length>AxsCacheKeeperTimelineBytes-self.storedBytes){self.droppedSamples++;self.partial=YES;return;}
+    self.storedBytes+=encoded.length;[self.samples addObject:[row copy]];
+}
+- (NSDictionary *)readSource:(NSMutableDictionary *)source uptime:(NSTimeInterval)uptime {
+    if(source[@"lastChecked"]){NSTimeInterval gap=uptime-[source[@"lastChecked"] doubleValue];source[@"maximumCheckGapSeconds"]=@(MAX(gap,[source[@"maximumCheckGapSeconds"] doubleValue]));}
+    source[@"lastChecked"]=@(uptime);NSArray *signature=AxsCacheKeeperTimelineSignature(source[@"folder"],source[@"name"]);
+    NSTimeInterval force=MAX(30.0,[source[@"fileBytes"] doubleValue]*30.0/(256*1024));source[@"forcedReadIntervalSeconds"]=@(force);
+    if([signature isEqual:source[@"signature"]] && source[@"lastRead"] && uptime-[source[@"lastRead"] doubleValue]<force)return nil;
+    NSUInteger limit=[source[@"limit"] unsignedIntegerValue];uint64_t remaining=AxsCacheKeeperTimelineReadBytes-self.readBytes;
+    if(remaining<limit){self.partial=YES;self.readBudgetExceeded=YES;self.deferredReads++;return nil;}
+    if(self.tickReadBytes+limit>AxsCacheKeeperTimelineTickBytes){self.deferredReads++;return nil;}
+    NSDictionary *read=AxsCacheKeeperDiagnoseRead(source[@"folder"],source[@"name"],limit);
+    uint64_t consumed=[read[@"readBytes"] unsignedLongLongValue];self.readBytes+=MIN(consumed,remaining);self.tickReadBytes+=consumed;
+    source[@"signature"]=signature;source[@"lastRead"]=@(uptime);source[@"fileBytes"]=read[@"fileBytes"] ?: @0;source[@"state"]=read[@"state"] ?: @"invalid";
+    if(![@[@"available",@"missing"] containsObject:source[@"state"]]){self.readFailures++;self.partial=YES;}
+    return read;
+}
+- (void)sampleConfiguration:(NSTimeInterval)uptime {
+    NSDictionary *read=[self readSource:self.configurationSource uptime:uptime];if(!read)return;
+    if(![read[@"state"] isEqual:@"available"]){[self append:@{@"state":read[@"state"],@"reason":read[@"reason"] ?: @"unknown",@"errorCode":read[@"errorCode"] ?: @0} source:self.configurationSource uptime:uptime];return;}
+    NSDictionary *input=read[@"data"];
+    for(id bundle in input)if(axs_cachekeeper_bundle_id(bundle))[self addBundle:bundle];
+    NSMutableSet *known=[self.bundles mutableCopy];
+    for(NSString *bundle in [known.allObjects sortedArrayUsingSelector:@selector(compare:)]){
+        NSDictionary *policy=AxsCacheKeeperDiagnoseConfiguration(input[bundle]);if([self.desired[bundle] isEqual:policy])continue;
+        self.desired[bundle]=policy;
+        NSMutableDictionary *event=self.configurationEvents[bundle];
+        if(!event){event=[@{@"component":@"configuration",@"bundle":bundle} mutableCopy];self.configurationEvents[bundle]=event;}
+        [self append:@{@"state":@"available",@"desiredPolicy":policy,@"adoption":@"notInferred"} source:event uptime:uptime];
+        for(NSMutableDictionary *source in self.bundleSources[bundle])source[@"priority"]=@YES;
+        if([policy[@"invalidFields"] boolValue] || [policy[@"state"] isEqual:@"invalid"]){self.partial=YES;self.readFailures++;}
+    }
+}
+- (void)sampleSource:(NSMutableDictionary *)source uptime:(NSTimeInterval)uptime {
+    NSDictionary *read=[self readSource:source uptime:uptime];if(!read)return;
+    NSMutableDictionary *value=[@{@"state":read[@"state"],@"reason":read[@"reason"] ?: @"none"} mutableCopy];
+    if(read[@"errorCode"])value[@"errorCode"]=read[@"errorCode"];
+    if([read[@"state"] isEqual:@"available"]){
+        NSDictionary *projection=nil;NSString *component=source[@"component"];
+        if([component isEqual:@"image"])projection=axs_cachekeeper_image_cache_projection(read[@"data"]);
+        else if([component isEqual:@"network"])projection=axs_cachekeeper_network_projection(read[@"data"]);
+        else projection=axs_cachekeeper_host_projection(read[@"data"]);
+        if(!projection){value[@"state"]=@"invalid";value[@"reason"]=@"recordSchema";self.partial=YES;self.readFailures++;}
+        else {
+            NSMutableDictionary *compact=[([component isEqual:@"host"] ? projection : AxsCacheKeeperDiagnoseSummary(projection)) mutableCopy];
+            if(projection[@"writeObservation"]){[compact removeObjectForKey:@"writerSummary"];compact[@"writeObservation"]=projection[@"writeObservation"];}
+            if(projection[@"operationHistory"]){[compact removeObjectForKey:@"operationSummary"];compact[@"operationHistory"]=projection[@"operationHistory"];}
+            value[@"data"]=AxsCacheKeeperDiagnoseJSON(compact,0);
+        }
+    }
+    source[@"state"]=value[@"state"];[self append:value source:source uptime:uptime];
+}
+- (void)sampleAtUptime:(NSTimeInterval)uptime {
+    [self sampleAtUptime:uptime force:NO];
+}
+- (void)sampleAtUptime:(NSTimeInterval)uptime force:(BOOL)force {
+    @synchronized(self) {
+    if(!isfinite(uptime) || uptime<self.started || (self.sampled && uptime<self.lastSample)){self.partial=YES;return;}
+    if(!force && self.sampled && uptime-self.lastSample<1)return;
+    if(self.sampled)self.maximumGap=MAX(self.maximumGap,uptime-self.lastSample);
+    self.sampled=YES;self.lastSample=uptime;self.tickReadBytes=0;[self sampleConfiguration:uptime];
+    NSMutableSet *visited=[NSMutableSet new];NSUInteger count=0;
+    for(NSString *bundle in AxsCacheKeeperDiagnoseTargets())for(NSMutableDictionary *source in self.bundleSources[bundle]){
+        [source removeObjectForKey:@"priority"];[self sampleSource:source uptime:uptime];[visited addObject:source[@"name"]];count++;}
+    NSUInteger priorityCount=0;
+    for(NSMutableDictionary *source in self.sources)if([source[@"priority"] boolValue] && priorityCount<4 && ![visited containsObject:source[@"name"]]){[source removeObjectForKey:@"priority"];[self sampleSource:source uptime:uptime];[visited addObject:source[@"name"]];count++;priorityCount++;}
+    NSUInteger inspected=0;
+    while(count<32 && inspected<self.sources.count){NSMutableDictionary *source=self.sources[self.cursor%self.sources.count];self.cursor=(self.cursor+1)%self.sources.count;inspected++;
+        if([visited containsObject:source[@"name"]])continue;[self sampleSource:source uptime:uptime];count++;}
+    }
+}
+- (NSDictionary *)snapshot {
+    @synchronized(self) {
+    NSMutableArray *coverage=[NSMutableArray new];NSUInteger unchecked=0;
+    for(NSDictionary *source in self.sources){NSMutableDictionary *row=[@{@"bundle":source[@"bundle"],@"component":source[@"component"],@"state":source[@"state"] ?: @"notChecked",
+        @"maximumCheckGapSeconds":source[@"maximumCheckGapSeconds"] ?: @0,@"forcedReadIntervalSeconds":source[@"forcedReadIntervalSeconds"] ?: @30} mutableCopy];
+        if(source[@"lastChecked"])row[@"lastCheckedElapsed"]=@([source[@"lastChecked"] doubleValue]-self.started);
+        if(source[@"lastRead"])row[@"lastReadElapsed"]=@([source[@"lastRead"] doubleValue]-self.started);else unchecked++;
+        [coverage addObject:row];}
+    return @{@"schemaVersion":@1,@"state":self.partial || unchecked ? @"partial" : @"complete",@"scope":@"sampledDesiredConfigurationAndPublishedReceipts",
+        @"effectVerification":@"notPerformed",@"diskPersistence":@"notMeasured",@"nonAtomic":@YES,@"completeTransitionHistory":@NO,
+        @"elapsedSeconds":@(MAX(0,self.lastSample-self.started)),
+        @"maximumSampleGapSeconds":@(self.maximumGap),@"readBytes":@(self.readBytes),@"readBudgetBytes":@(AxsCacheKeeperTimelineReadBytes),
+        @"readBudgetExceeded":@(self.readBudgetExceeded),@"readFailures":@(self.readFailures),@"deferredReads":@(self.deferredReads),@"omittedBundles":@(self.omittedBundles),
+        @"droppedSamples":@(self.droppedSamples),@"sampleLimit":@(AxsCacheKeeperTimelineSamples),@"sampleBytes":@(self.storedBytes),
+        @"sampleByteLimit":@(AxsCacheKeeperTimelineBytes),@"uncheckedSources":@(unchecked),@"sources":coverage,@"samples":[self.samples copy],
+        @"limitations":@[@"Changes between checks, before registry completion, after termination, or never published by the host may be absent.",
+            @"Stat is only a scheduling hint, not content identity. Large receipts have a proportional forced reread interval.",
+            @"Configuration is desired policy; receipt epochs are host observations. No cross-epoch or cross-process deltas are inferred."]};
+    }
+}
+@end
 static NSString *AxsCacheKeeperDiagnoseDigest(NSString *text) {
     NSData *bytes=[text dataUsingEncoding:NSUTF8StringEncoding];unsigned char digest[CC_SHA256_DIGEST_LENGTH];CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest);
     NSMutableString *out=[NSMutableString new];for(NSUInteger i=0;i<sizeof(digest);i++)[out appendFormat:@"%02x",digest[i]];return out;
@@ -293,6 +442,8 @@ NSDictionary *axs_cachekeeper_diagnose_report_projection(NSDictionary *report) {
     if(bytes && bytes.length<=AxsCacheKeeperDiagnoseReportLimit)return report;
     NSMutableDictionary *out=[report mutableCopy];out[@"outputDetailLimit"]=@"componentDetailsOmitted";
     if(![out[@"state"] isEqual:@"running"])out[@"state"]=@"partial";
+    if(report[@"stateTimeline"]){NSMutableDictionary *timeline=[report[@"stateTimeline"] mutableCopy];
+        timeline[@"state"]=@"partial";timeline[@"outputOmittedSamples"]=@([timeline[@"samples"] count]);timeline[@"samples"]=@[];out[@"stateTimeline"]=timeline;}
     for(NSString *key in @[@"savedBefore",@"savedAfter"]){
         NSDictionary *source=report[key];if(!source)continue;NSMutableArray *apps=[NSMutableArray new];
         for(NSDictionary *app in source[@"apps"]){NSMutableDictionary *row=[@{@"bundle":app[@"bundle"],@"configuration":app[@"configuration"] ?: @{}} mutableCopy];
@@ -381,6 +532,15 @@ int axs_cachekeeper_diagnose_collect_with_plan(NSString *outputBase,NSString *pl
         @"scope":@{@"capacity":@"currentSystemRegistryAllApplicationsWithinBudget",@"processes":@"registeredExecutableNameHeuristic",@"faults":@"existingSystemMetadataOnly"},
         @"capacity":@{@"state":@"notStarted",@"reason":@"afterObservationWindow"},
         @"limitations":@[@"No thread stack was collected; this report cannot determine the photo browsing hang root cause.",@"Executable name matching does not authenticate a live app bundle or prove responsiveness.",@"Capacity starts after the user observation window and is a non-atomic metadata traversal; observed bytes are not reclaimable bytes.",@"Private resource adapters and previously blocked runtime collection are not executed."]} mutableCopy];
+    NSTimeInterval timelineBegan=NSProcessInfo.processInfo.systemUptime;
+    AxsCacheKeeperStandaloneTimeline *timeline=[[AxsCacheKeeperStandaloneTimeline alloc] initWithFolder:pluginFolder bundles:AxsCacheKeeperDiagnoseTargets() uptime:timelineBegan];
+    [timeline sampleAtUptime:timelineBegan];report[@"stateTimeline"]=[timeline snapshot];
+    dispatch_queue_t timelineQueue=dispatch_queue_create("dev.local.cachekeeper.diagnose.timeline",DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t timelineTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,timelineQueue);
+    dispatch_source_set_timer(timelineTimer,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC,NSEC_PER_SEC/10);
+    dispatch_source_set_event_handler(timelineTimer,^{@autoreleasepool{[timeline sampleAtUptime:NSProcessInfo.processInfo.systemUptime];}});
+    dispatch_resume(timelineTimer);
+    @try {
     NSError *writeError=nil;if(!axs_cachekeeper_diagnose_write_json(report,output,&writeError))return 22;
     if(readyDescriptor>=0){
         NSData *ready=[NSJSONSerialization dataWithJSONObject:@{@"state":@"started",@"pid":@(getpid()),@"report":[output stringByAppendingPathComponent:@"report.json"],@"completionMarker":[output stringByAppendingPathComponent:@"完成.txt"],@"completion":@"pending"} options:0 error:nil];
@@ -396,11 +556,14 @@ int axs_cachekeeper_diagnose_collect_with_plan(NSString *outputBase,NSString *pl
     NSDictionary *savedBefore=axs_cachekeeper_diagnose_saved(pluginFolder,registered),*faultBefore=axs_cachekeeper_diagnose_fault_metadata(faultFolders);
     report[@"savedBefore"]=savedBefore;report[@"faultsBefore"]=faultBefore;report[@"phase"]=@"observing";
     NSTimeInterval begin=NSProcessInfo.processInfo.systemUptime,windowStarted=NSDate.date.timeIntervalSince1970,next=begin,published=begin-5;
+    @synchronized(timeline) {for(NSString *bundle in registered)[timeline addBundle:bundle];}
+    report[@"stateTimeline"]=[timeline snapshot];
     NSMutableArray *samples=[NSMutableArray new];
     while(NSProcessInfo.processInfo.systemUptime<begin+duration){@autoreleasepool{
         NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
         if(now>=next){[samples addObject:@{@"elapsed":@(now-begin),@"observation":axs_cachekeeper_diagnose_processes_for_targets(processTargets)}];next=now+1;}
         if(now-published>=5){report[@"processWindow"]=@{@"state":@"running",@"startedAt":@(windowStarted),@"samples":[samples copy]};
+            report[@"stateTimeline"]=[timeline snapshot];
             if(!axs_cachekeeper_diagnose_write_json(report,output,&writeError))return 22;published=now;}
         usleep(50000);
     }}
@@ -414,20 +577,27 @@ int axs_cachekeeper_diagnose_collect_with_plan(NSString *outputBase,NSString *pl
     NSDictionary *capacity=AxsCacheKeeperDiagnoseCapacity(capacityFolder,^NSDictionary *(NSError **error){if(error)*error=planError;return plan;},capacitySeconds,^BOOL(NSDictionary *snapshot){
         report[@"capacity"]=@{@"state":@"running",@"startedAt":@(capacityStarted),
             @"progress":@{@"totalRoots":snapshot[@"totalRoots"] ?: @0,@"completedRoots":snapshot[@"completedRoots"] ?: @0,@"failedRoots":snapshot[@"failedRoots"] ?: @0},@"detailScope":@"countsUntilTerminal"};
+        report[@"stateTimeline"]=[timeline snapshot];
         return axs_cachekeeper_diagnose_write_json(report,output,NULL);
     });
     if([capacity[@"state"] isEqual:@"outputError"])return 22;
     NSMutableDictionary *timed=[capacity mutableCopy];timed[@"startedAt"]=@(capacityStarted);timed[@"finishedAt"]=@(NSDate.date.timeIntervalSince1970);report[@"capacity"]=timed;
     report[@"largestObservedApplications"]=AxsCacheKeeperDiagnoseLargest(capacity[@"record"]);
+    dispatch_source_cancel(timelineTimer);dispatch_sync(timelineQueue,^{});
+    [timeline sampleAtUptime:NSProcessInfo.processInfo.systemUptime force:YES];
+    NSMutableDictionary *terminalTimeline=[[timeline snapshot] mutableCopy];terminalTimeline[@"collectionActiveThroughCapacity"]=@YES;
+    terminalTimeline[@"collectionFinishedElapsed"]=@(NSProcessInfo.processInfo.systemUptime-timelineBegan);
+    report[@"stateTimeline"]=terminalTimeline;
     BOOL complete=[capacity[@"state"] isEqual:@"complete"] && processComplete &&
         [faultBefore[@"state"] isEqual:@"available"] && [faultAfter[@"state"] isEqual:@"available"] &&
         [savedBefore[@"configurationSource"] isEqual:@"available"] && [report[@"savedAfter"][@"configurationSource"] isEqual:@"available"] &&
-        [savedBefore[@"state"] isEqual:@"complete"] && [report[@"savedAfter"][@"state"] isEqual:@"complete"];
+        [savedBefore[@"state"] isEqual:@"complete"] && [report[@"savedAfter"][@"state"] isEqual:@"complete"] && [terminalTimeline[@"state"] isEqual:@"complete"];
     report[@"state"]=complete ? @"complete" : @"partial";report[@"phase"]=@"finished";report[@"finishedAt"]=@(NSDate.date.timeIntervalSince1970);
     if(!axs_cachekeeper_diagnose_write_json(report,output,&writeError))return 22;
     NSDictionary *publishedReport=axs_cachekeeper_diagnose_report_projection(report);
     if(!AxsCacheKeeperDiagnoseCompleteMarker(output,publishedReport[@"state"],&writeError))return 24;
     return [publishedReport[@"state"] isEqual:@"complete"] ? 0 : 2;
+    } @finally {dispatch_source_cancel(timelineTimer);dispatch_sync(timelineQueue,^{});}
     }
 }
 int axs_cachekeeper_diagnose_collect(NSString *outputBase,NSString *pluginFolder,NSArray<NSString *> *faultFolders,NSTimeInterval duration,int readyDescriptor) {

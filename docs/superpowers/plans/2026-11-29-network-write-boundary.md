@@ -35,3 +35,9 @@
 - [ ] iOS真实注入的非空写入→限写→关闭持久恢复与必要数据保持；五私有主体和iOS17/卸载恢复按整体方案独立列未完成。
 
 Windows本机无xcrun，不能运行Apple Foundation；可继续用已授权GitHub hosted macOS完成云端门。没有self-hosted runner不阻断该路线。独立工具早已在总native入口注册，避免重复增设步骤；报告完整性修复不等于真实清理或禁写效果。
+
+
+## 后续同SHA证据
+
+- `0927182…` / `46561122904` 完整门已全过：63/63原生（含task超时反例、网络并发、独立工具）、六图片SDK、UIKit、Theos/deb/ZIP与Release。250.1下载验身份/架构/清单/SHA及ZIP源码通过；并非真机验收。
+- 一次运行时间线随后补齐并由 `15bae92d…` / `46567170207` 定向真实collector RED/GREEN通过。最终整合仍要新的完整同SHA门；URLCache生产源码未改，但不能用前次run替代最终树。
