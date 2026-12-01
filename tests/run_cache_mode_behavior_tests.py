@@ -40,6 +40,13 @@ def main():
             return result
 
         source = root / "AxsCacheKeeperNetworkCache.m"
+        if "--foundation-controls-only" in sys.argv:
+            binary = build(source, "foundation-controls")
+            for kind in ("path", "url"):
+                fixture = output / (kind + "-controls")
+                fixture.mkdir()
+                run(binary, "foundation-controls", fixture, kind).check_returncode()
+            return 0
         mutations = (
             ("memory-loss", "id result=axs_cachekeeper_original_init_path(object,selector,memory,frame.forwarded,path);",
              "id result=axs_cachekeeper_original_init_path(object,selector,(frame.forwarded==disk ? memory : 0),frame.forwarded,path);",
