@@ -90,6 +90,14 @@ def main():
             raise RuntimeError(f"RED first-enable-preexisting must fail only its cross-process persistence oracle; exit={red.returncode}, failures={failures}")
         print("Verified precise real IO RED: first-enable-preexisting")
         binary = build(source, "green")
+        timeout_fixture = output / "task-timeout-control"
+        timeout_fixture.mkdir()
+        timeout_control = run(binary, "task-read-timeout", timeout_fixture, "path")
+        failures = [line for line in (timeout_control.stdout + timeout_control.stderr).splitlines() if line.startswith("FAIL:")]
+        expected = "FAIL: cache mode behavior: Foundation task cache lookup completed before deadline"
+        if timeout_control.returncode != 1 or failures != [expected]:
+            raise RuntimeError("task read timeout must fail explicitly rather than look like a cache miss")
+        print("Verified precise task lookup timeout failure")
         for kind in ("path", "url"):
             store_fixture = output / (kind + "-preexisting")
             store_fixture.mkdir()

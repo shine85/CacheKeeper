@@ -15,7 +15,7 @@ static BOOL axs_cachekeeper_test_observe_network;
 static BOOL axs_cachekeeper_test_network_prepared;
 static void (*axs_cachekeeper_test_real_store_request)(id, SEL, NSCachedURLResponse *, NSURLRequest *);
 static void (*axs_cachekeeper_test_real_store_task)(id, SEL, NSCachedURLResponse *, NSURLSessionDataTask *);
-static NSCachedURLResponse *axs_cachekeeper_test_last_store_response;
+static NSCachedURLResponse *axs_cachekeeper_test_last_request_response,*axs_cachekeeper_test_last_task_response;
 static NSUInteger axs_cachekeeper_test_store_request_calls,axs_cachekeeper_test_store_task_calls;
 
 typedef NS_ENUM(NSUInteger, AxsCacheKeeperTestSourceMode) {
@@ -87,12 +87,12 @@ static id axs_cachekeeper_test_init_url(id object __attribute__((ns_consumed)), 
     return axs_cachekeeper_test_finish_init(axs_cachekeeper_test_real_url(object,selector,memory,disk,url));
 }
 static void axs_cachekeeper_test_store_request(id cache, SEL selector, NSCachedURLResponse *response, NSURLRequest *request) {
-    axs_cachekeeper_test_last_store_response=response;
+    axs_cachekeeper_test_last_request_response=response;
     axs_cachekeeper_test_store_request_calls++;
     axs_cachekeeper_test_real_store_request(cache,selector,response,request);
 }
 static void axs_cachekeeper_test_store_task(id cache, SEL selector, NSCachedURLResponse *response, NSURLSessionDataTask *task) {
-    axs_cachekeeper_test_last_store_response=response;
+    axs_cachekeeper_test_last_task_response=response;
     axs_cachekeeper_test_store_task_calls++;
     axs_cachekeeper_test_real_store_task(cache,selector,response,task);
 }
@@ -134,10 +134,10 @@ void axs_cachekeeper_run_network_store_forwarding_tests(NSString *fixture) {
     NSCachedURLResponse *taskResponse=[[NSCachedURLResponse alloc] initWithResponse:http data:[@"task" dataUsingEncoding:NSUTF8StringEncoding]
         userInfo:@{@"identity":@"task"} storagePolicy:NSURLCacheStorageAllowed];
 
-    axs_cachekeeper_test_last_store_response=nil;
+    axs_cachekeeper_test_last_request_response=nil;
     axs_cachekeeper_test_store_request_calls=0;
     [cache storeCachedResponse:requestResponse forRequest:request];
-    NSCachedURLResponse *restrictedRequest=axs_cachekeeper_test_last_store_response;
+    NSCachedURLResponse *restrictedRequest=axs_cachekeeper_test_last_request_response;
     axs_cachekeeper_network_require(axs_cachekeeper_test_store_request_calls==1 && restrictedRequest!=requestResponse,
         @"prevent request入口转换磁盘响应一次并只转发一次");
     NSHTTPURLResponse *restrictedRequestHTTP=(NSHTTPURLResponse *)restrictedRequest.response;
@@ -146,10 +146,10 @@ void axs_cachekeeper_run_network_store_forwarding_tests(NSString *fixture) {
         restrictedRequestHTTP.statusCode==201 && [restrictedRequestHTTP.allHeaderFields[@"Content-Type"] isEqual:@"application/octet-stream"] &&
         [restrictedRequest.userInfo isEqual:requestResponse.userInfo],@"prevent request转换保留公开字段并只降存储策略");
 
-    axs_cachekeeper_test_last_store_response=nil;
+    axs_cachekeeper_test_last_task_response=nil;
     axs_cachekeeper_test_store_task_calls=0;
     [cache storeCachedResponse:taskResponse forDataTask:task];
-    NSCachedURLResponse *restrictedTask=axs_cachekeeper_test_last_store_response;
+    NSCachedURLResponse *restrictedTask=axs_cachekeeper_test_last_task_response;
     axs_cachekeeper_network_require(axs_cachekeeper_test_store_task_calls==1 && restrictedTask!=taskResponse,
         @"prevent task入口转换磁盘响应一次并只转发一次");
     NSHTTPURLResponse *restrictedTaskHTTP=(NSHTTPURLResponse *)restrictedTask.response;
@@ -159,17 +159,17 @@ void axs_cachekeeper_run_network_store_forwarding_tests(NSString *fixture) {
         [restrictedTask.userInfo isEqual:taskResponse.userInfo],@"prevent task转换保留公开字段并只降存储策略");
 
     axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(NO),@"关闭 prevent 后存储转发边界恢复");
-    axs_cachekeeper_test_last_store_response=nil;
+    axs_cachekeeper_test_last_request_response=nil;
     axs_cachekeeper_test_store_request_calls=0;
     [cache storeCachedResponse:requestResponse forRequest:request];
     axs_cachekeeper_network_require(axs_cachekeeper_test_store_request_calls==1 &&
-        axs_cachekeeper_test_last_store_response==requestResponse && requestResponse.storagePolicy==NSURLCacheStorageAllowed,
+        axs_cachekeeper_test_last_request_response==requestResponse && requestResponse.storagePolicy==NSURLCacheStorageAllowed,
         @"关闭时 request入口原样透传响应对象及策略");
-    axs_cachekeeper_test_last_store_response=nil;
+    axs_cachekeeper_test_last_task_response=nil;
     axs_cachekeeper_test_store_task_calls=0;
     [cache storeCachedResponse:taskResponse forDataTask:task];
     axs_cachekeeper_network_require(axs_cachekeeper_test_store_task_calls==1 &&
-        axs_cachekeeper_test_last_store_response==taskResponse && taskResponse.storagePolicy==NSURLCacheStorageAllowed,
+        axs_cachekeeper_test_last_task_response==taskResponse && taskResponse.storagePolicy==NSURLCacheStorageAllowed,
         @"关闭时 task入口原样透传响应对象及策略");
     axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(NO),@"存储转发观察测试关闭策略");
     puts("PASS: NSURLCache both store IMPs receive restricted copies when prevented and exact original objects when disabled");
