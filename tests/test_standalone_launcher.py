@@ -35,7 +35,7 @@ class LauncherTests(unittest.TestCase):
                 executable(tools/'stat',f'#!/bin/sh\n[ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %d:%i ] && [ "$4" = -- ] && [ "$#" = 5 ] || exit 98\nexec "{actual_stat}" -L -f %d:%i "$5"\n')
             actual_ln=shutil.which('ln')
             executable(tools/'ln',f'#!/bin/sh\n[ "$1" = -s ] && [ "$2" = / ] || exit 99\nexec "{actual_ln}" -s "$CK_FIXTURE_ROOT" "$3"\n')
-            executable(package/'ckdiagnose','#!/bin/sh\n[ "$1" = --background ] && [ "$2" = --output ] && [ -d "$3" ] && [ "$4" = --duration ] && [ "$5" = 90 ] || exit 90\nprintf \'{"state":"started"}\\n\'\n')
+            executable(package/'ckdiagnose','#!/bin/sh\n[ "$1" = --background ] && [ "$2" = --output ] && [ -d "$3" ] && [ "$4" = --duration ] && [ "$5" = 600 ] || exit 90\nprintf \'{"state":"started"}\\n\'\n')
             environment=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],CK_FIXTURE_ROOT=str(root))
             for _ in range(2):
                 result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)

@@ -20,6 +20,8 @@ static NSURLCache *ckcache(NSString *root,NSString *name,BOOL url) {
     return url ? [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:8388608 directoryURL:[NSURL fileURLWithPath:path isDirectory:YES]] :
         [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:8388608 diskPath:path];
 }
+// The unhooked controls prove Foundation admits this 128 KiB payload in 8 MiB memory.
+// A 1 MiB fixture rejected MemoryOnly entries before any production hook ran.
 static NSURLCache *ckpreexisting_cache(NSString *root,NSString *name,BOOL url) {
     NSString *path=[root stringByAppendingPathComponent:name];
     return url ? [[NSURLCache alloc] initWithMemoryCapacity:8388608 diskCapacity:8388608 directoryURL:[NSURL fileURLWithPath:path isDirectory:YES]] :
@@ -119,6 +121,13 @@ static NSURLSessionDataTask *ckactive_data_task(NSURLCache *cache,NSString *name
     if (sessionOut) *sessionOut=session;
     return task;
 }
+@interface AxsCacheKeeperUnresponsiveCache : NSURLCache
+@end
+@implementation AxsCacheKeeperUnresponsiveCache
+- (void)getCachedResponseForDataTask:(NSURLSessionDataTask *)task completionHandler:(void (^)(NSCachedURLResponse *))completionHandler {
+    (void)task;(void)completionHandler;
+}
+@end
 static NSCachedURLResponse *cktask_response(NSURLCache *cache,NSURLSessionDataTask *task) {
     dispatch_semaphore_t completed=dispatch_semaphore_create(0);
     __block NSCachedURLResponse *result=nil;
@@ -126,7 +135,8 @@ static NSCachedURLResponse *cktask_response(NSURLCache *cache,NSURLSessionDataTa
         result=response;
         dispatch_semaphore_signal(completed);
     }];
-    if (dispatch_semaphore_wait(completed,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))!=0) return nil;
+    ckcheck(dispatch_semaphore_wait(completed,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))==0,
+        "Foundation task cache lookup completed before deadline");
     return result;
 }
 static void ckfinish_active_task(NSURLSessionDataTask *task) {
@@ -156,51 +166,6 @@ static BOOL ckwait(BOOL (^condition)(void)) {
     while (!condition() && NSProcessInfo.processInfo.systemUptime<end) [NSThread sleepForTimeInterval:0.02];
     return condition();
 }
-static void ckfoundation_storage_matrix(NSString *root,BOOL url) {
-    for (NSNumber *memoryValue in @[@1048576,@8388608]) {
-        for (NSNumber *sizeValue in @[@48,@131072]) {
-            for (NSNumber *policyValue in @[@(NSURLCacheStorageAllowed),@(NSURLCacheStorageAllowedInMemoryOnly)]) {
-                for (NSString *entry in @[@"request",@"suspended-task",@"active-task"]) {
-                    NSString *name=[NSString stringWithFormat:@"control-%@-%@-%@-%@",memoryValue,sizeValue,policyValue,entry];
-                    NSString *path=[root stringByAppendingPathComponent:name];
-                    NSUInteger memory=memoryValue.unsignedIntegerValue;
-                    NSURLCache *cache=url ? [[NSURLCache alloc] initWithMemoryCapacity:memory diskCapacity:8388608 directoryURL:[NSURL fileURLWithPath:path isDirectory:YES]] :
-                        [[NSURLCache alloc] initWithMemoryCapacity:memory diskCapacity:8388608 diskPath:path];
-                    NSMutableData *payload=[NSMutableData dataWithLength:sizeValue.unsignedIntegerValue];
-                    for (NSUInteger i=0;i<payload.length;i++) ((unsigned char *)payload.mutableBytes)[i]=(unsigned char)((i*73+19)%251);
-                    NSURLRequest *request=ckrequest(name);
-                    NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
-                        headerFields:@{@"Cache-Control":@"public, max-age=3600",@"Content-Type":@"application/octet-stream"}];
-                    NSCachedURLResponse *cached=[[NSCachedURLResponse alloc] initWithResponse:response data:payload userInfo:@{@"fixture":name}
-                        storagePolicy:(NSURLCacheStoragePolicy)policyValue.unsignedIntegerValue];
-                    NSURLSession *session=nil;NSURLSessionDataTask *task=nil;
-                    if ([entry isEqual:@"request"]) [cache storeCachedResponse:cached forRequest:request];
-                    else {
-                        if ([entry isEqual:@"active-task"]) task=ckactive_data_task(cache,name,&session);
-                        else {
-                            NSURLSessionConfiguration *configuration=[NSURLSessionConfiguration ephemeralSessionConfiguration];
-                            configuration.URLCache=cache;session=[NSURLSession sessionWithConfiguration:configuration];
-                            task=[session dataTaskWithRequest:request];
-                        }
-                        [cache storeCachedResponse:cached forDataTask:task];
-                    }
-                    NSCachedURLResponse *saved=task ? cktask_response(cache,task) : [cache cachedResponseForRequest:request];
-                    fprintf(stderr,"FOUNDATION_CONTROL initializer=%s memory=%lu payload=%lu policy=%lu entry=%s immediate=%s bytes=%lu taskState=%ld currentRequest=%s\n",
-                        url ? "url" : "path",(unsigned long)memory,(unsigned long)payload.length,(unsigned long)policyValue.unsignedIntegerValue,
-                        entry.UTF8String,[saved.data isEqual:payload] ? "match" : "nil-or-mismatch",(unsigned long)saved.data.length,
-                        task ? (long)task.state : -1,task.currentRequest ? "present" : "nil");
-                    [NSThread sleepForTimeInterval:0.2];
-                    saved=task ? cktask_response(cache,task) : [cache cachedResponseForRequest:request];
-                    fprintf(stderr,"FOUNDATION_DELAYED initializer=%s memory=%lu payload=%lu policy=%lu entry=%s result=%s bytes=%lu\n",
-                        url ? "url" : "path",(unsigned long)memory,(unsigned long)payload.length,(unsigned long)policyValue.unsignedIntegerValue,
-                        entry.UTF8String,[saved.data isEqual:payload] ? "match" : "nil-or-mismatch",(unsigned long)saved.data.length);
-                    if ([entry isEqual:@"active-task"]) ckfinish_active_task(task);
-                    [session invalidateAndCancel];
-                }
-            }
-        }
-    }
-}
 static void ckfoundation_memory_store_controls(NSString *root,BOOL url) {
     for (NSString *entry in @[@"request",@"task"]) {
         NSString *name=[@"memory-only-positive-" stringByAppendingString:entry];
@@ -227,9 +192,11 @@ int main(int argc,const char **argv) {
         BOOL url=!strcmp(argv[3],"url");
         // No HTTP request is sent. These are synthetic cacheable responses in the
         // test process's own Foundation cache directories, not user containers.
-        if ([action isEqual:@"foundation-controls"]) {
-            ckfoundation_storage_matrix(root,url);
-            return 0;
+        if ([action isEqual:@"task-read-timeout"]) {
+            NSURLSession *session=[NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
+            NSURLSessionDataTask *task=[session dataTaskWithRequest:ckrequest(@"timeout-control")];
+            (void)cktask_response([AxsCacheKeeperUnresponsiveCache new],task);
+            ckcheck(NO,"timeout fixture must not return a cache miss");
         } else if ([action isEqual:@"produce"]) {
             axs_cachekeeper_run_network_mode_tests(root);
             axs_cachekeeper_run_network_store_forwarding_tests(root);

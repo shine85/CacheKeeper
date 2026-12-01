@@ -64,6 +64,21 @@ def main():
         tests=output/'tests'
         subprocess.run(flags+[str(source/'tests/standalone_diagnostics_tests.m')]+list(map(str,dependencies))+['-o',str(tests)],check=True,timeout=60)
         subprocess.run([str(tests),str(fixture)],check=True,timeout=60)
+        timeline_before=subprocess.run(['git','show','092718250d6e79dc32edafad865f0037f4d30bf1:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],cwd=root,capture_output=True,check=True,timeout=15).stdout
+        assert hashlib.sha256(timeline_before).hexdigest()=='0886023565d2c3ba470d0b465e402ddcf943c1cb7554c4ac05d552ad08b7c8f8'
+        timeline_source=output/'timeline-before.m';timeline_source.write_bytes(timeline_before)
+        timeline_red=output/'timeline-red'
+        subprocess.run(flags+['-DAXS_CACHEKEEPER_TIMELINE_BASELINE=1',str(source/'tests/standalone_timeline_tests.m'),str(timeline_source)]+list(map(str,dependencies[1:]))+['-o',str(timeline_red)],check=True,timeout=60)
+        timeline_red_home=output/'timeline-red-home';timeline_red_home.mkdir()
+        result=subprocess.run([str(timeline_red),str(timeline_red_home)],capture_output=True,text=True,timeout=60)
+        assert result.returncode==1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$',result.stderr,re.MULTILINE)==['FAIL: standalone: one run records configuration and published state timeline'],result.stdout+result.stderr
+        print('PASS: fixed 250.1 absent transition timeline RED')
+        timeline=output/'timeline'
+        subprocess.run(flags+[str(source/'tests/standalone_timeline_tests.m')]+list(map(str,dependencies))+['-o',str(timeline)],check=True,timeout=60)
+        timeline_home=output/'timeline-home';timeline_home.mkdir()
+        subprocess.run([str(timeline),str(timeline_home)],check=True,timeout=60)
+        timeline_budget_home=output/'timeline-budgets';timeline_budget_home.mkdir()
+        subprocess.run([str(timeline),str(timeline_budget_home),'budgets'],check=True,timeout=60)
         failures=[]
         def run_scenario(label,args,timeout=60):
             try:result=subprocess.run(args,timeout=timeout)

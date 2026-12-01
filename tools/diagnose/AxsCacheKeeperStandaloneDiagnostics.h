@@ -1,6 +1,12 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
+@interface AxsCacheKeeperStandaloneTimeline : NSObject
+- (instancetype)initWithFolder:(NSString *)folder bundles:(NSArray<NSString *> *)bundles uptime:(NSTimeInterval)uptime;
+- (void)sampleAtUptime:(NSTimeInterval)uptime;
+- (NSDictionary *)snapshot;
+@end
+
 // All output is technical metadata; callers supply only collector-owned output folders.
 NSDictionary *axs_cachekeeper_diagnose_saved(NSString *folder,NSArray<NSString *> *requested);
 NSDictionary *axs_cachekeeper_diagnose_fault_metadata(NSArray<NSString *> *folders);

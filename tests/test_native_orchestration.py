@@ -143,6 +143,23 @@ class NativeOrchestrationTests(unittest.TestCase):
         self.assertIn("getCachedResponseForDataTask:task", source)
         self.assertIn("cktask_response(taskCache,blockedTask)", source)
 
+    def test_task_cache_read_timeout_is_not_a_cache_miss(self):
+        source = (ROOT / "tests/cache_mode_behavior_tests.m").read_text(encoding="utf-8")
+        start = source.index("static NSCachedURLResponse *cktask_response(")
+        end = source.index("static void ckfinish_active_task(", start)
+        getter = source[start:end]
+        self.assertNotIn("!=0) return nil", getter)
+        self.assertIn('"Foundation task cache lookup completed before deadline"', getter)
+        runner = (ROOT / "tests/run_cache_mode_behavior_tests.py").read_text(encoding="utf-8")
+        self.assertIn('"task-read-timeout"', runner)
+
+    def test_store_observers_keep_each_entry_response_independent(self):
+        source = (ROOT / "tests/network_cache_tests.m").read_text(encoding="utf-8")
+        self.assertNotIn("axs_cachekeeper_test_last_store_response", source)
+        self.assertIn("axs_cachekeeper_test_last_request_response=response;", source)
+        self.assertIn("axs_cachekeeper_test_last_task_response=response;", source)
+        self.assertIn("restrictedTask=axs_cachekeeper_test_last_task_response;", source)
+
     def test_task_persistence_verifier_uses_a_resumed_task_and_task_getter(self):
         source = (ROOT / "tests/cache_mode_behavior_tests.m").read_text(encoding="utf-8")
         start = source.index('if ([action isEqual:@"store-verify"])')

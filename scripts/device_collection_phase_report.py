@@ -73,20 +73,39 @@ def _writer(app,stage):
     if state!='available' or data is None: return dict(status='notObserved' if state in ('missing','notObserved','unavailable') else 'insufficientEvidence',reason=state)
     observation=data.get('writeObservation')
     if type(observation) is not dict or type(observation.get('epochs')) is not list: return dict(status='insufficientEvidence',reason='writerObservationMissing')
-    if stage=='disabled':
-        history=data.get('operationHistory',{}); events=[e for p in history.get('processes',[]) if type(p) is dict for e in p.get('events',[]) if type(e) is dict] if type(history) is dict else []
-        return dict(status='notTriggered',reason='noPositiveNonemptyWriteAfterDisable' if any(e.get('reason')=='appDisabled' for e in events) else 'disabledEventMissing')
     target_mode='prevent' if stage=='prevent' else 'clean' if stage=='clean' else None
     candidates=[e for e in observation['epochs'] if type(e) is dict and e.get('mode') in ('prevent','clean','auto') and (target_mode is None or e.get('mode')==target_mode)]
     if not candidates: return dict(status='notObserved',reason='noMatchingModeEpoch')
     epoch=candidates[-1]; counts=epoch.get('data')
+    enabled=epoch.get('enabled')
+    if type(enabled) is not bool: return dict(status='insufficientEvidence',reason='writerEpochMetadataInvalid')
     if type(counts) is not dict: return dict(status='insufficientEvidence',reason='writerCountsMissing')
+    dropped=observation.get('droppedEpochs'); truncated=observation.get('truncated'); overflow=observation.get('overflow',False)
+    if type(dropped) is not int or dropped<0 or type(truncated) is not bool or type(overflow) is not bool or truncated!=(dropped>0):
+        return dict(status='insufficientEvidence',reason='writerObservationMetadataInvalid')
     values={key:counts.get('nonempty'+key.capitalize()) for key in ('attempts','blocked','allowed')}
-    if any(type(v) is not int or v<0 for v in values.values()): return dict(status='insufficientEvidence',reason='writerCountsInvalid')
-    if epoch.get('identityState')!='verified' or observation.get('truncated') is True or observation.get('droppedEpochs',0)>0 or counts.get('overflow') is True:
+    if any(type(v) is not int or v<0 for v in values.values()) or type(counts.get('overflow')) is not bool:
+        return dict(status='insufficientEvidence',reason='writerCountsInvalid')
+    totals={key:counts.get(key) for key in ('attempts','blocked','allowed')}
+    if any(type(v) is not int or v<0 for v in totals.values()): return dict(status='insufficientEvidence',reason='writerCountsInvalid')
+    if any(values[key]>totals[key] for key in values): return dict(status='insufficientEvidence',reason='writerCountsInvalid')
+    if totals['attempts']!=totals['blocked']+totals['allowed']:
+        return dict(status='insufficientEvidence',reason='writerCountsDoNotReconcile')
+    if values['attempts']!=values['blocked']+values['allowed']:
+        return dict(status='insufficientEvidence',reason='writerCountsDoNotReconcile')
+    if not enabled or epoch['mode']=='clean':
+        if totals['blocked']: return dict(status='insufficientEvidence',reason='writerModeCountsInvalid')
+        if 'extended' in epoch:
+            extended=epoch['extended']
+            if type(extended) is not dict or type(extended.get('blocked')) is not int or extended['blocked']!=0:
+                return dict(status='insufficientEvidence',reason='writerModeCountsInvalid')
+    if epoch.get('identityState')!=('verified' if enabled else 'notRevalidated') or truncated or dropped>0 or overflow or counts.get('overflow') is True:
         return dict(status='insufficientEvidence',reason='identityUnverifiedOrTruncated',nonempty=values)
+    if stage=='disabled':
+        history=data.get('operationHistory',{}); events=[e for p in history.get('processes',[]) if type(p) is dict for e in p.get('events',[]) if type(e) is dict] if type(history) is dict else []
+        return dict(status='notTriggered',reason='noPositiveNonemptyWriteAfterDisable' if any(e.get('reason')=='appDisabled' for e in events) else 'disabledEventMissing')
+    if not enabled: return dict(status='insufficientEvidence',reason='identityUnverifiedOrTruncated',nonempty=values)
     if values['attempts']==0: return dict(status='notTriggered',reason='noNonemptyAttempts',mode=epoch.get('mode'),epoch=epoch.get('epoch'))
-    if values['attempts']!=values['blocked']+values['allowed']: return dict(status='insufficientEvidence',reason='writerCountsDoNotReconcile',nonempty=values)
     return dict(status='observed',mode=epoch.get('mode'),epoch=epoch.get('epoch'),configuration=epoch.get('configuration'),installation=epoch.get('installation'),nonempty=values)
 
 
