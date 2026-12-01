@@ -42,9 +42,13 @@ def main():
                  '-I' + str(root / 'tests/include'), '-I' + str(root), '-framework', 'Foundation']
         test = root / 'tests/network_device_verification_tests.m'
         missing = work / 'missing-implementation'
-        subprocess.run(flags + [str(test), '-o', str(missing)], check=True, timeout=60)
+        # weak_import preserves a NULL check at runtime; this fixture alone has
+        # no library defining the symbol, so permit exactly that unresolved name.
+        # Every implementation/CLI/device build retains ordinary strict linking.
+        subprocess.run(flags + ['-Wl,-U,_axs_cachekeeper_verify_network', str(test), '-o', str(missing)],
+                       check=True, timeout=60)
         red = subprocess.run([str(missing)], capture_output=True, text=True, timeout=15)
-        if red.returncode != 1 or red.stderr.strip() != 'FAIL: network verification: verification implementation is available':
+        if red.returncode != 1 or red.stdout.strip() or red.stderr.strip() != 'FAIL: network verification: verification implementation is available':
             raise RuntimeError('missing implementation must fail only its result-contract assertion: ' + red.stderr)
         print('PASS: precise missing implementation RED')
         dependencies = [str(core), str(root / 'AxsCacheKeeperNetworkCache.m')]

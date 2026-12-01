@@ -1,6 +1,11 @@
 """Reject fake REDs, incomplete suites and bypassed dynamic-framework source tests."""
 from pathlib import Path
 import sys
+import json
+import os
+import subprocess
+import tempfile
+from unittest.mock import patch
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -42,6 +47,44 @@ class FrameworkOrchestrationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):runner.require_methods(value,['testOne'],False)
         with self.assertRaises(RuntimeError):runner.require_methods(log,['testOne','testTwo'],False)
         runner.require_methods(log.replace('passed','failed'),['testOne'],True)
+
+    def test_timed_out_stage_preserves_failure_and_partial_output(self):
+        # A timeout must remain failed and leave the captured compiler evidence.
+        error=subprocess.TimeoutExpired(['compiler'],2,output=b'compile stdout\n',stderr=b'compile stderr\n')
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='sdk-timeout-') as folder:
+            output=Path(folder);summary=dict(state='running',stages=[])
+            with patch.object(runner,'run_command',side_effect=error):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    runner.run_stage(output,summary,'sdk-build',['compiler'],timeout=2)
+            self.assertTrue((output/'sdk-build.log').is_file(),'timed out compiler output must remain available')
+            self.assertEqual((output/'sdk-build.log').read_text(encoding='utf-8'),'compile stdout\ncompile stderr\n')
+            row=json.loads((output/'summary.json').read_text())['stages'][0]
+            self.assertEqual(row['state'],'timeout');self.assertEqual(row['timeoutSeconds'],2)
+            self.assertNotEqual(row.get('returncode'),0)
+
+    def test_real_child_timeout_persists_stage_and_posix_output(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='sdk-real-timeout-') as folder:
+            output=Path(folder);summary=dict(state='running',stages=[])
+            command=[sys.executable,'-u','-c',
+                'import sys,time;print("actual stdout",flush=True);print("actual stderr",file=sys.stderr,flush=True);time.sleep(30)']
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.run_stage(output,summary,'actual-timeout',command,timeout=1)
+            row=json.loads((output/'summary.json').read_text())['stages'][0]
+            self.assertEqual(row['state'],'timeout');self.assertNotEqual(row.get('returncode'),0)
+            log=(output/'actual-timeout.log').read_text(encoding='utf-8')
+            if os.name=='posix':
+                self.assertIn('actual stdout',log);self.assertIn('actual stderr',log)
+
+    def test_real_success_and_nonzero_stage_keep_outputs(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='sdk-stage-') as folder:
+            output=Path(folder);summary=dict(state='running',stages=[])
+            result=runner.run_stage(output,summary,'success',[sys.executable,'-c','print("compiled")'])
+            self.assertEqual(result.returncode,0);self.assertEqual((output/'success.log').read_text(),'compiled\n')
+            with self.assertRaises(RuntimeError):
+                runner.run_stage(output,summary,'failure',[sys.executable,'-c','import sys;print("error");sys.exit(7)'])
+            rows=json.loads((output/'summary.json').read_text())['stages']
+            self.assertEqual([(r['state'],r['returncode']) for r in rows],[('passed',0),('nonzero',7)])
+            self.assertEqual((output/'failure.log').read_text(),'error\n')
 
     def test_generated_spec_uses_real_framework_and_production_source(self):
         framework=ROOT/'tmp/fixture/SDWebImage.framework';candidate=ROOT/'AxsCacheKeeperImageCache.m'
