@@ -22,8 +22,8 @@ static NSURLCache *ckcache(NSString *root,NSString *name,BOOL url) {
 }
 static NSURLCache *ckpreexisting_cache(NSString *root,NSString *name,BOOL url) {
     NSString *path=[root stringByAppendingPathComponent:name];
-    return url ? [[NSURLCache alloc] initWithMemoryCapacity:1048576 diskCapacity:8388608 directoryURL:[NSURL fileURLWithPath:path isDirectory:YES]] :
-        [[NSURLCache alloc] initWithMemoryCapacity:1048576 diskCapacity:8388608 diskPath:path];
+    return url ? [[NSURLCache alloc] initWithMemoryCapacity:8388608 diskCapacity:8388608 directoryURL:[NSURL fileURLWithPath:path isDirectory:YES]] :
+        [[NSURLCache alloc] initWithMemoryCapacity:8388608 diskCapacity:8388608 diskPath:path];
 }
 static NSCachedURLResponse *ckresponse(NSString *name, NSURLCacheStoragePolicy policy) {
     NSURLRequest *request=ckrequest(name);
@@ -201,6 +201,25 @@ static void ckfoundation_storage_matrix(NSString *root,BOOL url) {
         }
     }
 }
+static void ckfoundation_memory_store_controls(NSString *root,BOOL url) {
+    for (NSString *entry in @[@"request",@"task"]) {
+        NSString *name=[@"memory-only-positive-" stringByAppendingString:entry];
+        NSURLCache *cache=ckpreexisting_cache(root,name,url);
+        NSCachedURLResponse *response=ckresponse(name,NSURLCacheStorageAllowedInMemoryOnly);
+        NSURLSession *session=nil;NSURLSessionDataTask *task=nil;
+        if ([entry isEqual:@"request"]) [cache storeCachedResponse:response forRequest:ckrequest(name)];
+        else {
+            task=ckactive_data_task(cache,name,&session);
+            [cache storeCachedResponse:response forDataTask:task];
+        }
+        NSCachedURLResponse *saved=task ? cktask_response(cache,task) : [cache cachedResponseForRequest:ckrequest(name)];
+        ckcheck([saved.data isEqual:ckpayload()],"unhooked Foundation accepts same payload with memory-only policy");
+        fprintf(stderr,"FOUNDATION_POSITIVE initializer=%s entry=%s payload=%lu memory=%lu policy=%lu\n",url ? "url" : "path",
+            entry.UTF8String,(unsigned long)saved.data.length,(unsigned long)cache.memoryCapacity,(unsigned long)saved.storagePolicy);
+        if (task) ckfinish_active_task(task);
+        [session invalidateAndCancel];
+    }
+}
 int main(int argc,const char **argv) {
     @autoreleasepool {
         ckcheck(argc==4,"expected action, fixture and initializer");
@@ -265,6 +284,7 @@ int main(int argc,const char **argv) {
             puts("PASS: preexisting request entry was not persisted across processes");
             return 0;
         } else if ([action isEqual:@"store-produce"]) {
+            ckfoundation_memory_store_controls(root,url);
             // These nonshared caches are born before the first enable installs
             // hooks. The storage wrapper, rather than the capacity ledger, must
             // enforce the later policy for both public entry points.

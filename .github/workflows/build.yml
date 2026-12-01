@@ -126,7 +126,7 @@ jobs:
         run: |
           mkdir -p tmp/native-results
           set -o pipefail
-          python3 tests/run_cache_mode_behavior_tests.py --foundation-controls-only 2>&1 | tee tmp/native-tests.log
+          python3 tests/run_cache_mode_behavior_tests.py 2>&1 | tee tmp/native-tests.log
 
       - name: 保存原生回归日志与汇总
         if: always()
