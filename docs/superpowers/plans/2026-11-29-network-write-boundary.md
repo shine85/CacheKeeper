@@ -29,9 +29,24 @@
 - [x] 真实Apple Foundation配对对照定位夹具容量问题，移除未证的task根因解释。
 - [x] 修正夹具后的定向精准RED/GREEN已由上列诊断SHA证明。
 - [x] 独立审查识别并修正读取超时误判miss、双入口观察值相互覆盖；新增本地源码回归先RED后GREEN。
-- [ ] 最终候选SHA运行完整native（含初始化/网络并发/独立工具）、UIKit和全部真实图片SDK套件。新增task不回调反例必须命中唯一timeout断言。
-- [ ] 同SHA RootHide Theos编译、deb和arm64/arm64e签名工具ZIP核验；Release保持完整依赖门。
-- [ ] 下载成功产物复核package/version/source、成员、签名/架构、SHA256及完整日志；通过后提供集中真机步骤。
+- [x] 最终候选SHA运行完整native（含初始化/网络并发/独立工具）、UIKit和全部真实图片SDK套件。新增task不回调反例必须命中唯一timeout断言。
+- [x] 同SHA RootHide Theos编译、deb和arm64/arm64e签名工具ZIP核验；Release保持完整依赖门。
+- [x] 下载成功产物复核package/version/source、成员、签名/架构、SHA256及完整日志；通过后提供集中真机步骤。
 - [ ] iOS真实注入的非空写入→限写→关闭持久恢复与必要数据保持；五私有主体和iOS17/卸载恢复按整体方案独立列未完成。
 
 Windows本机无xcrun，不能运行Apple Foundation；可继续用已授权GitHub hosted macOS完成云端门。没有self-hosted runner不阻断该路线。独立工具早已在总native入口注册，避免重复增设步骤；报告完整性修复不等于真实清理或禁写效果。
+
+
+## 后续同SHA证据
+
+- `0927182…` / `46561122904` 完整门已全过：63/63原生（含task超时反例、网络并发、独立工具）、六图片SDK、UIKit、Theos/deb/ZIP与Release。250.1下载验身份/架构/清单/SHA及ZIP源码通过；并非真机验收。
+- 一次运行时间线随后补齐并由 `15bae92d…` / `46567170207` 定向真实collector RED/GREEN通过。最终整合仍要新的完整同SHA门；URLCache生产源码未改，但不能用前次run替代最终树。
+
+
+## 252.1 已归档结果与后续执行
+
+最终 `b25062830c198b3504a5da1a771107f1abddd411` / run `46568216967` 的完整 Actions 已完成且全部成功；本段更新上文当时尚待完整构建的历史状态。原生 63/63、六图片 SDK、UIKit 九套、Theos/deb/双架构工具及 Release 的同 SHA 原件已归档 `packages/验收证据/0.7.2-252.1/`，以上开发侧三门据此勾选，未重跑测试。
+
+252.1 当前手机两份独立报告已完成；彩云天气/米家取得图片 SDK 非空限写、同 action 非空清理和关闭后新实例转交。它们不是 URLCache 持久化实测，也不证明同实例即时恢复。真实 iOS 门继续未勾选。
+
+下一步按 [252.1 后最终交付实施计划](2026-12-01-post-252-final-delivery.md) 执行：开发侧先准备自有数据设备验证与私有契约工作，不重复全机容量采集。新工具尚未实现，不以本文计划充当交付。

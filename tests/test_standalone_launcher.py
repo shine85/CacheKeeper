@@ -35,7 +35,7 @@ class LauncherTests(unittest.TestCase):
                 executable(tools/'stat',f'#!/bin/sh\n[ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %d:%i ] && [ "$4" = -- ] && [ "$#" = 5 ] || exit 98\nexec "{actual_stat}" -L -f %d:%i "$5"\n')
             actual_ln=shutil.which('ln')
             executable(tools/'ln',f'#!/bin/sh\n[ "$1" = -s ] && [ "$2" = / ] || exit 99\nexec "{actual_ln}" -s "$CK_FIXTURE_ROOT" "$3"\n')
-            executable(package/'ckdiagnose','#!/bin/sh\n[ "$1" = --background ] && [ "$2" = --output ] && [ -d "$3" ] && [ "$4" = --duration ] && [ "$5" = 600 ] || exit 90\nprintf \'{"state":"started"}\\n\'\n')
+            executable(package/'ckdiagnose','#!/bin/sh\n[ "$1" = --background ] && [ "$2" = --output ] && [ -d "$3" ] && [ "$4" = --duration ] && [ "$5" = 600 ] && [ "$6" = --verify-tool ] && [ "$7" = "' + str(package/'ckverify') + '" ] || exit 90\nprintf \'{"state":"started"}\\n\'\n')
             environment=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],CK_FIXTURE_ROOT=str(root))
             for _ in range(2):
                 result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)
@@ -48,5 +48,26 @@ class LauncherTests(unittest.TestCase):
             result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)
             self.assertNotEqual(result.returncode,0)
             self.assertNotIn('"state":"started"',result.stdout)
+
+    @unittest.skipIf(os.name=='nt','native bootstrap paths exercised on POSIX CI')
+    def test_verifier_is_passed_without_loading_or_copying_the_hook_library(self):
+        (SOURCE/'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='ck-verifier-launcher-',dir=SOURCE/'tmp') as name:
+            base=Path(name);tools=base/'bin';tools.mkdir();root=base/'bootstrap';(root/'usr/lib').mkdir(parents=True)
+            (root/'usr/lib/libroothide.dylib').write_bytes(b'fixture-library')
+            package=base/'package';package.mkdir();shutil.copyfile(SOURCE/'tools/diagnose/run.sh',package/'run.sh')
+            def executable(path,text):path.write_text(text);path.chmod(0o755)
+            executable(tools/'jbroot','#!/bin/sh\nif [ "$1" = / ]; then printf "%s\\n" "$CK_FIXTURE_ROOT"; else printf "%s\\n" "$1"; fi\n')
+            executable(tools/'rootfs','#!/bin/sh\nprintf "%s\\n" "$1"\n')
+            if sys.platform=='darwin':
+                executable(tools/'stat',f'#!/bin/sh\nexec "{shutil.which("stat")}" -L -f %d:%i "$5"\n')
+            executable(tools/'ln',f'#!/bin/sh\nexec "{shutil.which("ln")}" -s "$CK_FIXTURE_ROOT" "$3"\n')
+            executable(package/'ckverify','#!/bin/sh\necho must-not-run-in-shell >&2\nexit 99\n')
+            executable(package/'ckdiagnose','#!/bin/sh\n[ "$6" = --verify-tool ] && [ "$7" = "' + str(package/'ckverify') + '" ] || exit 91\nprintf \'{"state":"preparing"}\\n{"state":"started"}\\n\'\n')
+            environment=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],CK_FIXTURE_ROOT=str(root))
+            result=subprocess.run([BASH,str(package/'run.sh')],env=environment,text=True,encoding='utf-8',capture_output=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('"state":"preparing"',result.stdout)
+            self.assertFalse((package/'libsubstrate.dylib').exists())
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -21,6 +21,8 @@ PORTABLE_C_GROUPS = frozenset(("resource-layout", "image-effect", "image-admissi
 SCRIPT_GROUPS = (
     ("runtime-diagnostic-assets", "test_runtime_diagnostic_assets.py", 60),
     ("standalone-diagnostics", "run_standalone_diagnostics_tests.py", 900),
+    ("network-device-verification", "run_network_device_verification_tests.py", 600),
+    ("verification-session", "run_verification_session_tests.py", 480),
     ("qq-resource-schema", "../test_qq_method_schema.py", 60),
     ("qq-resource-code", "../test_qq_image_code.cjs", 60),
     ("presentation-red", "run_presentation_red.py", 180),

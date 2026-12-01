@@ -119,7 +119,7 @@ def main():
                 failures.append('coverage RED '+scenario+': unexpected failure or success')
                 print(result.stdout+result.stderr,file=sys.stderr)
         cli=output/'ckdiagnose'
-        subprocess.run(flags+[str(source/'tools/diagnose/main.m')]+list(map(str,dependencies))+['-o',str(cli)],check=True,timeout=60)
+        subprocess.run(flags+[str(source/'tools/diagnose/main.m'),str(source/'tools/verify/AxsCacheKeeperVerificationSession.m')]+list(map(str,dependencies))+['-o',str(cli)],check=True,timeout=60)
         def detached_behavior():
             reports=output/'reports';reports.mkdir()
             began=time.monotonic()

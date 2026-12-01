@@ -12,12 +12,15 @@
 
 **验收与步骤：**
 
-- [ ] 先写真实 plist 原子替换、相同大小替换、 unchanged 跳读、定时重读、跨 epoch/进程、损坏与符号链接、输出/读预算的 Foundation 用例；旧 0927182 跑完整 collect fixture 必须精准缺少 timeline 失败。
+- [x] 先写真实 plist 原子替换、相同大小替换、 unchanged 跳读、定时重读、跨 epoch/进程、损坏与符号链接、输出/读预算的 Foundation 用例；旧 0927182 跑完整 collect fixture 必须精准缺少 timeline 失败。
 - [x] 实现有界采样与首末/最大间隙、源时间、配置/回执分层；接入观察及容量循环和报告字节上限投影。
 - [x] 更新一次启动说明与 launcher 600 秒断言；用户一轮依次正常操作，结束回传同一 report，不要求反复重跑。
 - [x] Windows 执行 Python 编排/启动器与语法检查；真实 Foundation 明确 unavailable，交由主线程在同源码云端执行 RED/GREEN、现有 collector 全回归、iOS 工具签名验包。不得用静态检查替代。
-- [ ] 独立复核后交主线程统一整合；本代理不 commit/push，不改正在 CI 的 0927182。
+- [x] 独立复核后交主线程统一整合；本代理不 commit/push，不改正在 CI 的 0927182。
 
 **审查重点：** 旧回执/配置竞态、原子替换与链接、采样停顿、截断/reset、报告预算不漏标 partial。采用最小工具内时间线；不引入 producer 新采集 API 或后台服务。
 
 本地证据：Python 语法通过；launcher 1 pass/1 POSIX skip；SDK 16.5 arm64 主实现与新测试对象编译 exit 0。Foundation runner 本机 UNAVAILABLE/exit 2，未执行 RED/GREEN；固定 0927182 旧源码精准 RED 已接入 runner，云端验证待主线程完成。计数预算、16 epoch 截断、真实容量期间变化、8 MiB 总输出和 256 MiB 读取预算均已写真实文件夹具；行为执行仍待同源码 macOS。
+
+
+主线程hosted验证：`46567170207` / `15bae92d7cdeaae3da3b7bb64ca8f72556580f74` 的真实standalone runner于2026-12-01 03:15:53–03:17:24 UTC退出0。固定250.1精准RED、当前timeline/真实容量期变化、同长度同纳秒mtime原子替换、16epoch截断、256MiB读取与8MiB输出预算、原有全部collector回归均PASS；两项POSIX launcher均PASS。此前“压力执行待补证”已由这次执行补齐。正式合并仅选8文件且逐字节核对；最终同SHA完整CI/iOS工具包及手机运行仍是独立门。

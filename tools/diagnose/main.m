@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "AxsCacheKeeperStandaloneDiagnostics.h"
+#import "../verify/AxsCacheKeeperVerificationSession.h"
 #include <roothide.h>
 #include <mach-o/dyld.h>
 #include <sys/types.h>
@@ -15,9 +16,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef AXS_CACHEKEEPER_DIAGNOSE_VERSION
+#define AXS_CACHEKEEPER_DIAGNOSE_VERSION "development"
+#endif
+#ifndef AXS_CACHEKEEPER_DIAGNOSE_SOURCE
+#define AXS_CACHEKEEPER_DIAGNOSE_SOURCE "unrecorded"
+#endif
+
 // Fork before any Foundation work, then exec a fresh worker. No Objective-C state
 // or dispatch queue crosses fork; the launcher only waits for a persisted report.
-static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[]) {
+static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[],BOOL verifying) {
     char executable[PATH_MAX];uint32_t length=sizeof(executable);
     if(_NSGetExecutablePath(executable,&length))return 30;
     int channel[2];if(pipe(channel))return 31;
@@ -34,11 +42,32 @@ static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[]) {
         for(int i=1;i<argc;i++)if(strcmp(argv[i],"--background"))arguments[offset++]=argv[i];
         arguments[offset]=NULL;execv(executable,arguments);_exit(36);
     }
-    close(channel[1]);char response[8192];size_t used=0;BOOL complete=NO;
-    for(int rounds=0;rounds<150 && used<sizeof(response)-1;rounds++){
+    close(channel[1]);char response[8192];size_t used=0;BOOL complete=NO,preparing=NO,invalid=NO;
+    // Eight bounded phases precede observation. The first durable preparation
+    // acknowledgement still has the original 15-second startup budget.
+    for(int rounds=0;rounds<(preparing ? 4800 : 150) && used<sizeof(response)-1 && !invalid;rounds++){
         struct pollfd ready={channel[0],POLLIN|POLLHUP,0};int result=poll(&ready,1,100);
         if(result<0 && errno==EINTR)continue;if(result<0)break;
-        if(result>0){ssize_t count=read(channel[0],response+used,sizeof(response)-1-used);if(count<0 && errno==EINTR)continue;if(count<=0)break;used+=(size_t)count;if(memchr(response,'\n',used)){complete=YES;break;}}
+        if(result>0){ssize_t count=read(channel[0],response+used,sizeof(response)-1-used);if(count<0 && errno==EINTR)continue;if(count<=0)break;used+=(size_t)count;
+            char *newline;
+            while((newline=memchr(response,'\n',used))){
+                size_t length=(size_t)(newline-response)+1;
+                @autoreleasepool {
+                    NSData *data=[NSData dataWithBytes:response length:length];
+                    id message=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if(![message isKindOfClass:NSDictionary.class]){invalid=YES;break;}
+                    BOOL isPreparing=verifying && [message[@"state"] isEqual:@"preparing"] && !preparing;
+                    BOOL isStarted=[message[@"state"] isEqual:@"started"] && (!verifying ||
+                        (preparing && [message[@"phase"] isEqual:@"observing"]));
+                    if(!isPreparing && !isStarted){invalid=YES;break;}
+                    fwrite(response,1,length,stdout);fflush(stdout);
+                    if(verifying && [message[@"message"] isKindOfClass:NSString.class])fprintf(stderr,"%s\n",[message[@"message"] UTF8String]);
+                    preparing|=isPreparing;complete=isStarted;
+                }
+                used-=length;memmove(response,response+length,used);if(complete)break;
+            }
+            if(complete)break;
+        }
     }
     close(channel[0]);
     if(!complete){
@@ -47,24 +76,35 @@ static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[]) {
         for(int attempts=0;attempts<20;attempts++){
             pid_t done=waitpid(child,NULL,WNOHANG);if(done==child || (done<0 && errno==ECHILD))break;usleep(50000);
         }
-        fputs("Collector did not acknowledge a writable report; collection was not started.\n",stderr);return 37;
+        fputs(preparing ? "Automatic preparation did not reach observation; do not start functional acceptance. Retain the reported JSON.\n" :
+            "Collector did not acknowledge a writable report; collection was not started.\n",stderr);return 37;
     }
-    response[used]=0;fwrite(response,1,used,stdout);return 0;
+    return 0;
 }
 int main(int argc,char *argv[]) {
-    BOOL background=NO;int ready=-1;const char *output=NULL;double seconds=90;
+    BOOL background=NO;int ready=-1;const char *output=NULL,*verifyTool=NULL;double seconds=90;
     for(int i=1;i<argc;i++){
         if(!strcmp(argv[i],"--background"))background=YES;
         else if(!strcmp(argv[i],"--worker-fd") && i+1<argc){char *end=NULL;long value=strtol(argv[++i],&end,10);if(!end || *end || value<3 || value>INT_MAX)return 10;ready=(int)value;}
         else if(!strcmp(argv[i],"--output") && i+1<argc)output=argv[++i];
+        else if(!strcmp(argv[i],"--verify-tool") && i+1<argc)verifyTool=argv[++i];
         else if(!strcmp(argv[i],"--duration") && i+1<argc){char *end=NULL;seconds=strtod(argv[++i],&end);if(!end || *end || !isfinite(seconds) || seconds<1 || seconds>600)return 10;}
-        else {fputs("Usage: ckdiagnose --background --output ABSOLUTE_DIRECTORY [--duration 90]\n",stderr);return 10;}
+        else {fputs("Usage: ckdiagnose --background --output ABSOLUTE_DIRECTORY [--duration 90] [--verify-tool ABSOLUTE_EXECUTABLE]\n",stderr);return 10;}
     }
     if(!output || output[0]!='/' || strchr(output,'\n') || strchr(output,'\r') || (background && ready>=0))return 10;
-    if(background)return AxsCacheKeeperDiagnoseBackground(argc,argv);
+    if(verifyTool && (verifyTool[0]!='/' || strchr(verifyTool,'\n') || strchr(verifyTool,'\r')))return 10;
+    if(background)return AxsCacheKeeperDiagnoseBackground(argc,argv,verifyTool!=NULL);
     if(ready<0){fputs("Use --background to start the bounded collector.\n",stderr);return 10;}
     @autoreleasepool {
         NSString *base=[NSString stringWithUTF8String:output];if(!base)return 10;
+        if(verifyTool){
+            NSString *tool=[NSString stringWithUTF8String:verifyTool];if(!tool)return 10;
+            return axs_cachekeeper_diagnose_collect_with_preparation(base,jbroot(@"/var/mobile/Library/CacheKeeper"),
+                @[@"/var/mobile/Library/Logs/CrashReporter",@"/Library/Logs/CrashReporter"],seconds,1800,
+                ^NSDictionary *(NSError **error){return axs_cachekeeper_diagnose_system_plan(error);},
+                ^NSDictionary *(NSString *directory){return axs_cachekeeper_verify_session(tool,directory,
+                    @AXS_CACHEKEEPER_DIAGNOSE_SOURCE,@AXS_CACHEKEEPER_DIAGNOSE_VERSION,@"ios-system-hook",45);},ready);
+        }
         return axs_cachekeeper_diagnose_collect(base,jbroot(@"/var/mobile/Library/CacheKeeper"),
             @[@"/var/mobile/Library/Logs/CrashReporter",@"/Library/Logs/CrashReporter"],seconds,ready);
     }

@@ -89,6 +89,7 @@ jobs:
           set -o pipefail
           python3 tests/test_device_collection_portability.py -v 2>&1 | tee tmp/collection-results/portability.log
           python3 -m unittest tests.test_diagnostic_package -v 2>&1 | tee tmp/collection-results/diagnostic-package.log
+          python3 -m unittest tests.test_network_verification_package -v 2>&1 | tee tmp/collection-results/network-verification-package.log
           python3 tests/test_device_collection_batch.py -v 2>&1 | tee tmp/collection-results/batch.log
           python3 -m unittest tests.test_device_collection_resume -v 2>&1 | tee tmp/collection-results/resume.log
           python3 -m unittest tests.test_device_collection_session tests.test_device_collection_session_cli tests.test_device_collection_diagnostics -v 2>&1 | tee tmp/collection-results/session.log
@@ -126,7 +127,7 @@ jobs:
         run: |
           mkdir -p tmp/native-results
           set -o pipefail
-          python3 tests/run_standalone_diagnostics_tests.py 2>&1 | tee tmp/native-tests.log
+          python3 tests/run_native_tests.py --output tmp/native-results 2>&1 | tee tmp/native-tests.log
 
       - name: 保存原生回归日志与汇总
         if: always()
@@ -277,7 +278,10 @@ jobs:
           set -euo pipefail
           make -C tools/diagnose clean
           make -C tools/diagnose all CK_DIAGNOSE_VERSION="$PACKAGE_VERSION" CK_DIAGNOSE_SOURCE="$GITHUB_SHA"
+          make -C tools/verify clean
+          make -C tools/verify all CK_VERIFY_VERSION="$PACKAGE_VERSION" CK_VERIFY_SOURCE="$GITHUB_SHA"
           python3 tools/diagnose/package.py --binary tools/diagnose/.theos/obj/ckdiagnose \
+            --verifier tools/verify/.theos/obj/ckverify \
             --output "packages/CacheKeeper-Diagnostics-$PACKAGE_VERSION.zip" \
             --version "$PACKAGE_VERSION" --source "$GITHUB_SHA"
           python3 - <<'PY'

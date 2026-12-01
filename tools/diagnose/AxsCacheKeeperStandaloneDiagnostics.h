@@ -20,5 +20,10 @@ NSDictionary *axs_cachekeeper_diagnose_report_projection(NSDictionary *report);
 BOOL axs_cachekeeper_diagnose_write_json(NSDictionary *report,NSString *directory,NSError **error);
 int axs_cachekeeper_diagnose_collect_with_plan(NSString *outputBase,NSString *pluginFolder,NSArray<NSString *> *faultFolders,
     NSTimeInterval observationSeconds,NSTimeInterval capacitySeconds,NSDictionary *(^planProvider)(NSError **),int readyDescriptor);
+// Preparation is bounded by the caller and runs before the observation clock.
+// A failed verification remains report evidence; read-only collection continues.
+int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSString *pluginFolder,NSArray<NSString *> *faultFolders,
+    NSTimeInterval observationSeconds,NSTimeInterval capacitySeconds,NSDictionary *(^planProvider)(NSError **),
+    NSDictionary *(^preparation)(NSString *reportDirectory),int readyDescriptor);
 int axs_cachekeeper_diagnose_collect(NSString *outputBase,NSString *pluginFolder,NSArray<NSString *> *faultFolders,
                                    NSTimeInterval duration,int readyDescriptor);

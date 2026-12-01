@@ -23,4 +23,10 @@ actual=$(stat -L -c '%d:%i' -- "$directory/.jbroot/usr/lib/libroothide.dylib")
 chmod u+x "$directory/ckdiagnose"
 mkdir -p "$directory/reports"
 output=$(jbroot "$directory/reports")
-exec "$directory/ckdiagnose" --background --output "$output" --duration 600
+if [ -f "$directory/ckverify" ] && [ ! -L "$directory/ckverify" ]; then
+    if ! chmod u+x "$directory/ckverify"; then
+        printf '无法设置验证工具执行权限；将记录验证失败并保留只读诊断。\n' >&2
+    fi
+fi
+verifier=$(jbroot "$directory/ckverify")
+exec "$directory/ckdiagnose" --background --output "$output" --duration 600 --verify-tool "$verifier"
