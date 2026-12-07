@@ -8,8 +8,12 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
+import ctypes
+import json
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -28,7 +32,40 @@ def shell_path(path):
     return '/' + value[0].lower() + value[2:] if len(value) > 1 and value[1] == ':' else value
 
 
+PR_SET_CHILD_SUBREAPER = 36
+PR_GET_CHILD_SUBREAPER = 37
+
+
 class ShellLauncherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != 'linux':
+            return
+        # timeout 的组终止可留下已退出孤儿；测试作为收养者负责 waitpid。
+        cls.libc = ctypes.CDLL(None, use_errno=True)
+        cls.previous_subreaper = ctypes.c_int()
+        if cls.libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(cls.previous_subreaper), 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), 'PR_GET_CHILD_SUBREAPER')
+        cls.initial_children = set(Path('/proc/self/task/' + str(os.getpid()) + '/children').read_text().split())
+        if cls.libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), 'PR_SET_CHILD_SUBREAPER')
+        cls.addClassCleanup(cls.restore_child_subreaper)
+
+    @classmethod
+    def restore_child_subreaper(cls):
+        # 只回收本测试类运行期间收养的已退出子进程，活进程仍失败。
+        try:
+            children = set(Path('/proc/self/task/' + str(os.getpid()) + '/children').read_text().split()) - cls.initial_children
+            for value in children:
+                pid = int(value)
+                reaped, status = os.waitpid(pid, os.WNOHANG)
+                if reaped != pid:
+                    raise AssertionError('测试结束仍遗留活子进程 ' + str(pid))
+                print('SHELL_LIFECYCLE_CLEANUP ' + json.dumps({'pid': pid, 'waitStatus': status}), flush=True)
+        finally:
+            if cls.libc.prctl(PR_SET_CHILD_SUBREAPER, cls.previous_subreaper.value, 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), 'restore PR_SET_CHILD_SUBREAPER')
+
     def setUp(self):
         source = ROOT / 'scripts/prepare_private_shell_reader.py'
         self.assertTrue(source.is_file(), '缺少独立 shell 一次入口封装')
@@ -237,9 +274,82 @@ class ShellLauncherTests(unittest.TestCase):
         pids = (self.work / 'child-pids').read_text().split()
         self.assertEqual(len(pids), 2)
         for pid in pids:
+            if sys.platform == 'linux':
+                process = Path('/proc') / pid / 'stat'
+                try:
+                    stat = process.read_text()
+                except FileNotFoundError:
+                    print('SHELL_LIFECYCLE ' + json.dumps({'pid': int(pid), 'state': 'absent'}), flush=True)
+                else:
+                    fields = stat[stat.rindex(')') + 2:].split()
+                    state, parent = fields[0], int(fields[1])
+                    print('SHELL_LIFECYCLE ' + json.dumps({'pid': int(pid), 'state': state,
+                                                          'parentIsTest': parent == os.getpid()}), flush=True)
+                    self.assertEqual(state, 'Z', '监督器结束后仍有活采集子进程 ' + pid)
+                    self.assertEqual(parent, os.getpid(), '退出进程未归测试收养 ' + pid)
+                    reaped, status = os.waitpid(int(pid), os.WNOHANG)
+                    self.assertEqual(reaped, int(pid), '未回收已退出采集子进程 ' + pid)
+                    self.assertTrue(os.WIFEXITED(status) or os.WIFSIGNALED(status), status)
+                    print('SHELL_LIFECYCLE_REAP ' + json.dumps({'pid': reaped, 'waitStatus': status}), flush=True)
             result = _run_process([self.shell, '--noprofile', '--norc', '-c', 'kill -0 "$1" 2>/dev/null',
                                    'check-process', pid], cwd=self.work, env=os.environ.copy(), timeout=5)
             self.assertNotEqual(result.returncode, 0, '监督器结束后不应遗留采集子进程 ' + pid)
+
+    def test_live_children_are_rejected_by_lifecycle_assertion(self):
+        child = subprocess.Popen([self.shell, '--noprofile', '--norc', '-c',
+                                  'sleep 10 & sleeper=$!; printf "%s %s\n" "$$" "$sleeper" > "$1"; wait "$sleeper"',
+                                  'live-child', shell_path(self.work / 'child-pids')],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            ready = _run_process([self.shell, '--noprofile', '--norc', '-c',
+                                  'until [[ -s $1 ]]; do sleep 0.01; done',
+                                  'wait-live-child', shell_path(self.work / 'child-pids')],
+                                 cwd=self.work, env=os.environ.copy(), timeout=5)
+            self.assertEqual(ready.returncode, 0, ready.stderr)
+            self.assertIsNone(child.poll(), '受控活进程提前退出')
+            with self.assertRaisesRegex(AssertionError, '采集子进程'):
+                self.assert_no_background_children()
+        finally:
+            subprocess.run([self.shell, '--noprofile', '--norc', '-c',
+                            'read -r parent sleeper < "$1"; kill -KILL "$sleeper" "$parent"',
+                            'stop-owned-child', shell_path(self.work / 'child-pids')], check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+            child.communicate(timeout=5)
+
+    def test_exited_children_are_reaped_before_absence_assertion(self):
+        if sys.platform != 'linux':
+            # 其他平台没有 PR_SET_CHILD_SUBREAPER；验证真实直接子进程退出并回收。
+            children = [subprocess.Popen([self.shell, '--noprofile', '--norc', '-c', 'exit 0']) for _ in range(2)]
+            try:
+                for child in children:
+                    self.assertEqual(child.wait(timeout=5), 0)
+                (self.work / 'child-pids').write_text(' '.join(str(child.pid) for child in children))
+                self.assert_no_background_children()
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=5)
+            return
+        result = _run_process([self.shell, '--noprofile', '--norc', '-c',
+                               'sleep 0.1 & first=$!; sleep 0.1 & second=$!; '
+                               'printf "%s %s\n" "$first" "$second" > "$1"',
+                               'exited-orphans', shell_path(self.work / 'child-pids')],
+                              cwd=self.work, env=os.environ.copy(), timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # 先证明旧 kill-0 判据会把这两个已退出孤儿判作存在。
+        for pid in (self.work / 'child-pids').read_text().split():
+            deadline = time.monotonic() + 5
+            while True:
+                stat = (Path('/proc') / pid / 'stat').read_text()
+                fields = stat[stat.rindex(')') + 2:].split()
+                if fields[0] == 'Z':
+                    break
+                self.assertLess(time.monotonic(), deadline, '退出夹具未变成僵尸 ' + pid)
+                time.sleep(0.01)
+            self.assertEqual(int(fields[1]), os.getpid())
+            os.kill(int(pid), 0)
+        self.assert_no_background_children()
 
     def test_whole_preflight_timeout_reaps_before_final_state_then_continues(self):
         env, stopped = self.bounded_supervisor()
