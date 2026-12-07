@@ -215,7 +215,10 @@ static CKSection *ck_section(CKReader *r,const char *name) {
     for(uint32_t i=0;i<r->section_count;i++)if(!strcmp(r->sections[i].name,name)) {
         if(found) {ck_fail(r,"ambiguous-section");return NULL;} found=&r->sections[i];
     }
-    if(!found)ck_fail(r,"missing-section");return found;
+    if(!found) {
+        ck_fail(r,"missing-section");
+    }
+    return found;
 }
 static CKSection *ck_owner(CKReader *r,uint64_t vm,uint64_t count,const char *first,const char *second) {
     CKSection *found=NULL;
@@ -225,7 +228,10 @@ static CKSection *ck_owner(CKReader *r,uint64_t vm,uint64_t count,const char *fi
             if(found) {ck_fail(r,"ambiguous-pointer-section");return NULL;} found=s;
         }
     }
-    if(!found)ck_fail(r,"pointer-section-mismatch");return found;
+    if(!found) {
+        ck_fail(r,"pointer-section-mismatch");
+    }
+    return found;
 }
 static int ck_read_vm(CKReader *r,uint64_t vm,uint32_t count,void *buffer,const char *first,const char *second) {
     CKSection *s=ck_owner(r,vm,count,first,second);return s&&ck_read(r,s->offset+vm-s->vm,count,buffer);
