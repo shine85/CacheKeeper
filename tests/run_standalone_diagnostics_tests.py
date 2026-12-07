@@ -98,11 +98,35 @@ def main():
         # Compile only the system-call boundary under the test name; use the actual atomic writer.
         failed_core=output/'failed-core.o'
         compile_flags=[flag for flag in flags if flag not in ('-framework','Foundation')]
-        subprocess.run(compile_flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-c',str(dependencies[0]),'-o',str(failed_core)],check=True,timeout=60)
+        subprocess.run(compile_flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-Dfsync=axs_cachekeeper_standalone_test_fsync','-c',str(dependencies[0]),'-o',str(failed_core)],check=True,timeout=60)
         failure=output/'output-failure'
         subprocess.run(flags+[str(source/'tests/standalone_output_failure_tests.m'),str(failed_core)]+list(map(str,dependencies[1:]))+['-o',str(failure)],check=True,timeout=60)
         failure_home=output/'output-failure-home';failure_home.mkdir()
         run_scenario('output-failure',[str(failure),str(failure_home)])
+        for scenario in ('capacity-output','capacity-progress','observation-progress','capacity-start','capacity-start-persistent','target-type','parent-identity'):
+            capacity_failure_home=output/scenario;capacity_failure_home.mkdir()
+            run_scenario(scenario,[str(failure),str(capacity_failure_home),scenario])
+        # Reintroduce the former early return at the point where the capacity request has failed.
+        collector_source=dependencies[0].read_text(encoding='utf-8')
+        decision='BOOL capacityOutputFailed=[capacity[@"state"] isEqual:@"outputError"];'
+        assert collector_source.count(decision)==1
+        early_source=output/'capacity-early-return.m'
+        publication='    if(publicationStage){'
+        assert collector_source.count(publication)==1
+        premature=collector_source.replace(decision,decision+' if(capacityOutputFailed)return 22;')
+        premature=premature.replace(publication,publication+' return 22;')
+        early_source.write_text(premature,encoding='utf-8')
+        early_object=output/'capacity-early-return.o'
+        subprocess.run(compile_flags+['-Drenameat=axs_cachekeeper_standalone_test_renameat','-Dfsync=axs_cachekeeper_standalone_test_fsync','-c',str(early_source),'-o',str(early_object)],check=True,timeout=60)
+        early_tool=output/'capacity-early-return'
+        subprocess.run(flags+[str(source/'tests/standalone_output_failure_tests.m'),str(early_object)]+list(map(str,dependencies[1:]))+['-o',str(early_tool)],check=True,timeout=60)
+        red_cases={'capacity-output':'capacity output failure publishes terminal partial report and marker',
+                   'observation-progress':'publication failure after launch must preserve observations and finish partial',
+                   'capacity-start':'publication failure after launch must preserve observations and finish partial'}
+        for scenario, assertion in red_cases.items():
+            early_home=output/('early-return-'+scenario);early_home.mkdir()
+            result=subprocess.run([str(early_tool),str(early_home),scenario],capture_output=True,text=True,timeout=60)
+            assert result.returncode==1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$',result.stderr,re.MULTILINE)==['FAIL: standalone: '+assertion],result.stdout+result.stderr
         old_coverage=subprocess.run(['git','show','adc83634f0d0038f086bdefb82e1095dba6d4a14:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],cwd=root,capture_output=True,check=True,timeout=15).stdout
         assert hashlib.sha256(old_coverage).hexdigest()=='b12e3092acc7d11535bb8f7ddbc80d77deea0d897305117c92f5449f39fcf564'
         coverage_source=output/'coverage-before.m';coverage_source.write_bytes(old_coverage)
@@ -119,7 +143,7 @@ def main():
                 failures.append('coverage RED '+scenario+': unexpected failure or success')
                 print(result.stdout+result.stderr,file=sys.stderr)
         cli=output/'ckdiagnose'
-        subprocess.run(flags+[str(source/'tools/diagnose/main.m')]+list(map(str,dependencies))+['-o',str(cli)],check=True,timeout=60)
+        subprocess.run(flags+[str(source/'tools/diagnose/main.m'),str(source/'tools/verify/AxsCacheKeeperVerificationSession.m')]+list(map(str,dependencies))+['-o',str(cli)],check=True,timeout=60)
         def detached_behavior():
             reports=output/'reports';reports.mkdir()
             began=time.monotonic()

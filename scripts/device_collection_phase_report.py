@@ -19,7 +19,7 @@ def _need(ok,code):
     if not ok: raise ValueError(code)
 
 
-def _read(path):
+def _read_json(path):
     path=Path(path); before=path.stat(); _need(before.st_size<=MAX_BYTES,'phaseSourceSize')
     raw=path.read_bytes(); _need(len(raw)<=MAX_BYTES,'phaseSourceSize')
     def unique(pairs):
@@ -32,7 +32,13 @@ def _read(path):
     after=path.stat(); _need((before.st_size,before.st_mtime_ns,before.st_ino)==(after.st_size,after.st_mtime_ns,after.st_ino),'phaseSourceChanged')
     digest=hashlib.sha256(raw).hexdigest()
     with path.open('rb') as handle: _need(hashlib.file_digest(handle,'sha256').hexdigest()==digest,'phaseSourceChanged')
-    _need(type(data) is dict and type(data.get('apps')) is list,'phaseReportShape')
+    _need(type(data) is dict,'phaseReportShape')
+    return data,digest
+
+
+def _read(path):
+    data,digest=_read_json(path)
+    _need(type(data.get('apps')) is list,'phaseReportShape')
     _need(type(data.get('generatedAt')) in (int,float) and math.isfinite(data['generatedAt']),'phaseGeneratedAt')
     collection=data.get('collection'); _need(type(collection) is dict and type(collection.get('rescanned')) is bool,'phaseCollectionState')
     apps={}
@@ -156,26 +162,102 @@ def _cleanup(app):
     return dict(state='available',rounds=out)
 
 
-def _gurd(app):
-    state,data=_wrapped(app,'gurdCache')
-    if state!='available' or data is None:return dict(state=state,operations=[])
+GURD_REASONS = frozenset('none configurationInvalid appDisabled installationUnverified installationChanged configurationChanged scopeNotAuthorized excludedOverlap scopeUnproven unsupportedHost identityMismatch sourceUnavailable sourceException hostNotReady scopeInvalid rootUnavailable rootIdentityChanged reportWriteFailed noBackgroundTime foreground expired revoked beforeSampleFailed afterSampleFailed hostException historyRejected historyInterrupted notRecorded'.split())
+GURD_SAMPLES = frozenset('complete partial cancelled readError identityChanged entryLimit depthLimit timeLimit inodeLimit invalidMetadata linkEncountered closeError notRecorded'.split())
+GURD_PHASES = frozenset('preparing samplingBefore submitted observed skipped cancelled interruptedAfterSubmission legacyUnknown'.split())
+
+
+def _gurd_code(value, allowed):
+    return value if isinstance(value,str) and value in allowed else 'unknown'
+
+
+def _gurd_sample(value):
+    fields=('files','logicalBytes','allocatedBytes','entries','errorCode')
+    if not isinstance(value,dict) or set(value)!={'state',*fields} or not all(type(value.get(k)) is int and 0<=value[k]<=2**53-1 for k in fields):
+        return 'unknown',None,None
+    state=_gurd_code(value.get('state'),GURD_SAMPLES)
+    if (value['errorCode']>255 or value['files']>value['entries'] or state=='unknown'
+            or (state=='complete' and value['errorCode']) or (state=='notRecorded' and any(value[k] for k in fields))):
+        return 'unknown',None,None
+    return state,value['entries'],value['errorCode']
+
+
+def _gurd(app,key='gurdCache'):
+    component=app.get(key) if isinstance(app,dict) else None
+    if isinstance(component,str):
+        state='historyDetailUnavailable' if component=='available' else _gurd_code(component,('missing','notObserved','unavailable','invalid','unreadable'))
+        return dict(state=state,operations=[])
+    if isinstance(component,dict) and component.get('state')=='available' and component.get('detailOmitted') and 'data' not in component:
+        return dict(state='historyDetailUnavailable',operations=[])
+    state,data=_wrapped(app,key)
+    if state!='available' or data is None:
+        return dict(state=_gurd_code(state,('missing','notObserved','unavailable','invalid','unreadable')),operations=[])
     operations=data.get('operations')
-    if type(operations) is not list:return dict(state='invalid',operations=[])
+    if operations is None and (component.get('detailScope') in ('budgetSummary','technicalSummary') or component.get('omittedHistoryDetail') is True):
+        return dict(state='historyDetailUnavailable',operations=[])
+    if type(operations) is not list or len(operations)>16:return dict(state='invalid',operations=[])
     out=[]
     for operation in operations:
-        if type(operation) is not dict:continue
+        if type(operation) is not dict:return dict(state='invalid',operations=[])
         proof=operation.get('scopeProof');proof=proof if type(proof) is dict else {}
         runtime=operation.get('runtimeInfo');runtime=runtime if type(runtime) is dict else {}
+        before,entries,code=_gurd_sample(operation.get('before'))
+        after,after_entries,after_code=_gurd_sample(operation.get('after'))
+        op_phase=_gurd_code(operation.get('phase'),GURD_PHASES)
+        reason=_gurd_code(operation.get('reason'),GURD_REASONS)
+        submission=_gurd_code(operation.get('submission'),('submitted','enteredUnknown','notSubmitted','notRecorded'))
+        sampling='unknown'
+        if op_phase=='skipped' and submission=='notSubmitted' and after=='notRecorded':
+            if before=='notRecorded' and reason in ('unsupportedHost','identityMismatch','scopeUnproven'):
+                sampling='notStarted'
+            elif before not in ('complete','unknown','notRecorded') and reason=='beforeSampleFailed':
+                sampling='beforeIncomplete'
+        elif (op_phase=='interruptedAfterSubmission' and submission=='submitted' and before=='complete'
+              and after not in ('unknown','complete','notRecorded') and reason=='afterSampleFailed'):
+            sampling='afterIncomplete'
+        elif op_phase=='observed' and submission=='submitted' and before==after=='complete' and reason=='none':
+            sampling='bothComplete'
+        version=runtime.get('packageVersion')
         out.append(dict(event=operation.get('event') if type(operation.get('event')) is int else None,
-            phase=operation.get('phase') if operation.get('phase') in ('eligible','samplingBefore','submitted','samplingAfter','completed','skipped','failed','cancelled','interrupted') else 'unknown',
-            reason=operation.get('reason') if operation.get('reason') in REASONS else 'unknown',
-            submission=operation.get('submission') if operation.get('submission') in ('submitted','notSubmitted') else 'unknown',
-            scopeState=proof.get('state') if proof.get('state') in ('complete','partial','scopeUnproven','identityChanged') else 'unknown',
+            phase=op_phase,reason=reason,submission=submission,sampling=sampling,
+            scopeState=_gurd_code(proof.get('state'),('complete','scopeUnproven','identityMismatch','notRecorded')),
             candidateCount=proof.get('candidateCount') if type(proof.get('candidateCount')) is int and proof['candidateCount']>=0 else None,
-            beforeState=operation.get('before',{}).get('state') if type(operation.get('before')) is dict and operation['before'].get('state') in ('complete','partial','notObserved','notRecorded') else 'unknown',
-            afterState=operation.get('after',{}).get('state') if type(operation.get('after')) is dict and operation['after'].get('state') in ('complete','partial','notObserved','notRecorded') else 'unknown',
-            producerVersion=runtime.get('packageVersion') if type(runtime.get('packageVersion')) is str else None))
-    return dict(state='savedObservation',operations=out)
+            beforeState=before,beforeEntries=entries,beforeErrorCode=code,afterState=after,afterEntries=after_entries,afterErrorCode=after_code,
+            producerVersion=version if type(version) is str and len(version)<=48 and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+\.[0-9]+)?',version) else None))
+    result=dict(state='savedObservation',operations=out)
+    omitted=data.get('earlierOperationsOmitted')
+    if type(omitted) is int and 0<=omitted<=16:
+        result['earlierOperationsOmitted']=omitted
+    return result
+
+
+def gurd_from_phone_report(report):
+    snapshot=report.get('savedAfter')
+    _need(isinstance(snapshot,dict) and isinstance(snapshot.get('apps'),list),'phoneSavedAfterShape')
+    apps=[app for app in snapshot['apps'] if isinstance(app,dict) and app.get('bundle')==TARGETS[0][1]]
+    _need(len(apps)<=1,'phaseDuplicateBundleInSource')
+    return _gurd(apps[0] if apps else None,'gurd')
+
+
+def _phone_summary(report, digest, *, gurd_only):
+    if __package__:
+        from .gurd_operation_pair import analyze as analyze_gurd_pair
+        from .mihome_image_recovery import analyze as analyze_mihome
+    else:
+        from gurd_operation_pair import analyze as analyze_gurd_pair
+        from mihome_image_recovery import analyze as analyze_mihome
+    try:
+        history=gurd_from_phone_report(report)
+    except ValueError as error:
+        if gurd_only or str(error) not in ('phoneSavedAfterShape','phaseDuplicateBundleInSource'):
+            raise
+        # 抖音快照损坏时，米家仍可使用同一报告中的独立时间线。
+        history=dict(state='invalid',operations=[])
+    result=dict(schemaVersion=1,scope='savedAfterGurdHistory' if gurd_only else 'savedPhoneEvidence',
+                effectVerification='notPerformed',sourceSHA256=digest,gurd=history,newOperationPair=analyze_gurd_pair(report))
+    if not gurd_only:
+        result['miHomeImageRecovery']=analyze_mihome(report)
+    return result
 
 
 def _host(app):
@@ -229,12 +311,19 @@ def _parse_stage(value):
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description='只读归一化多个已保存阶段报告；不连接设备或执行 APP 操作。')
-    parser.add_argument('--stage',action='append',required=True,metavar='NAME=JSON[=SHA256]')
+    parser=argparse.ArgumentParser(description='在开发侧读取一份独立手机报告或多份阶段报告。')
+    inputs=parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--stage',action='append',metavar='NAME=JSON[=SHA256]')
+    inputs.add_argument('--phone-report',type=Path,metavar='REPORT.JSON',help='一次判读抖音 Gurd 连续轮次和米家同一图片缓存对象的限写与关闭转发。')
+    inputs.add_argument('--phone-gurd',type=Path,metavar='REPORT.JSON',help='读取独立手机报告中抖音最后一次保存的 Gurd 轮次。')
     parser.add_argument('--output',type=Path,help='新 JSON 路径；已存在时拒绝覆盖。')
     args=parser.parse_args(argv)
     try:
-        result=analyze_phase_reports([_parse_stage(item) for item in args.stage])
+        if args.phone_report or args.phone_gurd:
+            report,digest=_read_json(args.phone_report or args.phone_gurd)
+            result=_phone_summary(report,digest,gurd_only=args.phone_gurd is not None)
+        else:
+            result=analyze_phase_reports([_parse_stage(item) for item in args.stage])
         encoded=(json.dumps(result,ensure_ascii=False,indent=2,sort_keys=True)+'\n').encode('utf-8')
         if args.output:
             with args.output.open('xb') as handle: handle.write(encoded)

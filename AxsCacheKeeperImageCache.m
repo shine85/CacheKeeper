@@ -2,6 +2,7 @@
 #import "AxsCacheKeeperImageEffectStatus.h"
 #import "AxsCacheKeeperImageWriteObservation.h"
 #import "AxsCacheKeeperImageLegacySource.h"
+#import "AxsCacheKeeperQQImageSource.h"
 #import "AxsCacheKeeperImageRuntimeSource.h"
 #import "AxsCacheKeeperImageFrameworkSource.h"
 #import "AxsCacheKeeperPolicy.h"
@@ -21,6 +22,7 @@ static __weak AxsCacheKeeperImageCache *axs_cachekeeper_image_observer;
 static id (*axs_cachekeeper_image_init_original)(id __attribute__((ns_consumed)),SEL,id,id,id) __attribute__((ns_returns_retained));
 static IMP axs_cachekeeper_image_data_original,axs_cachekeeper_image_extended_original;
 static IMP axs_cachekeeper_image_remove_original;
+static IMP axs_cachekeeper_image_owner_disk_getter;
 static Class axs_cachekeeper_image_class,axs_cachekeeper_disk_class,axs_cachekeeper_image_config_class,axs_cachekeeper_memory_class;
 static NSArray<NSDictionary *> *axs_cachekeeper_image_methods;
 static NSUInteger axs_cachekeeper_image_installation_failure_index;
@@ -353,6 +355,7 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
 @property(nonatomic,weak) id disk;
 @property(nonatomic,weak) id config;
 @property(nonatomic,weak) id memory;
+@property(nonatomic,strong) NSDictionary *qqBinding;
 @property(nonatomic,strong) id initialAttributes;
 @property(nonatomic) AxsCacheKeeperImageContract contract;
 @property(nonatomic,weak) id initialFileManager;
@@ -376,10 +379,11 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
 @property(nonatomic) NSUInteger flight;
 @property(nonatomic) NSUInteger operationOwner,operationAction,operationEvent;
 @property(nonatomic) NSTimeInterval flightDeadline;
-@property(atomic) BOOL pluginRemoving;
 @property(nonatomic) NSUInteger blockedWrites;
 @property(nonatomic,strong) AxsCacheKeeperImageWriteLedger *writeLedger;
 @property(nonatomic) uint64_t writeEpoch;
+// Published with writeEpoch. A disabled policy can retain the last admitted in-memory binding.
+@property(nonatomic) BOOL traceWriteOwner;
 @property(nonatomic,copy) NSString *reason;
 @end
 @implementation AxsCacheKeeperImageBinding
@@ -417,7 +421,7 @@ static void AxsCacheKeeperImageInvalidate(AxsCacheKeeperImageBinding *binding,Ax
 @property(nonatomic) BOOL discoveryRefreshPending;
 @property(nonatomic) BOOL admissionPublishPending;
 @property(atomic) BOOL capacityExceeded;
-@property(nonatomic) NSUInteger queued,submitted,completed,skipped;
+@property(nonatomic) NSUInteger queued,submitted,completed,skipped,apiFailed;
 @property(nonatomic,copy) NSString *state;
 @property(nonatomic,copy) NSString *reason;
 - (void)axs_cachekeeper_observe:(id)owner sourceReason:(NSString *)sourceReason attributes:(id)attributes contract:(AxsCacheKeeperImageContract)contract;
@@ -479,6 +483,8 @@ static NSString *AxsCacheKeeperImageInstanceReasonForMainView(AxsCacheKeeperImag
     if (binding.awaitingMainView) return @"sdkMethodsChanged";
     if (binding.initialReason) return binding.initialReason;
     if (!owner) return @"ownerReleased";
+    if (binding.contract==AxsCacheKeeperImageContractQQMusic)
+        return [AxsCacheKeeperQQImageSource owner:owner matchesBinding:binding.qqBinding] ? nil : @"sdkMethodsChanged";
     if (object_getClass(owner)!=axs_cachekeeper_image_class) return @"ownerClass";
     if (![AxsCacheKeeperImageMethodsCheckSnapshotForMainView(NO,unavailable)[@"accepted"] boolValue]) return @"sdkMethodsChanged";
     // A replaced member may remain alive through SDK/autorelease references.
@@ -505,18 +511,30 @@ static BOOL AxsCacheKeeperImageInstanceUnchanged(AxsCacheKeeperImageBinding *bin
     binding.admissionReason=reason ? AxsCacheKeeperImageReasonParse(reason.UTF8String) : AxsCacheKeeperImageReasonNone;
     return !reason;
 }
-static BOOL AxsCacheKeeperImageBlocksWrite(id disk,unsigned writer,BOOL nonempty) {
+static BOOL AxsCacheKeeperImageBlocksWriteClassified(id disk,unsigned writer,unsigned payload) {
+    BOOL nonempty=payload==2;
     AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(disk,AxsCacheKeeperImageBindingKey);
     if (!binding) return NO;
     AxsCacheKeeperImageCache *engine=binding.engine;
-    BOOL restricted;uint64_t epoch;
+    BOOL restricted,traceOwner;uint64_t epoch;
     @synchronized(binding) {
-        restricted=binding.restricted;epoch=binding.writeEpoch;
+        restricted=binding.restricted;epoch=binding.writeEpoch;traceOwner=binding.traceWriteOwner;
     }
+    __attribute__((objc_precise_lifetime)) id owner=nonempty && traceOwner ? binding.owner : nil;
     BOOL valid=NO;
     if (restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
         [engine requestDiscoveryRefresh];
     else if (restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
+    // A disk may outlive or be detached from its owner. Read only the admitted
+    // in-memory disk getter; keep its receiver alive through the counting decision.
+    BOOL sameDisk=owner && valid;
+    if (owner && !restricted && binding.contract==AxsCacheKeeperImageContractQQMusic)
+        sameDisk=[AxsCacheKeeperQQImageSource owner:owner matchesBinding:binding.qqBinding];
+    if (owner && !restricted && object_getClass(owner)==axs_cachekeeper_image_class && axs_cachekeeper_image_owner_disk_getter) {
+        SEL getter=sel_registerName("diskCache");
+        if (class_getMethodImplementation(object_getClass(owner),getter)==axs_cachekeeper_image_owner_disk_getter)
+            sameDisk=((id (*)(id,SEL))axs_cachekeeper_image_owner_disk_getter)(owner,getter)==disk;
+    }
     // A refresh may have revoked or replaced the snapshot while the existing SDK
     // identity gates ran. Never use those old checks to block under a new epoch.
     @synchronized(binding) {
@@ -525,10 +543,27 @@ static BOOL AxsCacheKeeperImageBlocksWrite(id disk,unsigned writer,BOOL nonempty
         if (blocked && binding.blockedWrites<AXS_CACHEKEEPER_WRITE_MAX) binding.blockedWrites++;
         AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
         if (engine && binding.disk==disk && ledger) @synchronized(ledger) {
-            axs_cachekeeper_write_observe_payload(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,nonempty);
+            uint64_t number=sameDisk && sameEpoch && binding.traceWriteOwner && !binding.invalidated &&
+                (!restricted || valid) ? binding.operationOwner : 0;
+            axs_cachekeeper_write_observe_classified(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number);
         }
         return blocked;
     }
+}
+static BOOL AxsCacheKeeperImageBlocksWrite(id disk,unsigned writer,BOOL nonempty) {
+    return AxsCacheKeeperImageBlocksWriteClassified(disk,writer,nonempty ? 2 : 1);
+}
+static BOOL AxsCacheKeeperQQRestrictionActive(id owner) {
+    AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey);
+    BOOL restricted;@synchronized(binding) {restricted=binding.restricted && !binding.invalidated;}
+    return restricted && [AxsCacheKeeperQQImageSource owner:owner matchesBinding:binding.qqBinding];
+}
+static void AxsCacheKeeperQQForwardUnclassified(id owner,unsigned writer) {
+    AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey);
+    AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
+    @synchronized(binding) {if (ledger) @synchronized(ledger) {
+        axs_cachekeeper_write_observe(&ledger->observation,binding.writeEpoch,writer,false);
+    }}
 }
 static void AxsCacheKeeperImageSetData(id disk,SEL selector,id data,id key) {
     IMP original;@synchronized(AxsCacheKeeperImageCache.class) {original=axs_cachekeeper_image_data_original;}
@@ -628,6 +663,7 @@ static NSString *AxsCacheKeeperImageScopeReasonWithRelative(NSDictionary *contex
     if (![context[@"installation"] isKindOfClass:NSString.class] || ![context[@"installation"] length]) return @"installationUnverified";
     if (binding.installation && ![binding.installation isEqual:context[@"installation"]]) return @"installationChanged";
     if (!relative || axs_cachekeeper_retention_path(relative)) return @"scopeNotAuthorized";
+    if (binding.contract==AxsCacheKeeperImageContractQQMusic && !axs_cachekeeper_qq_image_relative(relative.UTF8String)) return @"scopeNotAuthorized";
     for (NSString *excluded in axs_cachekeeper_exclusions(context[@"appState"]))
         if (axs_cachekeeper_paths_overlap(relative,excluded)) return @"scopeNotAuthorized";
     if ([AxsCacheKeeperCleanupRules hasRetentionRangeForBundle:context[@"bundle"] version:context[@"version"] relativePath:relative]) return @"scopeNotAuthorized";
@@ -643,7 +679,12 @@ static BOOL AxsCacheKeeperImageOverlaps(NSString *left,NSString *right) {
 }
 // Standard SDDiskCache owns a flat directory. A nested/linked/necessary-state entry is not
 // representable by removeAllData; leave this owner to the existing per-file cleanup engine.
-static AxsCacheKeeperImageSample AxsCacheKeeperImageFlatSample(int rootFD) {
+static BOOL AxsCacheKeeperImageDirectoryUnchanged(const struct stat *before,const struct stat *after) {
+    return before->st_dev==after->st_dev && before->st_ino==after->st_ino && before->st_nlink==after->st_nlink &&
+        before->st_mtimespec.tv_sec==after->st_mtimespec.tv_sec && before->st_mtimespec.tv_nsec==after->st_mtimespec.tv_nsec &&
+        before->st_ctimespec.tv_sec==after->st_ctimespec.tv_sec && before->st_ctimespec.tv_nsec==after->st_ctimespec.tv_nsec;
+}
+static AxsCacheKeeperImageSample AxsCacheKeeperImageSampleDirectory(int rootFD,struct stat *approved) {
     AxsCacheKeeperImageSample sample={0};struct stat before,after;
     if (fstat(rootFD,&before) || !S_ISDIR(before.st_mode)) {sample.state=AxsCacheKeeperImageSampleReadError;return sample;}
     // A separate open description prevents earlier enumeration from hiding entries.
@@ -661,37 +702,84 @@ static AxsCacheKeeperImageSample AxsCacheKeeperImageFlatSample(int rootFD) {
         if (![NSFileManager.defaultManager stringWithFileSystemRepresentation:entry->d_name length:strlen(entry->d_name)]) {sample.state=AxsCacheKeeperImageSampleNonFlat;break;}
         struct stat status;
         if (fstatat(rootFD,entry->d_name,&status,AT_SYMLINK_NOFOLLOW) || status.st_size<0 || status.st_blocks<0) {sample.state=AxsCacheKeeperImageSampleReadError;break;}
-        if (!S_ISREG(status.st_mode)) {sample.state=AxsCacheKeeperImageSampleNonFlat;break;}
+        if (!S_ISREG(status.st_mode) || (approved && !axs_cachekeeper_image_owned_leaf(entry->d_name,status.st_nlink))) {
+            sample.state=AxsCacheKeeperImageSampleNonFlat;break;
+        }
         if ((uint64_t)status.st_blocks>AXS_CACHEKEEPER_IMAGE_EXACT_MAX/512) {sample.state=AxsCacheKeeperImageSampleOverflow;break;}
         if (!axs_cachekeeper_image_sample_add(&sample,(uint64_t)status.st_size,(uint64_t)status.st_blocks*512)) break;
     }
     if (sample.state==AxsCacheKeeperImageSampleComplete) {
         if (fstat(rootFD,&after)) sample.state=AxsCacheKeeperImageSampleReadError;
-        else if (before.st_dev!=after.st_dev || before.st_ino!=after.st_ino || before.st_nlink!=after.st_nlink ||
-            before.st_mtimespec.tv_sec!=after.st_mtimespec.tv_sec || before.st_mtimespec.tv_nsec!=after.st_mtimespec.tv_nsec ||
-            before.st_ctimespec.tv_sec!=after.st_ctimespec.tv_sec || before.st_ctimespec.tv_nsec!=after.st_ctimespec.tv_nsec) sample.state=AxsCacheKeeperImageSampleChanged;
+        else if (!AxsCacheKeeperImageDirectoryUnchanged(&before,&after)) sample.state=AxsCacheKeeperImageSampleChanged;
+        else if (approved) *approved=after;
     }
     if (closedir(directory)) sample.state=AxsCacheKeeperImageSampleCloseError;
     return sample;
+}
+static AxsCacheKeeperImageSample AxsCacheKeeperImageFlatSample(int rootFD) {
+    return AxsCacheKeeperImageSampleDirectory(rootFD,NULL);
 }
 static BOOL AxsCacheKeeperImageSameAncestors(NSArray *before,NSArray *after) {
     return before.count>1 && after.count==before.count &&
         [[before subarrayWithRange:NSMakeRange(0,before.count-1)] isEqual:[after subarrayWithRange:NSMakeRange(0,after.count-1)]];
 }
-static void AxsCacheKeeperImageRemoveAll(id disk,SEL selector) {
+static NSDictionary *AxsCacheKeeperQQBeforeNaturalClear(AxsCacheKeeperImageBinding *binding,id owner) {
+    if (!binding) return nil;
+    NSArray *current=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,NULL);
+    BOOL structure=[AxsCacheKeeperQQImageSource owner:owner hasBindingStructure:binding.qqBinding];
+    @synchronized(binding) {
+        if (!structure || (binding.identity && ![binding.identity isEqual:current])) {
+            AxsCacheKeeperImageInvalidate(binding,AxsCacheKeeperImageReasonPathChanged);
+            return nil;
+        }
+        if (binding.invalidated || !current) return nil;
+        // A missing baseline is unverified, never a confirmed replacement.
+        return @{@"before":current,@"baseline":@(binding.identity!=nil)};
+    }
+}
+static void AxsCacheKeeperQQAfterNaturalClear(AxsCacheKeeperImageBinding *binding,id owner,NSDictionary *token,BOOL completed) {
+    if (!binding) return;
+    NSArray *before=token[@"before"],*after=completed ? AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,NULL) : nil;
+    @synchronized(binding) {
+        if (binding.invalidated) return;
+        if (!before) {binding.restricted=NO;binding.eligible=NO;binding.writeEpoch=0;return;}
+        BOOL same=completed && AxsCacheKeeperImageSameAncestors(before,after) &&
+            [AxsCacheKeeperQQImageSource owner:owner hasBindingStructure:binding.qqBinding];
+        if (!same) {AxsCacheKeeperImageInvalidate(binding,AxsCacheKeeperImageReasonPathChanged);return;}
+        if ([token[@"baseline"] boolValue] && [binding.identity isEqual:before]) binding.identity=after;
+        else {binding.restricted=NO;binding.eligible=NO;binding.writeEpoch=0;}
+    }
+}
+static NSString *AxsCacheKeeperImageCallRemoveAll(id disk,SEL selector,AxsCacheKeeperImageBinding *expected,
+    NSArray *approvedIdentity,const struct stat *approved,NSString *(^admit)(void)) {
     IMP original;@synchronized(AxsCacheKeeperImageCache.class) {original=axs_cachekeeper_image_remove_original;}
     AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(disk,AxsCacheKeeperImageBindingKey);
     __attribute__((objc_precise_lifetime)) id owner=binding.owner;
-    BOOL pluginRemoving=binding.pluginRemoving;
+    if (expected && binding!=expected) return @"ownerChanged";
     NSArray *before=nil;
     if (owner && binding.home && dispatch_get_specific(AxsCacheKeeperImageQueueKey)==(__bridge void *)binding &&
         AxsCacheKeeperImageInstanceUnchanged(binding)) {
-        NSArray *actual=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,NULL);
+        int fd=-1;
+        NSArray *actual=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,expected ? &fd : NULL);
+        if (expected) {
+            struct stat current;
+            BOOL same=[approvedIdentity isEqual:actual] && fd>=0 && !fstat(fd,&current) &&
+                AxsCacheKeeperImageDirectoryUnchanged(approved,&current);
+            if (fd>=0 && close(fd)) same=NO;
+            if (!same) return @"pathChanged";
+        }
         if (actual && (!binding.identity || [actual isEqual:binding.identity])) before=actual;
     }
-    // APP-initiated clears are always passed through, including disabled/unrecognized instances.
-    ((void (*)(id,SEL))original)(disk,selector);
-    if (!before) return;
+    if (expected) {
+        if (!before || !original) return @"ownerChanged";
+        NSString *reason=admit();
+        if (reason) return reason;
+    }
+    if (expected) {
+        @try { ((void (*)(id,SEL))original)(disk,selector); }
+        @catch (NSException *exception) { (void)exception;return @"sdkCallFailed"; }
+    } else ((void (*)(id,SEL))original)(disk,selector);
+    if (!before) return nil;
     NSArray *after=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,NULL);
     @synchronized(binding) {
         NSString *instanceReason=AxsCacheKeeperImageInstanceReason(binding);
@@ -702,8 +790,16 @@ static void AxsCacheKeeperImageRemoveAll(id disk,SEL selector) {
     }
     // The SDK's legitimate clear recreates its root. Observe that exact transition, then reread
     // policy; an arbitrary path replacement never gets this identity-refresh privilege.
-    if (!pluginRemoving) [binding.engine refreshWithCompletion:nil];
+    if (!expected) [binding.engine refreshWithCompletion:nil];
+    return nil;
 }
+static void AxsCacheKeeperImageRemoveAll(id disk,SEL selector) {
+    (void)AxsCacheKeeperImageCallRemoveAll(disk,selector,nil,nil,NULL,nil);
+}
+#if AXS_CACHEKEEPER_IMAGE_TESTING
+#define AXS_CACHEKEEPER_IMAGE_COMMIT_GUARD 1
+static void (^AxsCacheKeeperImageBeforePluginCommitForTests)(void);
+#endif
 
 void axs_cachekeeper_image_runtime_view_changed(void) {
     atomic_fetch_add(&axs_cachekeeper_image_observation_generation,1);
@@ -791,6 +887,33 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
 - (void)startObserving {
     @try {
     AxsCacheKeeperImageRefreshExecutable();
+    if ([NSBundle.mainBundle.bundleIdentifier isEqual:@"com.tencent.mqq"]) {
+        self.discoveryCheck=[AxsCacheKeeperQQImageSource prepare];
+        BOOL accepted=[self.discoveryCheck[@"stage"] isEqual:@"complete"];
+        self.supported=accepted;
+        if (accepted) {
+            axs_cachekeeper_image_class=[AxsCacheKeeperQQImageSource ownerClass];
+            axs_cachekeeper_image_contract=AxsCacheKeeperImageContractQQMusic;
+            __weak AxsCacheKeeperImageCache *engine=self;
+            [AxsCacheKeeperQQImageSource installWithObserver:^AxsCacheKeeperQQObservationResult(id owner) {
+                [engine axs_cachekeeper_observe:owner sourceReason:nil attributes:nil contract:AxsCacheKeeperImageContractQQMusic];
+                if (objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey)) return AxsCacheKeeperQQObservationRegistered;
+                if (engine.capacityExceeded || object_getClass(owner)!=axs_cachekeeper_image_class) return AxsCacheKeeperQQObservationRejected;
+                return AxsCacheKeeperQQObservationRetry;
+            } restricted:^BOOL(id owner) {return AxsCacheKeeperQQRestrictionActive(owner);}
+              uncoveredWrite:^(id owner,unsigned writer) {AxsCacheKeeperQQForwardUnclassified(owner,writer);}
+              blockedWrite:^BOOL(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {return AxsCacheKeeperImageBlocksWriteClassified(owner,writer,(unsigned)payload);}
+              beforeClear:^id(id owner) {
+                return AxsCacheKeeperQQBeforeNaturalClear(objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey),owner);
+              } afterClear:^(id owner,id token,BOOL completed) {
+                AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey);
+                if (!binding) return;
+                AxsCacheKeeperQQAfterNaturalClear(binding,owner,token,completed);
+                [binding.engine refreshWithCompletion:nil];
+              }];
+        }
+        return;
+    }
     @synchronized(AxsCacheKeeperImageCache.class) {
         Class __unsafe_unretained classes[4]={Nil,Nil,Nil,Nil};NSMutableArray *methods=nil;
         AxsCacheKeeperImageContract contract=AxsCacheKeeperImageContractUnknown;const void *legacyBase=NULL;
@@ -811,6 +934,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         for (NSUInteger index=0;index<methods.count;index++) {
             NSDictionary *entry=methods[index];NSMutableDictionary *record=[entry mutableCopy];
             Class cls=entry[@"class"];NSString *selector=entry[@"selector"];IMP replacement=NULL,original=NULL;
+            if (cls==image && [selector isEqual:@"diskCache"]) axs_cachekeeper_image_owner_disk_getter=(IMP)[entry[@"implementation"] pointerValue];
             if (cls==image && [selector isEqual:@"initWithNamespace:diskCacheDirectory:config:"]) {
                 replacement=(IMP)AxsCacheKeeperImageInit;original=(IMP)axs_cachekeeper_image_init_original;
             } else if (cls==disk && [selector isEqual:@"setData:forKey:"]) {
@@ -948,6 +1072,20 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     return YES;
 }
 - (AxsCacheKeeperImageReason)axs_cachekeeper_prepareBinding:(AxsCacheKeeperImageBinding *)binding owner:(id)owner sourceReason:(NSString *)sourceReason attributes:(id)attributes contract:(AxsCacheKeeperImageContract)contract {
+    if (contract==AxsCacheKeeperImageContractQQMusic) {
+        NSString *reason=nil;NSDictionary *qq=[AxsCacheKeeperQQImageSource bindingForOwner:owner reason:&reason];
+        if (!qq) return AxsCacheKeeperImageReasonParse((reason ?: @"sdkMethodsChanged").UTF8String);
+        binding.owner=owner;binding.disk=owner;binding.contract=contract;binding.writeLedger=self.writeLedger;binding.engine=self;
+        binding.qqBinding=qq;binding.path=qq[@"path"];
+        binding.queue=dispatch_queue_create("dev.local.cachekeeper.qq.image.cleanup",DISPATCH_QUEUE_SERIAL);
+        binding.home=self.context[@"home"] ?: NSHomeDirectory();binding.relative=AxsCacheKeeperImageRelative(binding.home,binding.path);
+        NSArray *parent=nil;
+        binding.identity=AxsCacheKeeperImagePathIdentityWithMissingLeaf(binding.home,binding.relative,NULL,&parent);
+        binding.initialParentIdentity=parent;
+        if (!binding.identity && !parent) return AxsCacheKeeperImageReasonPathChanged;
+        binding.admissionReason=AxsCacheKeeperImageReasonNotChecked;
+        return AxsCacheKeeperImageReasonNone;
+    }
     id disk=AxsCacheKeeperImageGet(owner,"diskCache"),config=AxsCacheKeeperImageGet(owner,"config");
     if (!disk || !config) return !disk ? AxsCacheKeeperImageReasonDiskMissing : AxsCacheKeeperImageReasonConfigurationMissing;
     binding.owner=owner;binding.disk=disk;binding.config=config;binding.contract=contract;binding.writeLedger=self.writeLedger;
@@ -976,6 +1114,14 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     if (!owner) {[self axs_cachekeeper_unregistered:AxsCacheKeeperImageReasonInitializerReturnedNil];return;}
     if (self.capacityExceeded) {[self axs_cachekeeper_unregistered:AxsCacheKeeperImageReasonObservationLimit];return;}
     if (object_getClass(owner)!=axs_cachekeeper_image_class) {[self axs_cachekeeper_unregistered:AxsCacheKeeperImageReasonOwnerClass];return;}
+    if (contract==AxsCacheKeeperImageContractQQMusic) {
+        AxsCacheKeeperImageBinding *binding=[AxsCacheKeeperImageBinding new];
+        AxsCacheKeeperImageReason reason=[self axs_cachekeeper_prepareBinding:binding owner:owner sourceReason:sourceReason attributes:attributes contract:contract];
+        if (reason) {[self axs_cachekeeper_unregistered:reason];return;}
+        if (![self axs_cachekeeper_registerBinding:binding methodsCheck:nil]) return;
+        objc_setAssociatedObject(owner,AxsCacheKeeperImageBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self axs_cachekeeper_schedule_refresh:@"imageLoad"];return;
+    }
     BOOL unavailable=NO;NSDictionary *methodsCheck=AxsCacheKeeperImageMethodsCheckSnapshotForMainView(YES,&unavailable);
     if (![methodsCheck[@"accepted"] boolValue]) {
         // Only a previously authenticated executable invalidated by loader changes
@@ -1104,11 +1250,22 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     @autoreleasepool {
     NSUInteger generation;@synchronized(self) {generation=self.generation;}
     NSDictionary *context=self.provider ? self.provider() : @{};
+    id state=context[@"appState"];
+    BOOL validPolicy=[context[@"valid"] boolValue] && axs_cachekeeper_state_valid(state);
+    NSString *supplied=[context[@"installation"] isKindOfClass:NSString.class] ? context[@"installation"] : nil;
+    NSString *fingerprint=validPolicy && supplied.length ? supplied : nil;
+    NSDictionary *check=axs_cachekeeper_installation_check_projection(context[@"installationCheck"]);
+    BOOL skippedWhileDisabled=validPolicy && !axs_cachekeeper_app_enabled(state) && [supplied isEqual:@""] &&
+        [check[@"state"] isEqual:@"notRequested"];
     @synchronized(self) {
         if (generation!=self.generation) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return;}
+        self.context=context;
+        if (axs_cachekeeper_image_installation_changes(self.operationInstallation.length>0,fingerprint.length>0,
+                [self.operationInstallation isEqual:fingerprint],skippedWhileDisabled)) {
+            self.operationInstallation=fingerprint;
+            self.installationGeneration++;
+        }
     }
-    self.context=context;
-    @synchronized(self) {if (![self.operationInstallation isEqual:context[@"installation"]]) {self.operationInstallation=context[@"installation"];self.installationGeneration++;}}
     [self axs_cachekeeper_recoverMainView:context];
     NSArray *bindings=[self axs_cachekeeper_bindings];
     NSArray *homeBases=AxsCacheKeeperImageHomeBases(context[@"home"]);
@@ -1124,6 +1281,8 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         if (!reason && !AxsCacheKeeperImageInstanceUnchanged(binding)) reason=@"unsupportedInstance";
         NSArray *identity=!reason && relative ? AxsCacheKeeperImagePathIdentity(context[@"home"],relative,NULL) : nil;
         if (!reason && (!identity || (binding.identity && ![binding.identity isEqual:identity]))) reason=@"pathChanged";
+        if (!reason && binding.contract==AxsCacheKeeperImageContractQQMusic && !binding.identity && binding.initialParentIdentity &&
+            (identity.count!=binding.initialParentIdentity.count+1 || ![[identity subarrayWithRange:NSMakeRange(0,identity.count-1)] isEqual:binding.initialParentIdentity])) reason=@"pathChanged";
         if (!reason) for (NSUInteger otherIndex=0;otherIndex<bindings.count;otherIndex++) {
             AxsCacheKeeperImageBinding *other=bindings[otherIndex];
             NSString *otherRelative=relativePaths[otherIndex]==NSNull.null ? nil : relativePaths[otherIndex];
@@ -1138,10 +1297,8 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     }
     @synchronized(self) {
         if (generation!=self.generation) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return;}
-        uint64_t epoch=0;id state=context[@"appState"];
-        if ([context[@"valid"] boolValue] && axs_cachekeeper_state_valid(state) &&
-            (!axs_cachekeeper_app_enabled(state) ||
-             ([context[@"installation"] isKindOfClass:NSString.class] && [context[@"installation"] length]))) {
+        uint64_t epoch=0;
+        if (validPolicy && (!axs_cachekeeper_app_enabled(state) || fingerprint)) {
             NSString *mode=axs_cachekeeper_mode(state);unsigned code=[mode isEqual:@"clean"] ? 1 : [mode isEqual:@"prevent"] ? 2 : 0;
             @synchronized(self.writeLedger) {epoch=axs_cachekeeper_write_epoch_begin(&self.writeLedger->observation,generation,self.installationGeneration,axs_cachekeeper_app_enabled(state),code);}
         }
@@ -1150,6 +1307,12 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         for (AxsCacheKeeperImageBinding *binding in bindings) @synchronized(binding) {
             binding.writeEpoch=epoch;
             binding.restricted=binding.eligible && axs_cachekeeper_wants_restriction(state);
+            // Only a binding previously admitted for the same installation can
+            // witness forwarding when the disabled policy skips disk validation.
+            BOOL previousAdmission=binding.traceWriteOwner && binding.installation.length &&
+                (skippedWhileDisabled || fingerprint) && [self.operationInstallation isEqual:binding.installation];
+            binding.traceWriteOwner=epoch && !binding.invalidated && !binding.awaitingMainView && !binding.initialReason &&
+                (binding.eligible || (!axs_cachekeeper_app_enabled(state) && previousAdmission));
         }
     }
     axs_cachekeeper_operation_refresh(self.operationHistory,event,@"applied");
@@ -1241,6 +1404,9 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
 }
 - (void)axs_cachekeeper_execute:(AxsCacheKeeperImageBinding *)binding generation:(NSUInteger)generation event:(NSUInteger)event action:(NSUInteger)action {
     @autoreleasepool {
+    AxsCacheKeeperQQImageRoot *qqGate=binding.contract==AxsCacheKeeperImageContractQQMusic ? binding.qqBinding[@"gate"] : nil;
+    [qqGate enter];
+    @try {
     // This block runs on the actual SDK queue. Configuration and the installation snapshot are
     // checked here, not only before dispatch; no second asynchronous SDK clear is submitted.
     __attribute__((objc_precise_lifetime)) id owner=binding.owner;
@@ -1252,23 +1418,44 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     NSArray *identity=!reason ? AxsCacheKeeperImagePathIdentity(context[@"home"],binding.relative,&fd) : nil;
     if (!reason && ![identity isEqual:binding.identity]) reason=@"pathChanged";
     AxsCacheKeeperImageSample before={.state=AxsCacheKeeperImageSampleReadError},after={.state=AxsCacheKeeperImageSamplePathChanged};
-    if (!reason) {before=AxsCacheKeeperImageFlatSample(fd);if (before.state!=AxsCacheKeeperImageSampleComplete) reason=@"scopeUnverified";}
+    struct stat approved={0};
+    if (!reason) {before=AxsCacheKeeperImageSampleDirectory(fd,&approved);if (before.state!=AxsCacheKeeperImageSampleComplete) reason=@"scopeUnverified";}
     if (!reason) for (AxsCacheKeeperImageBinding *other in [self axs_cachekeeper_bindings])
         if (other!=binding && (other.owner || other.pending) && AxsCacheKeeperImageOverlaps(binding.relative,AxsCacheKeeperImageRelative(context[@"home"],other.path))) {reason=@"overlappingOwners";break;}
-    BOOL submitted=NO;
-    @synchronized(self) {
-        if (!reason && generation!=self.generation) reason=@"authorizationChanged";
-        if (!reason && NSProcessInfo.processInfo.systemUptime>=binding.flightDeadline) reason=@"deadlineExceeded";
-        if (!reason && self.foreground) reason=@"foregroundAgain";
-        if (!reason && !self.hasTime) reason=@"noBackgroundTime";
-        // This is the synchronous API commit boundary. A later configuration change cannot
-        // cancel a removeAllData already executing; the unfinished flight remains recorded.
-        if (!reason) {self.submitted++;submitted=YES;axs_cachekeeper_operation_transition(self.operationHistory,action,@"submitted",NO);}
+    __block BOOL submitted=NO;
+    if (!reason) {
+#if AXS_CACHEKEEPER_IMAGE_TESTING
+        if (AxsCacheKeeperImageBeforePluginCommitForTests) AxsCacheKeeperImageBeforePluginCommitForTests();
+#endif
+        NSString *(^admit)(void)=^NSString *{
+            @synchronized(self) {
+                if (generation!=self.generation) return @"authorizationChanged";
+                if (NSProcessInfo.processInfo.systemUptime>=binding.flightDeadline) return @"deadlineExceeded";
+                if (self.foreground) return @"foregroundAgain";
+                if (!self.hasTime) return @"noBackgroundTime";
+                self.submitted++;submitted=YES;
+                axs_cachekeeper_operation_transition(self.operationHistory,action,@"submitted",NO);
+                return nil;
+            }
+        };
+        if (qqGate) {
+            // The same root gate is used by both actual disk writers and host clear.
+            // It is never acquired while holding an engine or registry lock.
+            int currentFD=-1;NSArray *current=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,&currentFD);
+            struct stat latest;BOOL same=[current isEqual:identity] && currentFD>=0 && !fstat(currentFD,&latest) && AxsCacheKeeperImageDirectoryUnchanged(&approved,&latest);
+            if (currentFD>=0 && close(currentFD)) same=NO;
+            reason=same && AxsCacheKeeperImageInstanceUnchanged(binding) ? admit() : @"pathChanged";
+            if (!reason) {
+                @try {[AxsCacheKeeperQQImageSource clearOwner:owner];}
+                @catch (NSException *exception) {(void)exception;reason=@"sdkCallFailed";}
+                NSArray *rebuilt=AxsCacheKeeperImagePathIdentity(binding.home,binding.relative,NULL);
+                if (AxsCacheKeeperImageSameAncestors(identity,rebuilt) && AxsCacheKeeperImageInstanceUnchanged(binding)) binding.identity=rebuilt;
+                else {AxsCacheKeeperImageInvalidate(binding,AxsCacheKeeperImageReasonPathChanged);if (!reason) reason=@"pathChanged";}
+            }
+        } else reason=AxsCacheKeeperImageCallRemoveAll(disk,sel_registerName("removeAllData"),binding,identity,&approved,admit);
     }
-    if (submitted) {
-        binding.pluginRemoving=YES;
-        ((void (*)(id,SEL))objc_msgSend)(disk,sel_registerName("removeAllData"));
-        binding.pluginRemoving=NO;
+    BOOL completed=submitted && !reason;
+    if (completed) {
         int afterFD=-1;NSArray *afterIdentity=AxsCacheKeeperImagePathIdentity(context[@"home"],binding.relative,&afterFD);
         BOOL unchanged=NO;
         @synchronized(binding) {unchanged=!binding.invalidated && [afterIdentity isEqual:binding.identity];}
@@ -1279,24 +1466,27 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         if (afterFD>=0 && close(afterFD)) after.state=AxsCacheKeeperImageSampleCloseError;
     }
     (void)owner;if (fd>=0 && close(fd)) after.state=AxsCacheKeeperImageSampleCloseError;
-    NSDictionary *effect=submitted ? axs_cachekeeper_image_effect_record(before,after) : nil;
+    NSDictionary *effect=completed ? axs_cachekeeper_image_effect_record(before,after) : nil;
     dispatch_async(self.work,^{
         binding.pending=NO;
-        if (submitted) axs_cachekeeper_operation_image_effect(self.operationHistory,action,effect);
+        if (completed) axs_cachekeeper_operation_image_effect(self.operationHistory,action,effect);
+        else if (submitted) axs_cachekeeper_operation_transition_reason(self.operationHistory,action,@"failed",reason,NO);
         else axs_cachekeeper_operation_transition_reason(self.operationHistory,action,@"skipped",reason ?: @"none",NO);
         @synchronized(self) {
-            if (submitted) {
+            if (completed) {
                 self.completed++;
                 if (binding.invalidated) {binding.restricted=NO;binding.eligible=NO;}
             }
+            else if (submitted) self.apiFailed++;
             else self.skipped++;
             if (generation==self.generation && event==self.operationEvent) {
                 self.reason=reason ?: @"none";
-                if (self.queued==self.completed+self.skipped) self.state=submitted ? @"apiCompleted" : @"blocked";
+                if (self.queued==self.completed+self.skipped+self.apiFailed) self.state=completed ? @"apiCompleted" : @"blocked";
             }
         }
         [self axs_cachekeeper_publish];
     });
+    } @finally {[qqGate leave];}
     }
 }
 - (void)axs_cachekeeper_publish {
@@ -1329,7 +1519,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             @"registered":@(_admission.registered),@"unregistered":@(_admission.unregistered),@"released":@(_admission.released),
             @"overflow":@(_admission.overflow),@"unregisteredReasons":[unregisteredReasons copy],@"liveReasons":[liveReasons copy]};
         NSString *state=self.state;
-        NSUInteger pending=self.queued-self.completed-self.skipped;
+        NSUInteger pending=self.queued-self.completed-self.skipped-self.apiFailed;
         if (!pending && [state isEqual:@"timedOut"]) state=@"ready";
         if (pending && [state isEqual:@"apiCompleted"]) state=@"queued";
         receipt=@{@"schemaVersion":@1,@"sdk":@"SDWebImage",@"state":state ?: @"notObserved",@"reason":self.reason ?: @"none",
@@ -1337,7 +1527,14 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             @"queued":@(self.queued),@"submitted":@(self.submitted),@"apiCompleted":@(self.completed),@"skipped":@(self.skipped),
             @"pending":@(pending),@"updated":NSDate.date,@"bytesState":@"notMeasured",@"discoveryCheck":self.discoveryCheck,
             @"instanceAdmission":admission};
-        {NSMutableDictionary *record=[receipt mutableCopy];@synchronized(self.writeLedger) {record[@"writeObservation"]=axs_cachekeeper_write_observation_record(self.writeLedger->observation);}receipt=record;}
+        if (self.apiFailed) {
+            NSMutableDictionary *record=[receipt mutableCopy];
+            record[@"apiFailed"]=@(self.apiFailed);receipt=record;
+        }
+        {NSMutableDictionary *record=[receipt mutableCopy];@synchronized(self.writeLedger) {
+            record[@"writeObservation"]=axs_cachekeeper_write_observation_record(self.writeLedger->observation);
+            record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&self.writeLedger->observation);
+        }receipt=record;}
         {NSMutableDictionary *record=[receipt mutableCopy];record[@"sdkMethodsRejectionObservation"]=self.firstSDKMethodsRejection ?: @{@"schemaVersion":@1,@"state":@"notRecorded"};receipt=record;}
         if (self.runtimeSourceObservation) {
             NSMutableDictionary *record=[receipt mutableCopy];record[@"runtimeSourceObservation"]=self.runtimeSourceObservation;receipt=record;

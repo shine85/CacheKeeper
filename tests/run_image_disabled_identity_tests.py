@@ -33,7 +33,7 @@ def main():
                 "-DAXS_CACHEKEEPER_IMAGE_TESTING=1", "-DAXS_CACHEKEEPER_WRITE_OBSERVATION_TESTING=1", "-DAXS_CACHEKEEPER_DISABLED_IDENTITY_TESTING=1",
                 "-I"+str(folder), "-I"+str(ROOT / "tests/image_runtime_context_platform"), "-I"+str(ROOT), "-framework", "Foundation", str(ROOT / "tests/image_runtime_source_tests.m"),
                 str(ROOT / "tests/image_write_observation_status_tests.m"), str(ROOT / "AxsCacheKeeperCleanupRules.m"),
-                str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(ROOT / "AxsCacheKeeperImageCoordinator.m"), str(helper), "-o", str(binary)], check=True, timeout=60)
+                str(ROOT / "AxsCacheKeeperQQImageSource.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(ROOT / "AxsCacheKeeperImageCoordinator.m"), str(helper), "-o", str(binary)], check=True, timeout=60)
             result = subprocess.run([str(binary), "write-observation"], capture_output=True, text=True, timeout=60)
             if role == "red":
                 if result.returncode != 1 or result.stdout.strip() or result.stderr.strip() != RED:

@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "../AxsCacheKeeperCapacity.h"
+#import "../AxsCacheKeeperCapacityStatus.h"
 #import "../AxsCacheKeeperScanTask.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -436,15 +437,36 @@ static void AxsCacheKeeperCapacityErrors(NSString *base) {
     AxsCacheKeeperCapacityRoot *root=[[AxsCacheKeeperCapacityRoot alloc] initWithRoot:[NSURL fileURLWithPath:path]];
     NSDictionary *errors=root.result[@"cursorErrors"],*error=[errors[@"errors"] firstObject];
     AxsCacheKeeperCapacityCheck([root.state isEqual:@"readError"] && [error[@"errorCode"] isEqual:@(ENOENT)] &&
-        [error[@"stage"] isEqual:@"entryStat"] && [error[@"errorDomain"] isEqual:@"posix"] && [error[@"count"] isEqual:@1],
+        [error[@"stage"] isEqual:@"rootStat"] && [error[@"errorDomain"] isEqual:@"posix"] && [error[@"count"] isEqual:@1],
         "real cursor errno and stage survive capacity wrapper");
     AxsCacheKeeperCapacityCheck(!error[@"scope"] && root.openDirectoryCount==0 && [errors[@"statErrors"] isEqual:@1],
         "wrapper exposes real zero descriptors without inventing a home scope");
     AxsCacheKeeperCapacityFile(path,1);
     root=[[AxsCacheKeeperCapacityRoot alloc] initWithRoot:[NSURL fileURLWithPath:path]];
     error=[root.result[@"cursorErrors"][@"errors"] firstObject];
-    AxsCacheKeeperCapacityCheck([error[@"errorCode"] isEqual:@(ENOTDIR)] && [error[@"stage"] isEqual:@"enumerate"],
+    AxsCacheKeeperCapacityCheck([error[@"errorCode"] isEqual:@(ENOTDIR)] && [error[@"stage"] isEqual:@"rootOpen"],
         "real non-directory cursor error remains distinct");
+
+    NSString *moving=AxsCacheKeeperCapacityDirectory(base,@"cursor-missing-after-open");
+    root=[[AxsCacheKeeperCapacityRoot alloc] initWithRoot:[NSURL fileURLWithPath:moving]];
+    AxsCacheKeeperCapacityCheck(!rename(moving.fileSystemRepresentation,[moving stringByAppendingString:@"-moved"].fileSystemRepresentation),"move root for a real recheck error");
+    [root advanceEntries:8 seconds:1];error=[root.result[@"cursorErrors"][@"errors"] firstObject];
+    AxsCacheKeeperCapacityCheck([root.state isEqual:@"readError"] && [error[@"stage"] isEqual:@"rootRecheck"] &&
+        [error[@"errorCode"] isEqual:@(ENOENT)] && root.openDirectoryCount==0,"root recheck preserves a real ENOENT");
+
+    NSString *nested=AxsCacheKeeperCapacityDirectory(base,@"cursor-nested");
+    NSString *inner=AxsCacheKeeperCapacityDirectory(nested,@"parent/child");
+    AxsCacheKeeperScanCursor *cursor=[[AxsCacheKeeperScanCursor alloc] initWithRoot:[NSURL fileURLWithPath:nested]
+        entryLimit:20 depthLimit:10 metadataObserver:^(const struct stat *info,NSArray<NSData *> *components) {
+        (void)info;
+        if (components.count==2)
+            AxsCacheKeeperCapacityCheck(!rename(inner.fileSystemRepresentation,[inner stringByAppendingString:@"-moved"].fileSystemRepresentation),"move nested child before actual openat");
+    }];
+    [cursor advanceEntries:20 seconds:1];
+    errors=axs_cachekeeper_capacity_cursor_errors(cursor.result[@"scanDiagnostics"]);error=[errors[@"errors"] firstObject];
+    AxsCacheKeeperCapacityCheck([cursor.state isEqual:@"readError"] && [error[@"stage"] isEqual:@"entryOpen"] &&
+        [error[@"errorCode"] isEqual:@(ENOENT)] && [errors[@"enumerationErrors"] isEqual:@1] && !cursor.openDirectoryCount,
+        "nested open retains its own stage and errno without exporting a path");
 }
 static void AxsCacheKeeperCapacityInvalidRoot(void) {
     // Removing the invalid-input gate must expose the seeded errno and fail.

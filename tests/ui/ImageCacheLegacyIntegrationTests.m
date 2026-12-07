@@ -129,7 +129,10 @@
     __block NSData *metadata=nil;
     dispatch_sync(owner.ioQueue,^{[owner.diskCache setExtendedData:nil forKey:@"seed"];[owner.diskCache setExtendedData:payload forKey:@"seed"];metadata=[owner.diskCache extendedDataForKey:@"seed"];});
     XCTAssertNil(metadata);
-    @synchronized(self) {self.context[@"installation"]=@"";}
+    @synchronized(self) {
+        self.context[@"installation"]=@"";
+        self.context[@"installationCheck"]=@{@"state":@"notRequested",@"errorCode":@0};
+    }
     [self axs_cachekeeper_legacy_state:@{@"enabled":@NO,@"mode":@"prevent"}];
     for(NSString *writer in @[@"data",@"extended"]) {
         XCTAssertEqualObjects(row(blocked)[writer][@"attempts"],@2);XCTAssertEqualObjects(row(blocked)[writer][@"blocked"],@2);
@@ -138,6 +141,7 @@
     }
     NSNumber *disabled=epoch();
     XCTAssertEqualObjects(row(disabled)[@"identityState"],@"notRevalidated");
+    XCTAssertEqualObjects(row(disabled)[@"installation"],row(blocked)[@"installation"]);
     [owner storeImageDataToDisk:payload forKey:@"restored"];XCTAssertEqualObjects([owner diskImageDataForKey:@"restored"],payload);
     dispatch_sync(owner.ioQueue,^{[owner.diskCache setExtendedData:payload forKey:@"seed"];metadata=[owner.diskCache extendedDataForKey:@"seed"];});
     XCTAssertEqualObjects(metadata,payload);[self axs_cachekeeper_legacy_refresh];

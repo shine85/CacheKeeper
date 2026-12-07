@@ -43,13 +43,18 @@ static inline NSDictionary *axs_cachekeeper_scan_performance_projection(id value
     return out;
 }
 
+static inline BOOL axs_cachekeeper_cursor_stat_stage(NSString *stage) {
+    return [stage isEqual:@"entryStat"] || [stage isEqual:@"rootStat"] ||
+        [stage isEqual:@"rootRecheck"] || [stage isEqual:@"entryRecheck"];
+}
+
 // One schema serves persisted-record validation and the privacy boundary of exported reports.
 static inline NSDictionary *axs_cachekeeper_scan_diagnostics_projection(id value) {
     if (![value isKindOfClass:NSDictionary.class]) return nil;
     NSDictionary *allowed=@{
         @"containerState":@[@"available",@"noHome",@"invalidHome",@"rootMissing",@"unreadable",@"notObserved"],
         @"scope":@[@"home",@"group"],
-        @"stage":@[@"containerResolve",@"rootStat",@"rootOpen",@"rootRecheck",@"listChildren",@"entryStat",@"enumerate",@"closeDirectory"],
+        @"stage":@[@"containerResolve",@"rootStat",@"rootOpen",@"rootRecheck",@"listChildren",@"entryStat",@"entryOpen",@"entryRecheck",@"enumerate",@"closeDirectory"],
         @"reason":@[@"noHome",@"invalidHome",@"rootMissing",@"permissionDenied",@"readFailure",@"enumeratorUnavailable",@"identityChanged",@"closeFailure"],
         @"errorDomain":@[@"none",@"posix",@"cocoa",@"other"]};
     if (![allowed[@"containerState"] containsObject:value[@"containerState"] ?: NSNull.null]) return nil;

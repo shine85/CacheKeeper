@@ -23,4 +23,16 @@ actual=$(stat -L -c '%d:%i' -- "$directory/.jbroot/usr/lib/libroothide.dylib")
 chmod u+x "$directory/ckdiagnose"
 mkdir -p "$directory/reports"
 output=$(jbroot "$directory/reports")
-exec "$directory/ckdiagnose" --background --output "$output" --duration 600
+if [ -f "$directory/ckverify" ] && [ ! -L "$directory/ckverify" ]; then
+    if ! chmod u+x "$directory/ckverify"; then
+        printf '无法设置验证工具执行权限；将记录验证失败并保留只读诊断。\n' >&2
+    fi
+fi
+verifier=$(jbroot "$directory/ckverify")
+if "$directory/ckdiagnose" --background --output "$output" --duration 600 --verify-tool "$verifier"; then
+    exit 0
+else
+    status=$?
+    printf '采集器未确认观察已开始（退出码 %s），无需等待完成.txt。若上方已显示本次 report.json 路径，请发回该报告；否则请发回终端错误。\n' "$status" >&2
+    exit "$status"
+fi

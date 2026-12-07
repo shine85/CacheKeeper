@@ -25,10 +25,9 @@ static NSString *axs_cachekeeper_gurd_root_identity(NSArray *identity) {
  return [NSString stringWithUTF8String:hex];
 }
 static NSDictionary *axs_cachekeeper_gurd_unproven_scope(NSArray *identity) {
- return @{ @"state":@"scopeUnproven",@"hostBundle":@"com.ss.iphone.ugc.Aweme",@"hostVersion":@"41.2.0",
-  @"hostBuild":@"412021",@"hostIdentity":@"aweme-core-window-set-v1",@"candidateSource":@"unavailable",
-  @"predicateVersion":@"unavailable",@"rootIdentity":axs_cachekeeper_gurd_root_identity(identity),
-  @"candidateCount":@0,@"candidateDigest":@"",@"excludedCount":@0,@"exclusionDigest":@"" };
+ NSMutableDictionary *scope=[axs_cachekeeper_gurd_scope_unproven_default() mutableCopy];
+ scope[@"rootIdentity"]=axs_cachekeeper_gurd_root_identity(identity);
+ return [scope copy];
 }
 static NSArray *axs_cachekeeper_gurd_path_identity(NSString *home,NSString *relative,int *rootFD) {
  if(rootFD) *rootFD=-1;
@@ -93,7 +92,7 @@ static Method axs_cachekeeper_gurd_method(Class cls,const char *selector) {
 }
 static NSString *axs_cachekeeper_gurd_identity(NSDictionary *context,IMP originals[4]) {
  NSBundle *main=NSBundle.mainBundle;
- if(![context[@"bundle"] isEqual:@"com.ss.iphone.ugc.Aweme"] || ![context[@"version"] isEqual:@"41.2.0"] || ![context[@"build"] isEqual:@"412021"] ||
+ if(!axs_cachekeeper_gurd_matches_host_metadata(context[@"bundle"],context[@"version"],context[@"build"]) ||
  ![main.bundleIdentifier isEqual:context[@"bundle"]] || ![[main objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:context[@"version"]] ||
  ![[main objectForInfoDictionaryKey:@"CFBundleVersion"] isEqual:context[@"build"]]) return @"unsupportedHost";
  static const char *classes[]={"IESGurdKit","IESGurdKit","IESGurdFilePaths","IESGurdKit","IESGurdFileBusinessManager"};

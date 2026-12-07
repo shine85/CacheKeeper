@@ -11,6 +11,7 @@
 
 static NSString *fixtureFolder, *fixtureHome, *fixtureRoot, *fixtureFile;
 static NSString *identityVersion=@"41.2.0", *identityBuild=@"412021";
+static NSString *bundleVersion=@"41.2.0", *bundleBuild=@"412021";
 static NSString * const fixtureBundle=@"com.ss.iphone.ugc.Aweme";
 static _Atomic(unsigned long) snapshots, validations, hostChecks, submissions;
 static UIApplicationState applicationState=UIApplicationStateActive;
@@ -51,14 +52,14 @@ static NSString *fixtureHomeDirectory(void) {return fixtureHome;}
 - (NSString *)bundleIdentifier {return fixtureBundle;}
 - (NSURL *)bundleURL {return [NSURL fileURLWithPath:fixtureHome];}
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    return [key isEqual:@"CFBundleShortVersionString"] ? @"41.2.0" : [key isEqual:@"CFBundleVersion"] ? @"412021" : nil;
+    return [key isEqual:@"CFBundleShortVersionString"] ? bundleVersion : [key isEqual:@"CFBundleVersion"] ? bundleBuild : nil;
 }
 @end
 
 NSDictionary *axs_cachekeeper_installation_snapshot_with_context(NSURL *url,NSString *bundle,NSString *version,AxsCacheKeeperInstallationContext kind,NSError **error) {
     (void)error;
     require(!NSThread.isMainThread,@"installation collection stays off notification main thread");
-    require([url.path isEqual:fixtureHome] && [bundle isEqual:fixtureBundle] && [version isEqual:@"41.2.0"] &&
+    require([url.path isEqual:fixtureHome] && [bundle isEqual:fixtureBundle] && [version isEqual:bundleVersion] &&
         kind==AxsCacheKeeperInstallationContextHostMainBundle,@"Runtime supplies actual bundle metadata and host context");
     atomic_fetch_add(&snapshots,1);
     return @{@"installationState":@"verified",@"version":identityVersion,@"build":identityBuild,@"fingerprint":@"private-owned-installation"};
@@ -66,7 +67,7 @@ NSDictionary *axs_cachekeeper_installation_snapshot_with_context(NSURL *url,NSSt
 BOOL axs_cachekeeper_validate_installation_snapshot_with_context(NSDictionary *snapshot,NSURL *url,NSString *version,AxsCacheKeeperInstallationContext kind,NSError **error) {
     (void)error;
     require(!NSThread.isMainThread,@"installation validation stays off notification main thread");
-    require([url.path isEqual:fixtureHome] && [version isEqual:@"41.2.0"] && kind==AxsCacheKeeperInstallationContextHostMainBundle,
+    require([url.path isEqual:fixtureHome] && [version isEqual:bundleVersion] && kind==AxsCacheKeeperInstallationContextHostMainBundle,
         @"Runtime validates cached identity against current bundle");
     atomic_fetch_add(&validations,1);
     if (atomic_exchange(&blockNextIdentityValidation,NO)) {
@@ -320,6 +321,27 @@ static void runBlocked(NSString *scenario) {
     NSString *reason=[scenario isEqual:@"disabled"] ? @"appDisabled" : [scenario isEqual:@"malformed"] ? @"configurationInvalid" : @"installationUnverified";
     require([operation()[@"reason"] isEqual:reason] && atomic_load(&hostChecks)==0 && atomic_load(&submissions)==0,@"blocked Runtime never reaches Source authentication or host action");
 }
+static void runUnsupportedBundle(NSString *scenario) {
+    if ([scenario isEqual:@"unsupported-bundle-version"]) bundleVersion=@"41.2.1";
+    else bundleBuild=@"412022";
+    identityVersion=bundleVersion;
+    identityBuild=bundleBuild;
+    configure(YES);initialized();
+    for (NSUInteger round=1; round<=2; round++) {
+        configure(YES);background();
+        await(^BOOL {return [operation()[@"event"] unsignedIntegerValue]==round && [operation()[@"phase"] isEqual:@"skipped"];},@"unsupported bundle finishes without preparing a cache");
+        settled();
+        require(atomic_load(&snapshots)==0 && atomic_load(&validations)==0,@"unsupported host metadata never reads installation identity");
+        NSDictionary *op=operation();
+        require([op[@"reason"] isEqual:@"unsupportedHost"] && [op[@"submission"] isEqual:@"notSubmitted"] &&
+                [op[@"before"][@"state"] isEqual:@"notRecorded"] && [op[@"after"][@"state"] isEqual:@"notRecorded"] &&
+                atomic_load(&hostChecks)==0 && atomic_load(&submissions)==0,@"unsupported bundle performs neither host preparation nor directory sampling");
+        foreground();settled();
+    }
+    writeConfiguration(@NO,selectedRoot());configure(YES);settled();background();
+    await(^BOOL {return [operation()[@"event"] unsignedIntegerValue]==3 && [operation()[@"reason"] isEqual:@"appDisabled"];},@"disabled preference keeps precedence on unsupported bundles");
+    require(atomic_load(&snapshots)==0 && atomic_load(&validations)==0 && atomic_load(&hostChecks)==0,@"disabled unsupported bundle still avoids identity and host access");
+}
 static void runRestore(void) {
     writeConfiguration(@NO,selectedRoot());savedReceipt=axs_cachekeeper_gurd_export_fixture();
     require([savedReceipt writeToFile:reportPath() atomically:YES],@"saved real receipt written before configure");
@@ -432,6 +454,7 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
     require([[NSMutableData dataWithLength:16384] writeToFile:fixtureFile atomically:YES],@"actual fixture asset written");writeConfiguration(enabledState(),selectedRoot());
     if ([scenario isEqual:@"enabled"]) runEnabled();
     else if ([@[@"disabled",@"malformed",@"build-mismatch",@"version-mismatch"] containsObject:scenario]) runBlocked(scenario);
+    else if ([@[@"unsupported-bundle-version",@"unsupported-bundle-build"] containsObject:scenario]) runUnsupportedBundle(scenario);
     else if ([scenario isEqual:@"restore"]) runRestore();
     else if ([scenario isEqual:@"restore-legacy"]) runLegacyRestore();
     else if ([scenario isEqual:@"restore-invalid"]) runRejectedRestore();

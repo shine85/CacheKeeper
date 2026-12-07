@@ -122,6 +122,41 @@
     XCTAssertFalse([imageCopy containsString:@"任何磁盘写入"]);
     XCTAssertFalse([imageCopy containsString:@"所有网络缓存"]);
 }
+- (void)testImageSDKCellShowsTheSavedResultIndependentlyOfRequestedPolicy {
+    NSString *settings=[self.page file:@"appEnabled.plist"];
+    NSDictionary *configuration=@{self.page.bundle:@{@"enabled":@YES,@"mode":@"prevent"}};
+    XCTAssertTrue([configuration writeToFile:settings atomically:YES]);
+    NSString *file=[self.page file:[NSString stringWithFormat:@"Status/%@.imagecache.plist",self.page.bundle]];
+    UITableViewCell *(^row)(void)=^{
+        [self.page axs_cachekeeper_reload];
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:5 inSection:0]];
+    };
+    UITableViewCell *missing=row();
+    XCTAssertEqualObjects(missing.textLabel.text,@"图片 SDK 缓存");
+    XCTAssertTrue([missing.detailTextLabel.text containsString:@"尚无可用的图片缓存回执"]);
+    NSMutableDictionary *record=[@{@"schemaVersion":@1,@"sdk":@"SDWebImage",@"state":@"unsupported",@"reason":@"unsupportedSDK",
+        @"observed":@0,@"eligible":@0,@"restricted":@0,@"writesBlocked":@0,@"queued":@0,@"submitted":@0,
+        @"apiCompleted":@0,@"skipped":@0,@"pending":@0,@"updated":NSDate.date,@"bytesState":@"notMeasured"} mutableCopy];
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    UITableViewCell *unsupported=row();
+    XCTAssertEqualObjects(unsupported.textLabel.text,missing.textLabel.text);
+    XCTAssertTrue([unsupported.detailTextLabel.text containsString:@"尚未识别到已适配的 SDWebImage 实现"]);
+    record[@"state"]=@"apiCompleted";record[@"reason"]=@"none";record[@"observed"]=@1;record[@"eligible"]=@1;
+    record[@"queued"]=@1;record[@"submitted"]=@1;record[@"apiCompleted"]=@1;
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"清理 API 累计完成 1 次"]);
+}
+- (void)testManualStorageGuideMatchesSwiftgramBundleWithNoScanRequired {
+    self.page.appName=@"Swiftgram";
+    NSString *other=[self.page tableView:self.page.tableView titleForFooterInSection:0];
+    XCTAssertFalse([other containsString:@"Storage Usage"]);
+    self.page.bundle=@"app.swiftgram.ios";
+    NSString *swiftgram=[self.page tableView:self.page.tableView titleForFooterInSection:0];
+    XCTAssertTrue([swiftgram hasPrefix:other]);
+    XCTAssertTrue([swiftgram containsString:@"13.0（319）"]);
+    XCTAssertTrue([swiftgram containsString:@"Storage Usage"]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
 - (void)testRunningReceiptKeepsWaitingAndStopRetainsToken {
     [self.page scan];NSString *token=self.page.token;XCTAssertNotNil(self.page.timer);
     self.page.started=NSProcessInfo.processInfo.systemUptime-40;

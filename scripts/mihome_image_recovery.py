@@ -1,0 +1,306 @@
+"""开发侧：python scripts/mihome_image_recovery.py <手机的 report.json>。新文件无旧版本可备份。"""
+import json
+import math
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+
+MI = "com.xiaomi.mihome"
+MAX_COUNT = 2**53 - 1  # 生产 writer 采用可精确序列化的整数。
+MAX_BYTES = 32 * 1024 * 1024
+COUNTERS = ("dataBlocked", "dataForwarded", "extendedBlocked", "extendedForwarded")
+POLICY = ("configuration", "installation", "enabled", "mode", "identityState")
+
+
+class MissingEvidence(Exception):
+    """异常参数仅取自本文件的固定原因，绝不返回输入值。"""
+
+
+def require(condition, reason):
+    if not condition:
+        raise MissingEvidence(reason)
+
+
+def rows(value):
+    require(isinstance(value, list) and all(isinstance(row, dict) for row in value), "reportShape")
+    return value
+
+
+def number(value, low=0):
+    return type(value) is int and low <= value <= MAX_COUNT
+
+
+def timestamp(value):
+    require(type(value) in (int, float) and 0 <= value <= MAX_COUNT and math.isfinite(value), "reportTime")
+    return value
+
+
+def target(entries):
+    matches = [row for row in rows(entries) if row.get("bundle") == MI]
+    require(len(matches) == 1, "targetNotUnique")
+    return matches[0]
+
+
+def result(state, reason):
+    return {"scope": "miHomeImageSDKSameOwner", "state": state, "reason": reason, "diskPersistence": "notMeasured"}
+
+
+@dataclass
+class Frame:
+    observed: float
+    updated: float
+    producer: tuple
+    policies: list
+    counters: dict
+
+
+def owner_frame(data, observed, *, compact=False):
+    require(data.get("sdk") == "SDWebImage", "imageSDKUnknown")
+    runtime = data["runtimeInfo"]
+    first, updated = timestamp(runtime["firstObserved"]), timestamp(data["updated"])
+    require(first > 0 and first <= updated <= observed, "receiptTimeConflict")
+    require(number(runtime.get("schemaVersion"), 1) and runtime["schemaVersion"] == 1 and
+            isinstance(runtime.get("packageVersion"), str), "producerUnknown")
+    evidence = data.get("ownerWriteEvidence")
+    require(isinstance(evidence, dict), "ownerEvidenceUnavailable")
+    require(evidence.get("scope") == "singleImageCacheEngine" and number(evidence.get("schemaVersion"), 1)
+            and evidence["schemaVersion"] == 1, "ownerSchema")
+    writer = data.get("writeObservation")
+    if not writer and compact:
+        writer = data.get("writerSummary")
+    require(isinstance(writer, dict) and writer.get("schemaVersion", writer.get("sourceSchemaVersion")) == 3
+            and writer.get("allowedMeaning") == "originalCallForwarded" and writer.get("payloadBasis") == "lengthAtHookEntry"
+            and writer.get("attemptBasis") == "dataAndKeyNonNil" and writer.get("scope") == "boundWriterDecisions"
+            and writer.get("diskPersistence") == "notMeasured", "writerEvidenceUnavailable")
+    require(writer.get("truncated") is False and writer.get("overflow") is False and
+            number(writer.get("droppedEpochs")) and writer["droppedEpochs"] == 0, "evidenceTruncated")
+    epoch_rows = rows(evidence["epochs"])
+    writer_rows = rows(writer["epochs"])
+    policies = data.get("ownerEpochPolicies", writer_rows)
+    require(number(writer.get("lastEpoch")) and writer["lastEpoch"] == len(epoch_rows) == len(rows(policies))
+            and len(epoch_rows) <= 16, "epochMismatch")
+    detailed = {r["epoch"]: r for r in writer_rows if number(r.get("epoch"), 1)}
+    require(len(detailed) == len(writer_rows) and
+            (len(detailed) == len(epoch_rows) or (compact and set(detailed) == {len(epoch_rows)})), "epochMismatch")
+    counts, rules = {}, []
+    for index, (epoch, rule) in enumerate(zip(epoch_rows, policies), 1):
+        require(number(epoch.get("epoch"), 1) and epoch["epoch"] == index and
+                number(rule.get("epoch"), 1) and rule["epoch"] == index, "epochMismatch")
+        require(epoch.get("omitted") is False, "evidenceTruncated")
+        enabled = rule["enabled"]
+        require(type(enabled) is bool and rule["identityState"] == ("verified" if enabled else "notRevalidated")
+                and rule["mode"] in ("auto", "clean", "prevent") and number(rule["installation"])
+                and number(rule["configuration"]), "epochPolicyInvalid")
+        policy = tuple(rule[k] for k in POLICY)
+        require(not rules or (policy[0] >= rules[-1][0] and policy[1] >= rules[-1][1] and policy != rules[-1]),
+                "epochPolicyInvalid")
+        rules.append(policy)
+        owners, seen = rows(epoch["owners"]), set()
+        require(len(owners) <= 4, "ownerSchema")
+        sums = [0] * len(COUNTERS)
+        for owner in owners:
+            identifier = owner.get("owner")
+            require(number(identifier, 1) and identifier not in seen and set(owner) == {"owner", *COUNTERS},
+                    "ownerSchema")
+            seen.add(identifier)
+            values = tuple(owner[k] for k in COUNTERS)
+            require(all(number(n) for n in values) and any(values), "ownerSchema")
+            require((enabled and rule["mode"] != "clean") or not (values[0] or values[2]), "epochPolicyInvalid")
+            for pos, value in enumerate(values):
+                counts[index, identifier, pos] = value
+                sums[pos] += value
+        if index in detailed:
+            detail = detailed[index]
+            require(all(type(detail[k]) is type(rule[k]) and detail[k] == rule[k] for k in POLICY), "epochMismatch")
+            for pos, kind in enumerate(("data", "extended")):
+                record = detail[kind]
+                require(record.get("overflow") is False, "evidenceTruncated")
+                nonempty = (record["nonemptyBlocked"], record["nonemptyAllowed"])
+                require(all(number(n) for n in (*nonempty, record["nonemptyAttempts"], record["blocked"],
+                            record["allowed"], record["attempts"])) and list(nonempty) == sums[2*pos:2*pos+2]
+                        and sum(nonempty) == record["nonemptyAttempts"] and nonempty[0] <= record["blocked"]
+                        and nonempty[1] <= record["allowed"] and record["allowed"] + record["blocked"] == record["attempts"],
+                        "ownerCounterMismatch")
+    return Frame(observed, updated, (runtime["packageVersion"], first), rules, counts)
+
+
+def progression(previous, current):
+    require(previous.producer == current.producer and current.updated >= previous.updated, "producerChanged")
+    require(current.policies[:len(previous.policies)] == previous.policies and
+            all(current.counters.get(k, -1) >= n for k, n in previous.counters.items()), "historyRewritten")
+    require(current.updated != previous.updated or
+            (current.counters == previous.counters and current.policies == previous.policies), "receiptTimeConflict")
+
+
+def preceding_prevent_epochs(policies, disabled_epoch):
+    # 策略不变的前台刷新也可产生新的配置代数。沿本次关闭向前走，到第一处分界为止。
+    install = policies[disabled_epoch-1][1]
+    index = disabled_epoch-1
+    while index >= 0 and policies[index][1] == install and not policies[index][2]:
+        index -= 1
+    while index >= 0 and policies[index][1:4] == (install, True, "prevent"):
+        yield index+1
+        index -= 1
+
+
+def process_identity(sample, first):
+    obs = sample["observation"]
+    require(obs.get("enumerationState") == "available" and obs.get("state") in ("available", "partial")
+            and not obs.get("omittedProcesses"), "processCoverageMissing")
+    entry = target(obs["targets"])
+    require(entry.get("state") == "nameMatched" and entry.get("nameSource") == "verifiedInstallationMetadata"
+            and number(entry.get("matches"), 1) and entry["matches"] == 1, "processAmbiguous")
+    records = [r for r in rows(obs["records"]) if isinstance(r.get("candidateBundles"), list) and MI in r["candidateBundles"]]
+    require(len(records) == 1 and records[0]["candidateBundles"] == [MI] and
+            records[0].get("association") == "executableName", "processAmbiguous")
+    pid, seconds, micros = (records[0][k] for k in ("pid", "startedSeconds", "startedMicroseconds"))
+    require(number(pid, 1) and number(seconds, 1) and number(micros) and micros < 1000000 and
+            seconds + micros / 1000000 <= first, "processChanged")
+    return pid, seconds, micros
+
+
+def verify_process(window, begin, end, producer_start, fresh):
+    samples = rows(window["samples"])
+    times = [window["startedAt"] + timestamp(row["elapsed"]) for row in samples]
+    require(all(x < y for x, y in zip(times, times[1:])), "processCoverageMissing")
+    before = [i for i, t in enumerate(times) if t <= begin]
+    after = [i for i, t in enumerate(times) if t >= end]
+    require(before and after, "processCoverageMissing")
+    # 生产每秒采进程。跨多个漏采点不能把名称相关联的两次观察拼成一个进程。
+    left, right = before[-1], after[0]
+    if fresh and times[left] < producer_start:
+        left += 1
+        require(left <= right and times[left]-begin <= 3, "processCoverageMissing")
+    require(all(b-a <= 3 for a, b in zip(times[left:right], times[left+1:right+1])), "processCoverageMissing")
+    identities = {process_identity(row, producer_start) for row in samples[left:right+1]}
+    require(len(identities) == 1, "processChanged")
+    if fresh:
+        _, seconds, micros = identities.pop()
+        require(seconds + micros / 1000000 >= window["startedAt"], "processChanged")
+
+
+def _analyze(report):
+    require(isinstance(report, dict) and number(report.get("schemaVersion"), 1) and report["schemaVersion"] == 2,
+            "reportShape")
+    require(report.get("phase") == "finished" and report.get("state") in ("complete", "partial"), "unfinishedReport")
+    version = report.get("toolVersion")
+    require(isinstance(version, str) and len(version) <= 48 and
+            re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+\.[0-9]+)?", version), "producerUnknown")
+    metadata = target(report["capacity"]["applicationMetadata"])
+    require((metadata.get("installationState"), metadata.get("version"), metadata.get("build")) ==
+            ("verified", "11.10.201", "11.10.201.367"), "installationNotReviewed")
+    tl, window = report["stateTimeline"], report["processWindow"]
+    require(number(tl.get("schemaVersion"), 1) and tl["schemaVersion"] == 1 and
+            not report.get("outputDetailLimit") and tl.get("state") == "complete" and tl.get("readBudgetExceeded") is False
+            and all(number(tl.get(k)) and tl[k] == 0 for k in ("droppedSamples", "omittedBundles", "readFailures"))
+            and not tl.get("outputOmittedSamples"), "evidenceTruncated")
+    start, finish = timestamp(window["startedAt"]), timestamp(window["finishedAt"])
+    require(start < finish, "reportTime")
+    saved = report["savedBefore"]
+    captured = timestamp(saved["capturedAt"])
+    require(captured <= start, "reportTime")
+    before = target(saved["apps"])["image"]
+    require(before.get("state") in ("available", "missing"), "baselineUnavailable")
+    previous = None
+    if before.get("state") == "available" and before.get("detailScope") != "budgetSummary" and "ownerWriteEvidence" in before["data"]:
+        previous = owner_frame(before["data"], captured, compact=True)
+    anchor, fresh = None, False
+    last_observed = 0
+    blocked = set()
+    matches = []
+    for event in rows(tl["samples"]):
+        if (event.get("bundle"), event.get("component")) != (MI, "image"):
+            continue
+        observed = timestamp(event["observedAt"])
+        require(observed >= last_observed, "reportTime")
+        last_observed = observed
+        if not start <= observed <= finish:
+            continue
+        data = event.get("data", {})
+        if event.get("state") != "available" or "ownerWriteEvidence" not in data or (
+                data.get("runtimeInfo", {}).get("packageVersion") != version):
+            require(anchor is None, "producerChanged")
+            continue
+        current = owner_frame(data, observed)
+        require(timestamp(event.get("sourceUpdated")) == current.updated, "receiptTimeConflict")
+        if anchor is None:
+            require(event.get("observation") in ("initialSavedObservation", "publishedChangeObserved"), "reportShape")
+            same = previous and previous.producer == current.producer
+            anchor = observed
+            if same:
+                progression(previous, current)
+                # 前置快照与观察开始不原子。旧进程第一次入窗仅作基线，不归因于本轮。
+                previous = current
+                continue
+            elif current.producer[1] >= start:
+                fresh = True
+                previous = Frame(start, start, current.producer, [], {})
+            else:
+                previous = current
+                continue
+        else:
+            require(event.get("observation") == "publishedChangeObserved" and
+                    event.get("producerBoundary") == "sameSavedProducer", "producerChanged")
+            progression(previous, current)
+        # 仅在窗内交付过一次生产快照后比较增量。窗内刚读到的旧回执不能排除窗前未发布的写入。
+        if previous.updated >= start and current.updated > start and current.updated >= previous.observed:
+            # 单次轮询可能同时看到两个阶段。按生产策略阶段归属统计，已在基线前结束的阶段不参与。
+            for key, count in sorted(current.counters.items()):
+                epoch, owner, pos = key
+                if epoch < len(previous.policies) or count <= previous.counters.get(key, 0):
+                    continue
+                _, _, enabled, mode, _ = current.policies[epoch-1]
+                if enabled and mode == "prevent" and pos in (0, 2):
+                    blocked.add((epoch, owner, pos))
+                if not enabled and pos in (1, 3):
+                    if any((earlier, owner, pos-1) in blocked and
+                           current.policies[earlier-1][0] < current.policies[epoch-1][0]
+                           for earlier in preceding_prevent_epochs(current.policies, epoch)):
+                        matches.append(observed)
+        previous = current
+    require(anchor is not None, "ownerEvidenceUnavailable")
+    require(matches, "noNewSameOwnerPair")
+    verify_process(window, anchor, matches[-1], previous.producer[1], fresh)
+    return result("observed", "sameOwnerNonemptyBlockedThenForwarded")
+
+
+def analyze(report):
+    try:
+        return _analyze(report)
+    except MissingEvidence as error:
+        code = error.args[0]
+        return result("invalidReport" if code in ("reportShape", "reportTime") else "insufficient", code)
+    except (KeyError, TypeError, AttributeError, IndexError):
+        return result("invalidReport", "reportShape")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicateKey")
+    return obj
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    verdict = result("invalidReport", "reportInput")
+    if len(argv) == 1:
+        try:
+            with Path(argv[0]).open("rb") as handle:
+                raw = handle.read(MAX_BYTES + 1)
+            if len(raw) <= MAX_BYTES:
+                verdict = analyze(json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant))
+        except (OSError, ValueError, RecursionError):
+            pass
+    print(json.dumps(verdict, allow_nan=False))
+    return {"observed": 0, "insufficient": 1, "invalidReport": 2}[verdict["state"]]
+
+
+def invalid_constant(_):
+    raise ValueError("invalidNumber")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

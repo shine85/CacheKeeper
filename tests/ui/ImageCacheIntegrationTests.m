@@ -155,6 +155,7 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
 - (void)testActualWritesKeepSeparateConfigurationEvidenceAndRestoreFiles {
 #if !AXS_CACHEKEEPER_IMAGE_LEGACY_RED
     SDImageCache *owner=[self axs_cachekeeper_owner:@"write-epochs" config:nil];NSData *payload=[self axs_cachekeeper_payload];
+    SDImageCache *peer=[self axs_cachekeeper_owner:@"write-epochs-peer" config:nil];
     NSNumber *(^epoch)(void)=^NSNumber *{return [self.engine.receipt[@"writeObservation"][@"epochs"] lastObject][@"epoch"];};
     NSDictionary *(^row)(NSNumber *)=^NSDictionary *(NSNumber *identifier){
         for (NSDictionary *item in self.engine.receipt[@"writeObservation"][@"epochs"]) if ([item[@"epoch"] isEqual:identifier]) return item;
@@ -172,7 +173,10 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     __block NSData *metadata=nil;
     dispatch_sync(owner.ioQueue,^{[owner.diskCache setExtendedData:nil forKey:@"seed"];[owner.diskCache setExtendedData:payload forKey:@"seed"];metadata=[owner.diskCache extendedDataForKey:@"seed"];});
     XCTAssertNil(metadata);
-    @synchronized(self) {self.context[@"installation"]=@"";}
+    @synchronized(self) {
+        self.context[@"installation"]=@"";
+        self.context[@"installationCheck"]=@{@"state":@"notRequested",@"errorCode":@0};
+    }
     [self axs_cachekeeper_state:@{@"enabled":@NO,@"mode":@"prevent"}];
     for(NSString *writer in @[@"data",@"extended"]) {
         XCTAssertEqualObjects(row(blocked)[writer][@"attempts"],@2);XCTAssertEqualObjects(row(blocked)[writer][@"blocked"],@2);
@@ -181,6 +185,7 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     }
     NSNumber *disabled=epoch();
     XCTAssertEqualObjects(row(disabled)[@"identityState"],@"notRevalidated");
+    XCTAssertEqualObjects(row(disabled)[@"installation"],row(blocked)[@"installation"]);
     [owner storeImageDataToDisk:payload forKey:@"restored"];XCTAssertEqualObjects([owner diskImageDataForKey:@"restored"],payload);
     dispatch_sync(owner.ioQueue,^{[owner.diskCache setExtendedData:payload forKey:@"seed"];metadata=[owner.diskCache extendedDataForKey:@"seed"];});
     XCTAssertEqualObjects(metadata,payload);[self axs_cachekeeper_refresh];
@@ -194,6 +199,43 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     }
     XCTAssertEqualObjects(self.engine.receipt[@"writeObservation"][@"allowedMeaning"],@"originalCallForwarded");
     XCTAssertEqualObjects(self.engine.receipt[@"writeObservation"][@"diskPersistence"],@"notMeasured");
+    NSDictionary *ownerEvidence=self.engine.receipt[@"ownerWriteEvidence"];
+    XCTAssertEqualObjects(ownerEvidence[@"scope"],@"singleImageCacheEngine");
+    NSMutableDictionary *byEpoch=[NSMutableDictionary dictionary];
+    for (NSDictionary *entry in ownerEvidence[@"epochs"]) byEpoch[entry[@"epoch"]]=entry;
+    NSDictionary *during=byEpoch[blocked],*after=byEpoch[disabled];
+    XCTAssertEqualObjects(during[@"omitted"],@NO);XCTAssertEqualObjects(after[@"omitted"],@NO);
+    XCTAssertEqual([during[@"owners"] count],1u);XCTAssertEqual([after[@"owners"] count],1u);
+    NSDictionary *blockedOwner=[during[@"owners"] firstObject],*restoredOwner=[after[@"owners"] firstObject];
+    XCTAssertNotNil(blockedOwner[@"owner"]);
+    XCTAssertEqualObjects(blockedOwner[@"owner"],restoredOwner[@"owner"]);
+    XCTAssertEqualObjects(blockedOwner[@"dataBlocked"],@1);XCTAssertEqualObjects(blockedOwner[@"extendedBlocked"],@1);
+    XCTAssertEqualObjects(restoredOwner[@"dataForwarded"],@1);XCTAssertEqualObjects(restoredOwner[@"extendedForwarded"],@1);
+    NSNumber *peerEpoch=epoch();
+    [peer storeImageDataToDisk:payload forKey:@"peer-forward"];XCTAssertEqualObjects([peer diskImageDataForKey:@"peer-forward"],payload);
+    [self axs_cachekeeper_refresh];
+    NSDictionary *peerRow=nil;
+    for (NSDictionary *entry in self.engine.receipt[@"ownerWriteEvidence"][@"epochs"])
+        if ([entry[@"epoch"] isEqual:peerEpoch]) peerRow=entry;
+    XCTAssertEqualObjects(peerRow[@"omitted"],@NO);
+    NSDictionary *peerWitness=[peerRow[@"owners"] firstObject];
+    XCTAssertEqual([peerRow[@"owners"] count],1u);XCTAssertEqualObjects(peerWitness[@"dataForwarded"],@1);
+    XCTAssertNotNil(peerWitness[@"owner"]);XCTAssertNotEqualObjects(peerWitness[@"owner"],blockedOwner[@"owner"]);
+    @synchronized(self) {
+        self.context[@"installationCheck"]=@{@"state":@"failed",@"errorCode":@1};
+    }
+    [self axs_cachekeeper_refresh];
+    NSNumber *unknown=epoch();
+    XCTAssertNotEqualObjects(row(unknown)[@"installation"],row(disabled)[@"installation"]);
+    [owner storeImageDataToDisk:payload forKey:@"unverified-owner"];
+    XCTAssertEqualObjects([owner diskImageDataForKey:@"unverified-owner"],payload);
+    [self axs_cachekeeper_refresh];
+    NSDictionary *unknownOwnerRow=nil;
+    for (NSDictionary *entry in self.engine.receipt[@"ownerWriteEvidence"][@"epochs"])
+        if ([entry[@"epoch"] isEqual:unknown]) unknownOwnerRow=entry;
+    XCTAssertEqualObjects(unknownOwnerRow[@"omitted"],@YES);
+    XCTAssertEqualObjects(unknownOwnerRow[@"owners"],@[]);
+    XCTAssertEqualObjects(row(unknown)[@"data"][@"nonemptyAllowed"],@1);
 #endif
 }
 - (void)setUp {
@@ -771,6 +813,63 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     [self.engine didEnterBackgroundWithTime:YES];
     [self axs_cachekeeper_wait:^BOOL(NSDictionary *r) {return [r[@"skipped"] unsignedIntegerValue]==2;} description:@"symlink prevents SDK whole-tree clear"];
     XCTAssertEqualObjects([owner diskImageDataForKey:@"keep"],payload);
+}
+- (void)testSDKCacheFilesClearOnlyAfterForeignRegularFilesAreRemoved {
+    SDImageCache *owner=[self axs_cachekeeper_owner:@"mixed-files" config:nil];
+    NSData *image=[self axs_cachekeeper_payload];
+    NSData *sentinel=[@"retained fixture state" dataUsingEncoding:NSUTF8StringEncoding];
+    NSArray<NSString *> *keys=@[@"image-without-extension",@"image.db"];
+    for (NSString *key in keys) {
+        [owner storeImageDataToDisk:image forKey:key];
+        XCTAssertEqualObjects([owner diskImageDataForKey:key],image);
+        XCTAssertEqualObjects([owner cachePathForKey:key].pathExtension,key.pathExtension);
+    }
+
+    NSUInteger round=0;
+    for (NSString *name in @[@"session-token.db",@"ordinary"]) {
+        NSString *path=[owner.diskCachePath stringByAppendingPathComponent:name];
+        XCTAssertTrue([sentinel writeToFile:path atomically:YES]);
+        [self.engine didEnterBackgroundWithTime:YES];
+        round++;
+        [self axs_cachekeeper_wait:^BOOL(NSDictionary *r) {
+            return [r[@"skipped"] unsignedIntegerValue]+[r[@"apiCompleted"] unsignedIntegerValue]>=round &&
+                ![r[@"pending"] unsignedIntegerValue];
+        } description:name];
+        XCTAssertEqualObjects(self.engine.receipt[@"reason"],@"scopeUnverified");
+        XCTAssertEqual([self.engine.receipt[@"apiCompleted"] unsignedIntegerValue],0u);
+        XCTAssertEqualObjects([NSData dataWithContentsOfFile:path],sentinel);
+        for (NSString *key in keys) XCTAssertEqualObjects([owner diskImageDataForKey:key],image);
+        XCTAssertTrue([NSFileManager.defaultManager removeItemAtPath:path error:nil]);
+    }
+
+    [self.engine didEnterBackgroundWithTime:YES];
+    [self axs_cachekeeper_wait:^BOOL(NSDictionary *r) {
+        return [r[@"apiCompleted"] unsignedIntegerValue]==1 && ![r[@"pending"] unsignedIntegerValue];
+    } description:@"SDK clears both its extensionless key and its .db key"];
+    for (NSString *key in keys) {
+        XCTAssertNil([owner diskImageDataForKey:key]);
+        XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[owner cachePathForKey:key]]);
+    }
+}
+- (void)testHardLinkedSDKCacheFilePreventsWholeOwnerCleanup {
+    SDImageCache *owner=[self axs_cachekeeper_owner:@"linked-file" config:nil];
+    NSData *image=[self axs_cachekeeper_payload];
+    [owner storeImageDataToDisk:image forKey:@"linked.png"];
+    [owner storeImageDataToDisk:image forKey:@"ordinary.png"];
+    NSString *outside=[self.home stringByAppendingPathComponent:@"retained-alias"];
+    NSString *inside=[owner cachePathForKey:@"linked.png"];
+    NSError *linkError=nil;
+    XCTAssertTrue([NSFileManager.defaultManager linkItemAtPath:inside toPath:outside error:&linkError],@"%@",linkError);
+    [self.engine didEnterBackgroundWithTime:YES];
+    [self axs_cachekeeper_wait:^BOOL(NSDictionary *r) {
+        return ([r[@"skipped"] unsignedIntegerValue]+[r[@"apiCompleted"] unsignedIntegerValue])>0 &&
+            ![r[@"pending"] unsignedIntegerValue];
+    } description:@"shared inode protects all files in this SDK cache"];
+    XCTAssertEqualObjects(self.engine.receipt[@"reason"],@"scopeUnverified");
+    XCTAssertEqual([self.engine.receipt[@"apiCompleted"] unsignedIntegerValue],0u);
+    XCTAssertEqualObjects([NSData dataWithContentsOfFile:outside],image);
+    XCTAssertEqualObjects([owner diskImageDataForKey:@"linked.png"],image);
+    XCTAssertEqualObjects([owner diskImageDataForKey:@"ordinary.png"],image);
 }
 - (void)testInstallationAndQueueDriftRestoreOriginalWrites {
     SDImageCache *owner=[self axs_cachekeeper_owner:@"drift" config:nil];

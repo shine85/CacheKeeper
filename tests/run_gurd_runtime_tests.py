@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOTAL_BUDGET_SECONDS = 810
 SCENARIOS = (
     "enabled", "disabled", "malformed", "build-mismatch", "version-mismatch",
+    "unsupported-bundle-version", "unsupported-bundle-build",
     "restore", "restore-legacy", "restore-invalid", "restore-ordering", "startup-background", "report-failure", "invalid-task", "sync-expire", "foreground-task", "strict",
 )
 PRODUCTION = (
@@ -114,10 +115,13 @@ def main():
 
         runtime = (ROOT / "AxsCacheKeeperGurdRuntime.m").read_text(encoding="utf-8")
         mutations = (
-            ("disabled", "if (valid && axs_cachekeeper_app_enabled(state)) {", "if (valid) {",
+            ("disabled", "if (valid && axs_cachekeeper_app_enabled(state) && supportedHost) {", "if (valid && supportedHost) {",
              "FAIL: gurd-runtime: invalid or disabled inputs never request identity"),
             ("build-mismatch", '[axs_cachekeeper_gurd_installation[@"build"] isEqual:build]', "YES",
              "FAIL: gurd-runtime: metadata mismatch never authorizes installation fingerprint"),
+            ("unsupported-bundle-build", "if (valid && axs_cachekeeper_app_enabled(state) && supportedHost) {",
+             "if (valid && axs_cachekeeper_app_enabled(state)) {",
+             "FAIL: gurd-runtime: unsupported host metadata never reads installation identity"),
         )
         for scenario, anchor, replacement, expected in mutations:
             if runtime.count(anchor) != 1:
@@ -148,7 +152,7 @@ def main():
         if result.returncode != 1 or result.stdout.strip() or failures != [expected]:
             raise RuntimeError(f"Runtime restore RED did not reach its exact assertion\n{result.stdout}{result.stderr}")
         print("PASS: gurd-runtime restore exact behavioral RED")
-    print("PASS: real Gurd Runtime integration and three exact mutation controls")
+    print("PASS: real Gurd Runtime integration and four exact mutation controls")
     return 0
 
 

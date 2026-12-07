@@ -5,6 +5,11 @@
 #define AXS_CACHEKEEPER_WRITE_EPOCH_CAP 16
 #define AXS_CACHEKEEPER_WRITE_MAX UINT64_C(9007199254740991)
 #define AXS_CACHEKEEPER_WRITE_PAYLOAD_OBSERVATION 1
+#define AXS_CACHEKEEPER_OWNER_WRITES 1
+#define AXS_CACHEKEEPER_WRITE_OWNER_CAP 4
+typedef struct {
+    uint64_t identifier,blocked[2],forwarded[2];
+} AxsCacheKeeperWriteOwner;
 typedef struct {
     uint64_t attempts,allowed,blocked;
     bool overflow;
@@ -16,6 +21,9 @@ typedef struct {
     unsigned mode;
     bool enabled;
     AxsCacheKeeperWriteCounts writers[2];
+    AxsCacheKeeperWriteOwner owners[AXS_CACHEKEEPER_WRITE_OWNER_CAP];
+    unsigned ownerCount;
+    bool ownersOmitted;
 } AxsCacheKeeperWriteEpoch;
 typedef struct {
     AxsCacheKeeperWriteEpoch epochs[AXS_CACHEKEEPER_WRITE_EPOCH_CAP];
@@ -24,6 +32,12 @@ typedef struct {
     bool overflow;
     AxsCacheKeeperWriteCounts unattributed[2];
 } AxsCacheKeeperWriteObservation;
+// An explicit disabled-policy skip preserves an earlier identity. An unsuccessful check breaks continuity.
+static inline bool axs_cachekeeper_image_installation_changes(bool hadFingerprint,bool hasFingerprint,
+    bool sameFingerprint,bool skippedWhileDisabled) {
+    if (hasFingerprint) return !sameFingerprint;
+    return hadFingerprint && !skippedWhileDisabled;
+}
 // Caller serializes access. Counting represents the hook decision, not disk persistence.
 static inline void axs_cachekeeper_write_count(AxsCacheKeeperWriteCounts *counts,bool blocked,unsigned payload) {
     if (counts->attempts==AXS_CACHEKEEPER_WRITE_MAX) {counts->overflow=true;return;}
@@ -46,23 +60,52 @@ static inline uint64_t axs_cachekeeper_write_epoch_begin(AxsCacheKeeperWriteObse
     epoch.configuration=configuration;epoch.installation=installation;epoch.enabled=enabled;epoch.mode=mode;
     observation->epochs[observation->count++]=epoch;return epoch.identifier;
 }
-static inline void axs_cachekeeper_write_observe_classified(AxsCacheKeeperWriteObservation *observation,uint64_t identifier,unsigned writer,bool blocked,unsigned payload) {
+static inline void axs_cachekeeper_write_observe_classified(AxsCacheKeeperWriteObservation *observation,uint64_t identifier,unsigned writer,bool blocked,unsigned payload,uint64_t owner) {
     if (writer>1) return;
     for (unsigned index=0;index<observation->count;index++) if (observation->epochs[index].identifier==identifier) {
-        axs_cachekeeper_write_count(&observation->epochs[index].writers[writer],blocked,payload);return;
+        AxsCacheKeeperWriteEpoch *epoch=&observation->epochs[index];
+        axs_cachekeeper_write_count(&epoch->writers[writer],blocked,payload);
+        if (epoch->writers[writer].overflow) {epoch->ownersOmitted=true;return;}
+        if (payload!=2) return;
+        if (!owner || owner>AXS_CACHEKEEPER_WRITE_MAX) {epoch->ownersOmitted=true;return;}
+        unsigned slot=0;
+        while (slot<epoch->ownerCount && epoch->owners[slot].identifier!=owner) slot++;
+        if (slot==AXS_CACHEKEEPER_WRITE_OWNER_CAP) {epoch->ownersOmitted=true;return;}
+        if (slot==epoch->ownerCount) {epoch->owners[slot].identifier=owner;epoch->ownerCount++;}
+        if (blocked) epoch->owners[slot].blocked[writer]++;
+        else epoch->owners[slot].forwarded[writer]++;
+        return;
     }
     axs_cachekeeper_write_count(&observation->unattributed[writer],blocked,payload);
 }
 // Old source fixtures did not observe length. Their decisions stay unclassified.
 static inline void axs_cachekeeper_write_observe(AxsCacheKeeperWriteObservation *observation,uint64_t identifier,unsigned writer,bool blocked) {
-    axs_cachekeeper_write_observe_classified(observation,identifier,writer,blocked,0);
+    axs_cachekeeper_write_observe_classified(observation,identifier,writer,blocked,0,0);
 }
 static inline void axs_cachekeeper_write_observe_payload(AxsCacheKeeperWriteObservation *observation,uint64_t identifier,unsigned writer,bool blocked,bool nonempty) {
-    axs_cachekeeper_write_observe_classified(observation,identifier,writer,blocked,nonempty ? 2 : 1);
+    axs_cachekeeper_write_observe_classified(observation,identifier,writer,blocked,nonempty ? 2 : 1,0);
+}
+static inline void axs_cachekeeper_write_observe_owner(AxsCacheKeeperWriteObservation *observation,uint64_t identifier,unsigned writer,bool blocked,bool nonempty,uint64_t owner) {
+    axs_cachekeeper_write_observe_classified(observation,identifier,writer,blocked,nonempty ? 2 : 1,owner);
 }
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 #include <math.h>
+static inline NSDictionary *axs_cachekeeper_owner_write_evidence_record(const AxsCacheKeeperWriteObservation *observation) {
+    NSMutableArray *epochs=[NSMutableArray new];
+    for (unsigned i=0;i<observation->count;i++) {
+        const AxsCacheKeeperWriteEpoch *epoch=&observation->epochs[i];
+        NSMutableArray *owners=[NSMutableArray new];
+        for (unsigned j=0;j<epoch->ownerCount;j++) {
+            const AxsCacheKeeperWriteOwner *value=&epoch->owners[j];
+            [owners addObject:@{@"owner":@(value->identifier),@"dataBlocked":@(value->blocked[0]),
+                @"dataForwarded":@(value->forwarded[0]),@"extendedBlocked":@(value->blocked[1]),
+                @"extendedForwarded":@(value->forwarded[1])}];
+        }
+        [epochs addObject:@{@"epoch":@(epoch->identifier),@"omitted":@((BOOL)epoch->ownersOmitted),@"owners":[owners copy]}];
+    }
+    return @{@"schemaVersion":@1,@"scope":@"singleImageCacheEngine",@"epochs":[epochs copy]};
+}
 static inline BOOL axs_cachekeeper_write_keys(id value,NSArray *keys) {
     return [value isKindOfClass:NSDictionary.class] && [value count]==keys.count &&
         [[NSSet setWithArray:[value allKeys]] isEqual:[NSSet setWithArray:keys]];

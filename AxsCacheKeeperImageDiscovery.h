@@ -7,6 +7,7 @@ typedef NS_ENUM(NSUInteger, AxsCacheKeeperImageContract) {
     AxsCacheKeeperImageContractUnknown,
     AxsCacheKeeperImageContractModern,
     AxsCacheKeeperImageContractFixedSerialLegacy,
+    AxsCacheKeeperImageContractQQMusic,
 };
 // classMask: SDImageCache=1, SDDiskCache=2, SDImageCacheConfig=4, SDMemoryCache=8.
 // methodIndex is the first failing one-based MethodSpec; zero means no method failed.
@@ -92,10 +93,28 @@ static inline NSDictionary *axs_cachekeeper_image_discovery_projection(id value)
         ![source isKindOfClass:NSString.class] || ![failure isKindOfClass:NSString.class] ||
         ![@[@"notChecked",@"classes",@"image",@"source",@"method",@"complete"] containsObject:stage] ||
         ![@[@"unknown",@"main",@"framework",@"other"] containsObject:kind] ||
-        ![@[@"unknown",@"frameworkVersion",@"imageUUID",@"imageFingerprint",@"testPinned",@"rejected"] containsObject:source] ||
+        ![@[@"unknown",@"frameworkVersion",@"imageUUID",@"imageFingerprint",@"qqImageFingerprint",@"qqImageRejected",@"testPinned",@"rejected"] containsObject:source] ||
         ![@[@"none",@"missingClass",@"missingImage",@"mixedImages",@"missingInitializer",@"imageLookup",@"unknownSource",
-            @"missingMethod",@"unexpectedMethod",@"inheritedMethod",@"signature",@"returnType",@"argumentCount",@"argumentType",@"methodImage",@"methodsChanged"] containsObject:failure]) return nil;
+            @"missingMethod",@"unexpectedMethod",@"inheritedMethod",@"signature",@"returnType",@"argumentCount",@"argumentType",@"methodImage",@"methodsChanged",
+            @"hostIdentity",@"imageIdentity",@"methodBody",@"helperBody",@"selectorBinding",@"instanceLayout"] containsObject:failure]) return nil;
     NSUInteger mask=[value[@"classMask"] unsignedIntegerValue],index=[value[@"methodIndex"] unsignedIntegerValue];
+    // QQ is a separately fingerprinted single-owner layout, never a weakened modern mask.
+    if ([source isEqual:@"qqImageFingerprint"]) {
+        if (schema!=1 || mask!=1 || index || ![kind isEqual:@"main"] ||
+            ![stage isEqual:@"complete"] || ![failure isEqual:@"none"]) return nil;
+        return [value copy];
+    }
+    if ([source isEqual:@"qqImageRejected"]) {
+        if (schema!=1 || mask>1 || index>10 || ![kind isEqual:@"unknown"]) return nil;
+        BOOL valid=([stage isEqual:@"classes"] && !mask && !index && [failure isEqual:@"missingClass"]) ||
+            ([stage isEqual:@"source"] && !index && ([failure isEqual:@"hostIdentity"] ||
+                (mask==1 && [@[@"helperBody",@"selectorBinding",@"instanceLayout"] containsObject:failure]))) ||
+            ([stage isEqual:@"image"] && mask==1 && !index && [failure isEqual:@"imageIdentity"]) ||
+            ([stage isEqual:@"method"] && mask==1 &&
+                ((index && [@[@"missingMethod",@"signature",@"methodImage",@"methodBody",@"methodsChanged"] containsObject:failure]) ||
+                 (!index && [failure isEqual:@"methodsChanged"])));
+        return valid ? [value copy] : nil;
+    }
     BOOL trusted=[@[@"frameworkVersion",@"imageUUID",@"imageFingerprint",@"testPinned"] containsObject:source];
     if ([stage isEqual:@"notChecked"]) {
         if (mask || index || ![kind isEqual:@"unknown"] || ![source isEqual:@"unknown"] || ![failure isEqual:@"none"]) return nil;

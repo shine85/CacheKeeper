@@ -24,6 +24,7 @@ def main() -> int:
         sources = [
             root / "tests" / "scan_diagnostics_tests.m",
             root / "AxsCacheKeeperDirectories.m",
+            root / "AxsCacheKeeperScanTask.m",
             root / "AxsCacheKeeperDiagnostics.m",
             root / "AxsCacheKeeperInjectionConditions.m",
             root / "AxsCacheKeeperStorageInventory.m",
@@ -46,6 +47,7 @@ def main() -> int:
         }
         if not args.expect_red:
             cases["history-export"] = ""
+            cases["nested-rounds"] = ""
         if not args.expect_red:
             cases["measurement"] = ""
         failed = False

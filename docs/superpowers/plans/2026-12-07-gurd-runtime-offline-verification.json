@@ -1,0 +1,73 @@
+{
+  "kind": "offlineSavedEvidenceReview",
+  "state": "passed",
+  "deviceExecuted": false,
+  "runtimeExecuted": false,
+  "bodyCount": 40,
+  "bodyBytes": 996,
+  "symbolCount": 9,
+  "symbols": [
+    "_objc_alloc",
+    "_objc_enumerationMutation",
+    "_objc_msgSend",
+    "_objc_release",
+    "_objc_retain",
+    "_objc_retainAutorelease",
+    "_objc_retainAutoreleasedReturnValue",
+    "_objc_sync_enter",
+    "_objc_sync_exit"
+  ],
+  "evidence": {
+    "batch-0": {
+      "receiptSHA256": "f2a7eb0921bf7449020f25a16a3e760e1282aa35fe2b4292db253f179b601af5",
+      "receiptBytes": 9209199,
+      "rangeCount": 34
+    },
+    "batch-1": {
+      "receiptSHA256": "1f039e9371ac0426139f3e653151d1740f07575dc6bc263478ee95f3097abf86",
+      "receiptBytes": 9204347,
+      "rangeCount": 10
+    },
+    "imports": {
+      "receiptSHA256": "17d2db8c7d1d86c4af62b714be6eb008fefce2df77dc071f1447413baa9556c6",
+      "receiptBytes": 35438,
+      "rangeCount": 28
+    },
+    "format": {
+      "receiptSHA256": "d7830b87487c4bb6fd5bab7f185fbd94b9f3f71d7df558698dadcdaa11376d2e",
+      "receiptBytes": 32451,
+      "rangeCount": 2
+    }
+  },
+  "constantSection": {
+    "section": "__cfstring",
+    "segment": "__DATA_CONST",
+    "vm": 891191016,
+    "size": 15384992,
+    "offset": 891191016
+  },
+  "constantRecords": [
+    {
+      "vm": "0x35d4c6c8",
+      "words": [
+        "0x8020000000002714",
+        "0x7c8",
+        "0x2000002c86aa5b",
+        "0x3b"
+      ]
+    },
+    {
+      "vm": "0x35d4c6e8",
+      "words": [
+        "0x8020000000002714",
+        "0x7c8",
+        "0x2000002c86aa97",
+        "0x1d"
+      ]
+    }
+  ],
+  "constantSemanticText": "notObtained",
+  "erroneousFormatSummaryPreserved": true,
+  "manifestSHA256": "f524a14e8cdde6639bb11b7630eaa20c5062d485e40539489aaa7764e0faf61c",
+  "reviewDocumentSHA256": "d926dfdbfff166e4868e8c0cc5244e78368333b330cc599ee2a7b4d9f36b3212"
+}

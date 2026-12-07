@@ -50,7 +50,7 @@ def status_cases(compiler, output):
         binary = folder / "status-tests"
         subprocess.run([compiler, "clang", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror=format", "-Werror=implicit-function-declaration",
             "-DAXS_CACHEKEEPER_WRITE_STATUS_STANDALONE=1", "-I"+str(folder), "-I"+str(ROOT), "-framework", "Foundation",
-            str(ROOT / "tests/image_write_observation_status_tests.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"),
+            str(ROOT / "tests/image_write_observation_status_tests.m"), str(ROOT / "AxsCacheKeeperQQImageSource.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"),
             "-o", str(binary)], check=True, timeout=60)
         result = subprocess.run([str(binary)], capture_output=True, text=True, encoding="utf-8", timeout=30)
         if role == "status-red":
@@ -103,7 +103,7 @@ def main():
                 "-I"+str(folder), "-I"+str(ROOT), "-framework", "Foundation",
                 str(ROOT / "tests/image_runtime_source_tests.m"), str(ROOT / "AxsCacheKeeperCleanupRules.m"),
                 str(ROOT / "tests/image_write_observation_status_tests.m"),
-                str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(helper), "-o", str(binary)], check=True, timeout=60)
+                str(ROOT / "AxsCacheKeeperQQImageSource.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(helper), "-o", str(binary)], check=True, timeout=60)
             result = subprocess.run([str(binary), "write-observation"], capture_output=True, text=True, encoding="utf-8", timeout=60)
             if role in ("red", "payload-red"):
                 expected = EXPECTED if role == "red" else PAYLOAD_RED

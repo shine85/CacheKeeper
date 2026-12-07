@@ -83,6 +83,21 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'diagnosticCursorErrorTotals'):
             self.run_analysis(data)
 
+    def test_traversal_recheck_open_and_close_failures_survive_export(self):
+        for stage, reason, code, is_stat in (
+                ('entryStat','permissionDenied',1,True), ('enumerate','readFailure',5,False),
+                ('rootRecheck','readFailure',2,True), ('entryRecheck','permissionDenied',13,True),
+                ('entryOpen','readFailure',2,False), ('closeDirectory','closeFailure',5,False)):
+            with self.subTest(stage=stage):
+                data=source();capacity=data['capacityMeasurement']
+                capacity.update(state='partial',completedRoots=2,failedRoots=1)
+                failed=capacity['roots'][0]['measurement'];failed['state']='readError'
+                detail=dict(stage=stage,reason=reason,errorDomain='posix',errorCode=code,count=1)
+                failed['cursorErrors']=dict(statErrors=int(is_stat),enumerationErrors=int(not is_stat),
+                                            omittedErrorCount=0,errorsTruncated=False,errors=[detail])
+                root=self.run_analysis(data)['apps'][0]['capacity']['roots'][0]
+                self.assertEqual(root['errors']['samples'],[detail])
+
     def test_components_compare_saved_records_without_claiming_freshness(self):
         baseline=source();data=copy.deepcopy(baseline);data['generatedAt']=9999
         result=self.run_analysis(data,baseline);components=result['apps'][0]['components']

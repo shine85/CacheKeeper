@@ -40,7 +40,7 @@ def run() -> int:
                             "-DAXS_CACHEKEEPER_IMAGE_TESTING=1", "-I" + str(target), "-I" + str(ROOT),
                             "-framework", "Foundation", str(ROOT / "tests/image_publication_tests.m"),
                             str(ROOT / "AxsCacheKeeperCleanupRules.m"),
-                            str(ROOT / "AxsCacheKeeperOperationInfo.m"), "-o", str(binary)],
+                            str(ROOT / "AxsCacheKeeperQQImageSource.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"), "-o", str(binary)],
                            cwd=ROOT, check=True, timeout=60)
             for scenario in SCENARIOS:
                 result = subprocess.run([str(binary), scenario], capture_output=True, text=True,

@@ -7,7 +7,7 @@ static inline NSArray *axs_cachekeeper_image_sample_states(void) {
 }
 static inline NSString *axs_cachekeeper_image_sample_message(NSString *state) {
     NSDictionary *messages=@{@"complete":@"采样完成",@"readError":@"读取失败",@"changed":@"采样时目录发生变化",
-        @"nonFlat":@"存在子目录或链接",@"entryLimit":@"条目超过采样上限",@"timeLimit":@"采样时间不足",
+        @"nonFlat":@"存在子目录、链接或无法识别的缓存文件",@"entryLimit":@"条目超过采样上限",@"timeLimit":@"采样时间不足",
         @"overflow":@"数值超过精确范围",@"closeError":@"关闭观测句柄失败",@"pathChanged":@"目录或缓存实例身份已变化"};
     return messages[state] ?: @"状态未知";
 }

@@ -94,6 +94,9 @@ static inline bool AxsCacheKeeperImageAdmissionValid(const AxsCacheKeeperImageAd
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 #import "AxsCacheKeeperImageWriteObservation.h"
+#if AXS_CACHEKEEPER_OWNER_WRITES
+#import "AxsCacheKeeperImageOwnerWriteStatus.h"
+#endif
 #import "AxsCacheKeeperOperationInfo.h"
 #import "AxsCacheKeeperInstallationCheck.h"
 #import "AxsCacheKeeperRuntimeInfo.h"
@@ -222,11 +225,23 @@ static inline NSDictionary *axs_cachekeeper_image_cache_raw_projection(id value)
         if (!axs_cachekeeper_operation_history_validate(value[@"operationHistory"],@"image")) return nil;
         keys=[keys arrayByAddingObject:@"operationHistory"];
     }
+    NSDictionary *writer=nil;
     if (value[@"writeObservation"]) {
-        if (!axs_cachekeeper_write_observation_projection(value[@"writeObservation"])) return nil;
+        writer=axs_cachekeeper_write_observation_projection(value[@"writeObservation"]);
+        if (!writer) return nil;
         keys=[keys arrayByAddingObject:@"writeObservation"];
     }
+#if AXS_CACHEKEEPER_OWNER_WRITES
+    if (value[@"ownerWriteEvidence"]) {
+        if (!axs_cachekeeper_owner_write_evidence_valid(value[@"ownerWriteEvidence"],writer)) return nil;
+        keys=[keys arrayByAddingObject:@"ownerWriteEvidence"];
+    }
+#endif
     if (value[@"instanceAdmission"]) keys=[keys arrayByAddingObject:@"instanceAdmission"];
+    if (value[@"apiFailed"]) {
+        if (!axs_cachekeeper_image_counter(value[@"apiFailed"])) return nil;
+        keys=[keys arrayByAddingObject:@"apiFailed"];
+    }
     if ([value count]!=keys.count || ![[NSSet setWithArray:[value allKeys]] isEqual:[NSSet setWithArray:keys]]) return nil;
     for (NSString *key in @[@"schemaVersion",@"observed",@"eligible",@"restricted",@"writesBlocked",@"queued",@"submitted",@"apiCompleted",@"skipped",@"pending"])
         if (!axs_cachekeeper_image_counter(value[key])) return nil;
@@ -236,13 +251,14 @@ static inline NSDictionary *axs_cachekeeper_image_cache_raw_projection(id value)
     if (![@[@"disabled",@"notObserved",@"unsupported",@"ready",@"restricting",@"queued",@"apiCompleted",@"blocked",@"timedOut"] containsObject:value[@"state"]] ||
         ![@[@"none",@"appDisabled",@"configurationInvalid",@"installationUnverified",@"installationChanged",@"unsupportedSDK",
             @"unsupportedInstance",@"observationLimit",@"scopeNotAuthorized",@"scopeUnverified",@"pathChanged",@"overlappingOwners",@"ownerChanged",
-            @"authorizationChanged",@"foregroundAgain",@"noBackgroundTime",@"deadlineExceeded",@"inFlight",@"reportWriteFailed"] containsObject:value[@"reason"]]) return nil;
+            @"authorizationChanged",@"foregroundAgain",@"noBackgroundTime",@"deadlineExceeded",@"inFlight",@"reportWriteFailed",@"sdkCallFailed"] containsObject:value[@"reason"]]) return nil;
     unsigned long long observed=[value[@"observed"] unsignedLongLongValue], eligible=[value[@"eligible"] unsignedLongLongValue];
     unsigned long long queued=[value[@"queued"] unsignedLongLongValue], submitted=[value[@"submitted"] unsignedLongLongValue];
     unsigned long long completed=[value[@"apiCompleted"] unsignedLongLongValue], skipped=[value[@"skipped"] unsignedLongLongValue];
     unsigned long long pending=[value[@"pending"] unsignedLongLongValue];
+    unsigned long long failed=[value[@"apiFailed"] unsignedLongLongValue];
     if (eligible>observed || [value[@"restricted"] unsignedLongLongValue]>eligible || submitted>queued || completed>submitted ||
-        skipped>queued-submitted || pending!=queued-completed-skipped || pending>64) return nil;
+        failed>submitted-completed || skipped>queued-submitted || pending!=queued-completed-skipped-failed || pending>64) return nil;
     if ([value[@"state"] isEqual:@"timedOut"] && !pending) return nil;
     if ([value[@"state"] isEqual:@"apiCompleted"] && (!completed || pending)) return nil;
     if (value[@"instanceAdmission"] && !axs_cachekeeper_image_admission_projection(value[@"instanceAdmission"],(NSUInteger)observed)) return nil;
@@ -315,6 +331,14 @@ static inline NSString *axs_cachekeeper_image_cache_message(id value) {
     }
     NSDictionary *discovery=record[@"discoveryCheck"];
     if ([record[@"reason"] isEqual:@"unsupportedSDK"] && discovery) {
+        if ([discovery[@"source"] isEqual:@"qqImageRejected"]) {
+            NSDictionary *reasons=@{@"hostIdentity":@"APP 标识或版本不匹配",@"missingClass":@"尚未发现图片缓存类",
+                @"missingMethod":@"接口缺失",@"signature":@"接口签名不匹配",@"methodImage":@"接口来源镜像不匹配",
+                @"methodBody":@"接口实现指纹不匹配",@"imageIdentity":@"主镜像身份不匹配或不可读",
+                @"helperBody":@"辅助实现指纹不匹配",@"selectorBinding":@"选择器绑定不匹配",
+                @"instanceLayout":@"实例成员布局不匹配",@"methodsChanged":@"已登记接口发生变化"};
+            return [NSString stringWithFormat:@"QQ QMusic 图片缓存未启用：%@；保持原行为",reasons[discovery[@"failure"]]];
+        }
         if ([discovery[@"stage"] isEqual:@"classes"])
             return [discovery[@"classMask"] unsignedIntegerValue] ? @"图片缓存组件尚不完整，未启用适配" : @"此进程尚未发现 SDWebImage 图片缓存";
         if ([discovery[@"stage"] isEqual:@"source"]) return @"已发现图片缓存组件，当前实现尚未核验";
@@ -337,11 +361,13 @@ static inline NSString *axs_cachekeeper_image_cache_message(id value) {
         @"noBackgroundTime":@"后台时间不足，已停止尚未执行的图片缓存清理",
         @"deadlineExceeded":@"图片缓存队列等待超时，已取消尚未执行的清理",
         @"inFlight":@"原图片缓存请求仍在等待，不重复提交",
-        @"reportWriteFailed":@"图片缓存回执无法保存，未启动清理"};
+        @"reportWriteFailed":@"图片缓存回执无法保存，未启动清理",@"sdkCallFailed":@"图片 SDK 清理调用抛出异常"};
     if ([record[@"state"] isEqual:@"timedOut"]) return @"图片缓存队列等待超时；原请求尚未结束，不重复提交";
     if (messages[record[@"reason"]]) return messages[record[@"reason"]];
     if ([record[@"state"] isEqual:@"notObserved"]) return @"尚未观察到 APP 实际创建的已适配图片缓存";
     if ([record[@"pending"] unsignedIntegerValue]) return @"图片缓存清理已排队，执行前再次核对授权";
+    if ([discovery[@"source"] isEqual:@"qqImageFingerprint"] && [record[@"state"] isEqual:@"restricting"])
+        return @"QQ QMusic 图片缓存限制已配置；标准单 key 与双元素数据写入受控，未识别参数保持原行为；实际阻断和关闭恢复以本轮观测为准";
     if (!record[@"writeObservation"])
         return [NSString stringWithFormat:@"SDWebImage 写入观测未记录；清理 API 累计完成 %@ 次；释放空间未单独测量",record[@"apiCompleted"]];
     NSDictionary *observation=record[@"writeObservation"];

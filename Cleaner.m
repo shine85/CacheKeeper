@@ -2,6 +2,7 @@
 #import <libSandy.h>
 #import "AxsCacheKeeperPolicy.h"
 #import "AxsCacheKeeperNetworkCache.h"
+#import "AxsCacheKeeperNetworkPolicyReceipt.h"
 #import "AxsCacheKeeperWebKitCache.h"
 #import "AxsCacheKeeperImageCacheRuntime.h"
 #import "AxsCacheKeeperGurdRuntime.h"
@@ -15,8 +16,7 @@ static BOOL axs_cachekeeper_access;
 static BOOL axs_cachekeeper_authorization_attempted;
 static int axs_cachekeeper_sandy_status;
 static BOOL axs_cachekeeper_container_eligible;
-static BOOL axs_cachekeeper_previous_prevent;
-static BOOL axs_cachekeeper_restore_pending;
+static AxsCacheKeeperNetworkPolicyPhase axs_cachekeeper_network_phase;
 static NSString *axs_cachekeeper_previous_message;
 static NSDictionary *axs_cachekeeper_pending_network_report;
 
@@ -48,23 +48,29 @@ static void axs_cachekeeper_refresh_network(void) {
     axs_cachekeeper_configure_image_cache(axs_cachekeeper_container_eligible,axs_cachekeeper_access);
     axs_cachekeeper_configure_gurd_cache(axs_cachekeeper_container_eligible,axs_cachekeeper_access);
     BOOL prevent = readable && axs_cachekeeper_should_prevent(states[bundle]);
-    BOOL restoring=axs_cachekeeper_previous_prevent || axs_cachekeeper_restore_pending;
-    BOOL explicitlyOff=readable && !readError && states[bundle]!=nil &&
-        axs_cachekeeper_state_valid(states[bundle]) && !axs_cachekeeper_app_enabled(states[bundle]);
-    BOOL inactiveObservation=explicitlyOff && !restoring;
-    if (!prevent && !restoring && !inactiveObservation && !(readable && axs_cachekeeper_app_enabled(states[bundle]))) {
+    BOOL valid=readable && !readError && states[bundle]!=nil && axs_cachekeeper_state_valid(states[bundle]);
+    AxsCacheKeeperNetworkPolicyRequest request=AxsCacheKeeperNetworkRequestUnknown;
+    if (prevent) request=AxsCacheKeeperNetworkRequestLimit;
+    else if (valid) request=axs_cachekeeper_app_enabled(states[bundle]) ? AxsCacheKeeperNetworkRequestUnrestricted : AxsCacheKeeperNetworkRequestOff;
+    AxsCacheKeeperNetworkPolicyPhase previous=axs_cachekeeper_network_phase;
+    BOOL restoring=axs_cachekeeper_network_needs_restore(previous);
+    if (request==AxsCacheKeeperNetworkRequestUnknown && !restoring) {
+        axs_cachekeeper_network_phase=AxsCacheKeeperNetworkUnrestricted;
         axs_cachekeeper_publish_network_report(folder,bundle);return;
     }
-    BOOL applied = inactiveObservation || axs_cachekeeper_configure_network_cache(prevent);
-    axs_cachekeeper_restore_pending = !prevent && !applied;
+    BOOL inactiveObservation=request==AxsCacheKeeperNetworkRequestOff && !restoring && previous!=AxsCacheKeeperNetworkRestoredOff;
+    BOOL applied=inactiveObservation || axs_cachekeeper_configure_network_cache(prevent);
+    AxsCacheKeeperNetworkPolicyPhase phase=axs_cachekeeper_network_phase_after(previous,request,applied);
+    axs_cachekeeper_network_phase=phase;
+    BOOL restored=phase==AxsCacheKeeperNetworkRestoredOff || phase==AxsCacheKeeperNetworkRestoredEnabled;
     NSString *message = inactiveObservation ? @"此宿主进程当前未启用网络缓存限制" : !readable ? @"配置不可读或字段无效，未限制网络缓存" :
         (prevent ? (applied ? @"已配置标准 NSURLCache 容量与存储入口限制；实际写盘效果未验证" : @"标准 NSURLCache 限制未全部应用，自动模式仍会退出后清理") :
-        (applied ? (restoring ? @"未限制标准 NSURLCache 存储入口；已恢复容量请求" : @"已读取配置；当前模式／选项未请求网络限制") : @"关闭后的容量恢复尚未成功；下次刷新时重试，可重新启动 APP 恢复"));
-    if (prevent == axs_cachekeeper_previous_prevent && [message isEqual:axs_cachekeeper_previous_message]) return;
-    axs_cachekeeper_previous_prevent = prevent;
+        (applied ? (restored ? @"未限制标准 NSURLCache 存储入口；已恢复容量请求" : @"已读取配置；当前模式／选项未请求网络限制") : @"关闭后的容量恢复尚未成功；下次刷新时重试，可重新启动 APP 恢复"));
+    if (phase==previous && [message isEqual:axs_cachekeeper_previous_message]) return;
     axs_cachekeeper_previous_message=nil;
     NSMutableDictionary *report=[@{@"pid":@(getpid()), @"updated":NSDate.date, @"prevent":@(prevent),@"applied":@(applied), @"message":message,@"runtimeInfo":axs_cachekeeper_runtime_info()} mutableCopy];
     if (inactiveObservation) report[@"policyObservation"]=@"disabledInProcess";
+    if (restored) report[@"policyObservation"]=@"capacityRestoreReported";
     axs_cachekeeper_pending_network_report=report;
     axs_cachekeeper_publish_network_report(folder,bundle);
 }

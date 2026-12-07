@@ -355,12 +355,23 @@ void axs_cachekeeper_run_network_cache_tests(NSString *fixture) {
                 applied=axs_cachekeeper_configure_network_cache(NO);
                 dispatch_semaphore_signal(completed);
             });
-            axs_cachekeeper_network_require(dispatch_semaphore_wait(completed,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0 && applied,
-                @"真实初始化期间另一线程能关闭，不能跨原初始化器持全局锁");
+            axs_cachekeeper_network_require(dispatch_semaphore_wait(completed,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0 && !applied,
+                @"关闭能立即返回，但初始化返回前不能声称非零容量已恢复");
             return cache;
         };
         NSURLCache *switched=axs_cachekeeper_test_create_cache(fixture,[kind stringByAppendingString:@"-switch-off"],url);
-        axs_cachekeeper_network_require(switched.diskCapacity==8388608,@"初始化中关闭后恢复未被零覆盖的应用容量");
+        axs_cachekeeper_network_require(switched.diskCapacity==8388608 && axs_cachekeeper_configure_network_cache(NO),
+            @"初始化成功返回后才能确认恢复原请求");
+
+        axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(YES),@"零容量初始化对照启用限制");
+        axs_cachekeeper_test_after_init=^NSURLCache *(NSURLCache *cache) {
+            axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(NO),@"原请求就是零时没有非零恢复待办");
+            return cache;
+        };
+        NSString *zeroPath=[fixture stringByAppendingPathComponent:[kind stringByAppendingString:@"-switch-off-zero"]];
+        NSURLCache *zeroInit=url ? [[NSURLCache alloc] initWithMemoryCapacity:1048576 diskCapacity:0 directoryURL:[NSURL fileURLWithPath:zeroPath isDirectory:YES]] :
+            [[NSURLCache alloc] initWithMemoryCapacity:1048576 diskCapacity:0 diskPath:zeroPath];
+        axs_cachekeeper_network_require(zeroInit && zeroInit.diskCapacity==0,@"真实零容量在返回后保持零");
 
         axs_cachekeeper_test_after_init=^NSURLCache *(NSURLCache *cache) {
             axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(YES),@"初始化中开启限制");
@@ -374,7 +385,7 @@ void axs_cachekeeper_run_network_cache_tests(NSString *fixture) {
             axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(YES),@"关闭状态进入初始化后临时开启限制");
             cache.diskCapacity=25165824;
             axs_cachekeeper_network_require(cache.diskCapacity==0,@"初始化中临时开启确实压制新的非零请求");
-            axs_cachekeeper_network_require(axs_cachekeeper_configure_network_cache(NO),@"初始化返回前再次关闭限制");
+            axs_cachekeeper_network_require(!axs_cachekeeper_configure_network_cache(NO),@"初始化结束前尚有被压成零的显式非零请求");
             return cache;
         };
         NSURLCache *switchedTwice=axs_cachekeeper_test_create_cache(fixture,[kind stringByAppendingString:@"-off-on-request-off"],url);

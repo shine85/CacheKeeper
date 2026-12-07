@@ -2,9 +2,12 @@
 /tmp/
 /memory/
 /.theos/
+/a.out
 /packages/
 *.deb
 __pycache__/
 *.pyc
 .DS_Store
 /CacheKeeper-0.4.10-source/
+# Local sealed device recipe embeds third-party image headers.
+/scripts/device_collection_sources/private_contract_recipe.json

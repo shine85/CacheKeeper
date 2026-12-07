@@ -117,6 +117,8 @@ static void axs_cachekeeper_runtime_getter(void) {
 - (void)commonInit {}
 - (void)removeAllData {
     atomic_fetch_add(&axs_cachekeeper_runtime_clears,1);
+    if (axs_cachekeeper_runtime_remove_fault==3)
+        @throw [NSException exceptionWithName:@"AxsCacheKeeperFixtureClearFailure" reason:@"fixture" userInfo:nil];
     NSString *path=self.diskCachePath;
     BOOL ok=YES;
     if (axs_cachekeeper_runtime_remove_fault==1) ok=[self.fileManager removeItemAtPath:path error:nil];
@@ -797,9 +799,90 @@ static void axs_cachekeeper_runtime_recovery_race(AxsCacheKeeperImageCache *engi
 #endif
 #import "image_write_observation_cases.h"
 #endif
+#if defined(AXS_CACHEKEEPER_IMAGE_COMMIT_GUARD)
+static void axs_cachekeeper_runtime_throwing_clear(AxsCacheKeeperImageCache *engine,NSString *home) {
+    SDImageCache *owner=[[SDImageCache alloc] initWithNamespace:@"throwing-clear" diskCacheDirectory:[home stringByAppendingPathComponent:@"Library/Caches"] config:[SDImageCacheConfig new]];
+    NSData *image=[@"owned image" dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *path=[owner.diskCachePath stringByAppendingPathComponent:@"4db598f63d4aea6a3c8eaddfe5c2b1e9"];
+    axs_cachekeeper_runtime_require([image writeToFile:path atomically:YES],"throwing clear starts with one ordinary file");
+    axs_cachekeeper_runtime_refresh(engine);
+    axs_cachekeeper_runtime_remove_fault=3;
+    [engine didEnterBackgroundWithTime:YES];
+    axs_cachekeeper_runtime_wait(engine,^BOOL(NSDictionary *r) {
+        return [r[@"apiFailed"] unsignedIntegerValue]==1 && ![r[@"pending"] unsignedIntegerValue];
+    },"throwing SDK call ends the plugin flight and increments its failure counter");
+    NSDictionary *receipt=engine.receipt;
+    NSDictionary *action=[[[receipt[@"operationHistory"][@"processes"] lastObject] objectForKey:@"actions"] lastObject];
+    axs_cachekeeper_runtime_require([receipt[@"submitted"] unsignedIntegerValue]==1 && [receipt[@"apiCompleted"] unsignedIntegerValue]==0 &&
+        [receipt[@"reason"] isEqual:@"sdkCallFailed"] && [action[@"state"] isEqual:@"failed"] &&
+        !action[@"cacheEffect"] && axs_cachekeeper_image_cache_projection(receipt)!=nil &&
+        [[NSData dataWithContentsOfFile:path] isEqual:image],"plugin exception leaves a valid failed receipt with no measured effect");
+    __block BOOL originalException=NO;
+    dispatch_sync(owner.ioQueue,^{
+        @try {[owner.diskCache removeAllData];}
+        @catch (NSException *error) {originalException=[error.name isEqual:@"AxsCacheKeeperFixtureClearFailure"];}
+    });
+    axs_cachekeeper_runtime_require(originalException && atomic_load(&axs_cachekeeper_runtime_clears)==2 &&
+        [engine.receipt[@"apiFailed"] unsignedIntegerValue]==1,"application's own clear propagates its original exception independently");
+    axs_cachekeeper_runtime_remove_fault=0;
+    [engine didBecomeActive];[engine didEnterBackgroundWithTime:YES];
+    axs_cachekeeper_runtime_wait(engine,^BOOL(NSDictionary *r) {
+        return [r[@"submitted"] unsignedIntegerValue]==2 && [r[@"apiCompleted"] unsignedIntegerValue]==1 &&
+            [r[@"apiFailed"] unsignedIntegerValue]==1 && ![r[@"pending"] unsignedIntegerValue];
+    },"new lifecycle can submit after the failed SDK call");
+}
+static void axs_cachekeeper_runtime_changed_before_clear(AxsCacheKeeperImageCache *engine,NSString *home,BOOL replaceRoot) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *directory=[home stringByAppendingPathComponent:@"Library/Caches"];
+    SDImageCache *owner=[[SDImageCache alloc] initWithNamespace:@"commit-boundary" diskCacheDirectory:directory config:[SDImageCacheConfig new]];
+    NSString *root=owner.diskCachePath,*savedRoot=[home stringByAppendingPathComponent:@"previous-cache"];
+    NSString *imageName=@"4db598f63d4aea6a3c8eaddfe5c2b1e9";
+    // Both roots in the swap have eligible-looking leaves. Their different
+    // identities must stop the old authorization from reaching the SDK.
+    NSString *addedName=replaceRoot ? @"a5d883e14ae16e3122855ac0f92e4fdb" : @"session-token.db";
+    NSData *image=[@"image payload" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *sentinel=[@"preserve this business state" dataUsingEncoding:NSUTF8StringEncoding];
+    axs_cachekeeper_runtime_require([image writeToFile:[root stringByAppendingPathComponent:imageName] atomically:YES],"write initial image payload under the admitted root");
+    axs_cachekeeper_runtime_refresh(engine);
+    NSDictionary *prior=engine.receipt;
+    axs_cachekeeper_runtime_require([prior[@"eligible"] unsignedIntegerValue]==1,"one real directory is eligible before the commit race");
+    unsigned clears=atomic_load(&axs_cachekeeper_runtime_clears);
+    dispatch_semaphore_t changed=dispatch_semaphore_create(0);
+    AxsCacheKeeperImageBeforePluginCommitForTests=^{
+        if (replaceRoot) {
+            axs_cachekeeper_runtime_require([fm moveItemAtPath:root toPath:savedRoot error:nil] &&
+                [fm createDirectoryAtPath:root withIntermediateDirectories:NO attributes:nil error:nil],"replace sampled directory while original inode remains live");
+        }
+        axs_cachekeeper_runtime_require([sentinel writeToFile:[root stringByAppendingPathComponent:addedName] atomically:YES],"write business sentinel after initial sampling");
+        dispatch_semaphore_signal(changed);
+    };
+    // A call to the fixture's original SDK method really removes the named root.
+    axs_cachekeeper_runtime_remove_fault=1;
+    [engine didEnterBackgroundWithTime:YES];
+    axs_cachekeeper_runtime_require(!dispatch_semaphore_wait(changed,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)),"reached barrier between initial sample and plugin submission");
+    NSUInteger finishedBefore=[prior[@"skipped"] unsignedIntegerValue]+[prior[@"apiCompleted"] unsignedIntegerValue];
+    axs_cachekeeper_runtime_wait(engine,^BOOL(NSDictionary *r) {
+        return ![r[@"pending"] unsignedIntegerValue] && [r[@"skipped"] unsignedIntegerValue]+[r[@"apiCompleted"] unsignedIntegerValue]>finishedBefore;
+    },"changed-path flight finishes");
+    AxsCacheKeeperImageBeforePluginCommitForTests=nil;
+    NSDictionary *result=engine.receipt;
+    axs_cachekeeper_runtime_require([result[@"skipped"] unsignedIntegerValue]==[prior[@"skipped"] unsignedIntegerValue]+1 &&
+        [result[@"submitted"] isEqual:prior[@"submitted"]] && [result[@"apiCompleted"] isEqual:prior[@"apiCompleted"]] &&
+        atomic_load(&axs_cachekeeper_runtime_clears)==clears,"changed cache scope must skip before submitting the whole-root SDK clear");
+    NSString *originalImage=[(replaceRoot ? savedRoot : root) stringByAppendingPathComponent:imageName];
+    axs_cachekeeper_runtime_require([[NSData dataWithContentsOfFile:originalImage] isEqual:image] &&
+        [[NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:addedName]] isEqual:sentinel],"original image and retained business data survive plugin cleanup");
+    dispatch_sync(owner.ioQueue,^{[owner.diskCache removeAllData];});
+    axs_cachekeeper_runtime_require(atomic_load(&axs_cachekeeper_runtime_clears)==clears+1 && ![fm fileExistsAtPath:root],"application's own clear still reaches its original SDK implementation");
+    if (replaceRoot) axs_cachekeeper_runtime_require([[NSData dataWithContentsOfFile:originalImage] isEqual:image],"SDK clear of replacement preserves independently retained original root");
+}
+#endif
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
-        axs_cachekeeper_runtime_require(argc==2 && (!strcmp(argv[1],"fingerprint") || !strcmp(argv[1],"fingerprint-shifted") || !strcmp(argv[1],"sample") || !strcmp(argv[1],"pinned") || !strcmp(argv[1],"refresh") || !strcmp(argv[1],"admission") || !strcmp(argv[1],"owner-pool") || !strcmp(argv[1],"main-view") || !strcmp(argv[1],"recovery-race") || !strcmp(argv[1],"rediscovery") || !strncmp(argv[1],"startup",7) || !strcmp(argv[1],"write-observation")),"one isolated scenario is required");
+        BOOL commitRoot=argc==2 && !strcmp(argv[1],"commit-root-replaced");
+        BOOL commitFile=argc==2 && !strcmp(argv[1],"commit-sidecar-added");
+        BOOL throwingClear=argc==2 && !strcmp(argv[1],"sdk-clear-exception");
+        axs_cachekeeper_runtime_require(argc==2 && (commitRoot || commitFile || throwingClear || !strcmp(argv[1],"fingerprint") || !strcmp(argv[1],"fingerprint-shifted") || !strcmp(argv[1],"sample") || !strcmp(argv[1],"pinned") || !strcmp(argv[1],"refresh") || !strcmp(argv[1],"admission") || !strcmp(argv[1],"owner-pool") || !strcmp(argv[1],"main-view") || !strcmp(argv[1],"recovery-race") || !strcmp(argv[1],"rediscovery") || !strncmp(argv[1],"startup",7) || !strcmp(argv[1],"write-observation")),"one isolated scenario is required");
         axs_cachekeeper_runtime_real_main_gate=!strcmp(argv[1],"main-view") || !strcmp(argv[1],"recovery-race") || !strcmp(argv[1],"rediscovery") || !strncmp(argv[1],"startup",7);
         axs_cachekeeper_runtime_shifted=!strcmp(argv[1],"fingerprint-shifted");
         axs_cachekeeper_runtime_fingerprinted=!strcmp(argv[1],"fingerprint") || axs_cachekeeper_runtime_shifted || axs_cachekeeper_runtime_real_main_gate;
@@ -850,6 +933,16 @@ int main(int argc,const char *argv[]) {
         }
 #endif
         [engine startObserving];axs_cachekeeper_runtime_refresh(engine);
+        if (commitRoot || commitFile || throwingClear) {
+#if defined(AXS_CACHEKEEPER_IMAGE_COMMIT_GUARD)
+            if (throwingClear) axs_cachekeeper_runtime_throwing_clear(engine,home);
+            else axs_cachekeeper_runtime_changed_before_clear(engine,home,commitRoot);
+            axs_cachekeeper_runtime_require([NSFileManager.defaultManager removeItemAtPath:home error:nil],"remove only the owned commit-race fixture");
+            printf("PASS: image-runtime-source fixture %s\n",argv[1]);return 0;
+#else
+            axs_cachekeeper_runtime_require(NO,"candidate build must contain the plugin commit barrier");
+#endif
+        }
 #if AXS_CACHEKEEPER_WRITE_OBSERVATION_TESTING
         if (!strcmp(argv[1],"write-observation")) {
             axs_cachekeeper_runtime_write_observation(engine,home,context);
@@ -940,7 +1033,8 @@ int main(int argc,const char *argv[]) {
         axs_cachekeeper_runtime_require([engine.receipt[@"discoveryCheck"][@"source"] isEqual:source],"selected source is published");
         SDImageCache *owner=[[SDImageCache alloc] initWithNamespace:@"images" diskCacheDirectory:[home stringByAppendingPathComponent:@"Library/Caches"] config:[SDImageCacheConfig new]];
         NSData *residual=[@"retained" dataUsingEncoding:NSUTF8StringEncoding];
-        axs_cachekeeper_runtime_require([residual writeToFile:[owner.diskCachePath stringByAppendingPathComponent:@"residual"] atomically:YES],"no-op SDK residual fixture created");
+        // SDDiskCache filename for the test key "residual".
+        axs_cachekeeper_runtime_require([residual writeToFile:[owner.diskCachePath stringByAppendingPathComponent:@"4db598f63d4aea6a3c8eaddfe5c2b1e9"] atomically:YES],"no-op SDK residual fixture created");
         axs_cachekeeper_runtime_refresh(engine);
         axs_cachekeeper_runtime_require([engine.receipt[@"restricted"] unsignedIntegerValue]==1,"actual owner is initially restricted");
         [owner.diskCache setData:[NSData data] forKey:@"initial"];

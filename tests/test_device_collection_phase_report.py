@@ -1,11 +1,14 @@
 """Regression tests for fixed-field normalization of saved collection stages."""
 import json
+import hashlib
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
+sys.path.insert(0,str(ROOT))
 import device_collection_phase_report as phase
 BUNDLES=('com.ss.iphone.ugc.Aweme','com.tencent.mqq','com.baidu.netdisk','com.360buy.jdmobile','app.swiftgram.ios')
 def make_report(bundle,mode,attempts,blocked,allowed,enabled=True,identity='verified',reason='none'):
@@ -17,6 +20,77 @@ class PhaseTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix='phase-',dir=ROOT/'tmp');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
     def write(self,name,value):
         path=self.root/(name+'.json');path.write_text(json.dumps(value),encoding='utf-8');return path
+    def test_phone_report_cli_reads_both_behaviors_from_one_file(self):
+        from tests.test_gurd_operation_pair import report as gurd_fixture
+        from tests.test_mihome_image_recovery import report as mihome_fixture
+        raw=gurd_fixture()
+        mi=mihome_fixture()
+        raw.update(startedAt=995,stateTimeline=mi['stateTimeline'],processWindow=mi['processWindow'])
+        raw['savedBefore']['capturedAt']=mi['savedBefore']['capturedAt']
+        for stage in ('savedBefore','savedAfter'):
+            raw[stage]['apps'].extend(mi[stage]['apps'])
+        raw['capacity']['applicationMetadata'].extend(mi['capacity']['applicationMetadata'])
+        raw['privateNote']='PRIVATE_TEST_SENTINEL'
+        command=[sys.executable,'-B',str(ROOT/'scripts/device_collection_phase_report.py')]
+        def run(option,source):
+            process=subprocess.run([*command,option,str(source)],capture_output=True,timeout=15)
+            self.assertEqual(process.returncode,0,process.stderr)
+            self.assertNotIn(b'PRIVATE_TEST_SENTINEL',process.stdout)
+            return json.loads(process.stdout)
+        source=self.write('one-session',raw)
+        result=run('--phone-report',source)
+        self.assertEqual(result['sourceSHA256'],hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertEqual(result['miHomeImageRecovery'],dict(scope='miHomeImageSDKSameOwner',state='observed',
+                         reason='sameOwnerNonemptyBlockedThenForwarded',diskPersistence='notMeasured'))
+        self.assertEqual(result['newOperationPair']['reason'],'twoNewConsecutiveSubmittedAndMeasured')
+        self.assertEqual(result['newOperationPair']['physicalReclaim'],'notMeasured')
+        old=run('--phone-gurd',source)
+        self.assertEqual(set(old),{'schemaVersion','scope','effectVerification','sourceSHA256','gurd','newOperationPair'})
+        self.assertEqual(old['scope'],'savedAfterGurdHistory')
+        self.assertEqual(old['gurd'],result['gurd'])
+        raw['savedAfter']['apps'].append(raw['savedAfter']['apps'][0])
+        ambiguous=run('--phone-report',self.write('duplicate-host',raw))
+        self.assertEqual(ambiguous['gurd']['state'],'invalid')
+        self.assertNotEqual(ambiguous['newOperationPair']['state'],'observed')
+        self.assertEqual(ambiguous['miHomeImageRecovery'],result['miHomeImageRecovery'])
+        raw['savedAfter']['apps'].pop()
+        for sample in raw['stateTimeline']['samples']:
+            sample['data'].pop('ownerWriteEvidence')
+        before=raw['savedBefore']['apps'][1]['image']['data']
+        before.pop('ownerWriteEvidence')
+        raw['savedAfter']['apps'][0]['gurd']['data']['operations']=raw['savedBefore']['apps'][0]['gurd']['data']['operations']
+        archive=run('--phone-report',self.write('old-history',raw))
+        self.assertEqual(archive['newOperationPair']['state'],'insufficient')
+        self.assertEqual(archive['miHomeImageRecovery']['reason'],'ownerEvidenceUnavailable')
+    def test_gurd_skipped_and_truncated_samples_keep_distinct_evidence(self):
+        missing=dict(state='notRecorded',entries=0,files=0,logicalBytes=0,allocatedBytes=0,errorCode=0)
+        refused=dict(event=37,phase='skipped',reason='unsupportedHost',submission='notSubmitted',
+                     scopeProof=dict(state='scopeUnproven',candidateCount=0),before=missing,after=missing,
+                     runtimeInfo=dict(packageVersion='0.7.2-238.1'))
+        limited=dict(refused,event=2,reason='beforeSampleFailed',before=dict(state='timeLimit',entries=5066,
+                     files=3548,logicalBytes=272287950,allocatedBytes=281485312,errorCode=0),
+                     scopeProof=dict(state='notRecorded',source='legacyReceiptV1'))
+        unknown=dict(refused,phase='legacyUnknown',reason='notRecorded',submission='notRecorded')
+        component=dict(state='available',data=dict(state='idle',reason='foreground',operations=[limited,refused,unknown]))
+        app=dict(bundle=BUNDLES[0],gurd=component)
+        normalized=phase.gurd_from_phone_report(dict(savedAfter=dict(apps=[app])))
+        timeout,skipped,archived=normalized['operations']
+        self.assertEqual((timeout['reason'],timeout['sampling'],timeout['beforeState'],timeout['beforeEntries']),
+                         ('beforeSampleFailed','beforeIncomplete','timeLimit',5066))
+        self.assertEqual((skipped['reason'],skipped['sampling'],skipped['producerVersion']),
+                         ('unsupportedHost','notStarted','0.7.2-238.1'))
+        self.assertEqual((archived['phase'],archived['sampling'],archived['submission']),
+                         ('legacyUnknown','unknown','notRecorded'))
+        app['gurd']=dict(state='available',detailOmitted='reportByteLimit')
+        self.assertEqual(phase.gurd_from_phone_report(dict(savedAfter=dict(apps=[app])))['state'],'historyDetailUnavailable')
+        app['gurd']=dict(state='available',data=dict(operations=[dict(refused,before=dict(missing,entries=8))]))
+        self.assertEqual(phase.gurd_from_phone_report(dict(savedAfter=dict(apps=[app])))['operations'][0]['sampling'],'unknown')
+        partial=dict(refused,phase='interruptedAfterSubmission',reason='afterSampleFailed',submission='submitted',
+                     before=dict(missing,state='complete'),after=dict(missing,state='readError',errorCode=13))
+        app['gurd']=dict(state='available',detailOmitted='reportByteLimit',data=dict(operations=[partial],earlierOperationsOmitted=15))
+        compact=phase.gurd_from_phone_report(dict(savedAfter=dict(apps=[app])))
+        self.assertEqual(compact['earlierOperationsOmitted'],15)
+        self.assertEqual((compact['operations'][0]['sampling'],compact['operations'][0]['afterErrorCode']),('afterIncomplete',13))
     def test_three_stage_writer_signals_and_disabled_not_triggered(self):
         paths=[self.write('p',make_report('com.baidu.netdisk','prevent',30,29,1)),self.write('c',make_report('com.baidu.netdisk','clean',31,0,31)),self.write('d',make_report('com.baidu.netdisk','clean',0,0,0,False,'notRevalidated','appDisabled'))]
         result=phase.analyze_phase_reports([('prevent',paths[0]),('clean',paths[1]),('disabled',paths[2])],bundles=BUNDLES)

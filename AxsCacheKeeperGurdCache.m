@@ -97,6 +97,7 @@ static NSString *axs_cachekeeper_gurd_verify_file(int root,const struct stat *ob
  !axs_cachekeeper_state_valid(context[@"appState"]) || !axs_cachekeeper_input_strings(context[@"selected"],axs_cachekeeper_relative_path) ||
  !axs_cachekeeper_gurd_integer(context[@"configuration"],9007199254740991ULL)) return @"configurationInvalid";
  if(!axs_cachekeeper_app_enabled(context[@"appState"])) return @"appDisabled";
+ if(!axs_cachekeeper_gurd_matches_host_metadata(context[@"bundle"],context[@"version"],context[@"build"])) return @"unsupportedHost";
  if(![context[@"installation"] isKindOfClass:NSString.class] || ![context[@"installation"] length] || ![context[@"home"] isKindOfClass:NSString.class] || ![context[@"home"] isAbsolutePath]) return @"installationUnverified";
  if(!axs_cachekeeper_gurd_bool(context[@"reportWritable"]) || ![context[@"reportWritable"] boolValue]) return @"reportWriteFailed";
  return nil;

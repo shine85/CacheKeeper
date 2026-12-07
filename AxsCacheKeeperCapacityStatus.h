@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import "AxsCacheKeeperInstallation.h"
 #import "AxsCacheKeeperFileAccess.h"
+#import "AxsCacheKeeperScanDiagnostics.h"
 #include <math.h>
 #include "AxsCacheKeeperResourceLayout.h"
 
@@ -40,13 +41,16 @@ static inline NSDictionary *axs_cachekeeper_capacity_cursor_errors(id value) {
         ![value[@"errors"] isKindOfClass:NSArray.class] || [value[@"errors"] count]>16) return nil;
     NSMutableArray *errors=[NSMutableArray new];uint64_t enumerated=0,statted=0;
     for (id item in value[@"errors"]) {
-        if (![item isKindOfClass:NSDictionary.class] || ![@[@"entryStat",@"enumerate"] containsObject:item[@"stage"]] ||
-            ![@[@"identityChanged",@"permissionDenied",@"readFailure"] containsObject:item[@"reason"]] || ![item[@"errorDomain"] isEqual:@"posix"] ||
+        if (![item isKindOfClass:NSDictionary.class]) return nil;
+        NSString *stage=item[@"stage"],*reason=item[@"reason"];
+        BOOL statStage=axs_cachekeeper_cursor_stat_stage(stage),closeStage=[stage isEqual:@"closeDirectory"];
+        if ((!statStage && !closeStage && ![@[@"rootOpen",@"entryOpen",@"enumerate"] containsObject:stage]) ||
+            (closeStage ? ![reason isEqual:@"closeFailure"] : ![@[@"identityChanged",@"permissionDenied",@"readFailure"] containsObject:reason]) || ![item[@"errorDomain"] isEqual:@"posix"] ||
             !axs_cachekeeper_capacity_number(item[@"errorCode"]) || [item[@"errorCode"] unsignedLongLongValue]>255 ||
             !axs_cachekeeper_capacity_number(item[@"count"]) || ![item[@"count"] unsignedLongLongValue] || [item[@"count"] unsignedLongLongValue]>UINT32_MAX) return nil;
         [errors addObject:@{@"stage":item[@"stage"],@"reason":item[@"reason"],@"errorDomain":@"posix",@"errorCode":item[@"errorCode"],@"count":item[@"count"]}];
-        if ([item[@"stage"] isEqual:@"enumerate"]) enumerated+=[item[@"count"] unsignedLongLongValue];
-        else statted+=[item[@"count"] unsignedLongLongValue];
+        if (statStage) statted+=[item[@"count"] unsignedLongLongValue];
+        else enumerated+=[item[@"count"] unsignedLongLongValue];
     }
     uint64_t enumeration=[out[@"enumerationErrors"] unsignedLongLongValue],stat=[out[@"statErrors"] unsignedLongLongValue],omitted=[out[@"omittedErrorCount"] unsignedLongLongValue];
     if (![truncated boolValue]) {

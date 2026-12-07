@@ -28,7 +28,7 @@ static BOOL AxsCacheKeeperOperationTerminal(NSString *state) {return [@[@"apiCom
 static BOOL AxsCacheKeeperOperationReason(id reason) {
     return [@[@"none",@"appDisabled",@"configurationInvalid",@"installationUnverified",@"installationChanged",@"unsupportedSDK",
         @"unsupportedInstance",@"observationLimit",@"scopeNotAuthorized",@"scopeUnverified",@"pathChanged",@"overlappingOwners",@"ownerChanged",
-        @"authorizationChanged",@"foregroundAgain",@"noBackgroundTime",@"deadlineExceeded",@"inFlight",@"reportWriteFailed",
+        @"authorizationChanged",@"foregroundAgain",@"noBackgroundTime",@"deadlineExceeded",@"inFlight",@"reportWriteFailed",@"sdkCallFailed",
         @"notAuthorized",@"configurationUnreadable",@"exclusionUnrepresentable",@"processUnverified",@"storeUnavailable",@"unsupported",
         @"interruptedUnknown",@"superseded"] containsObject:reason];
 }

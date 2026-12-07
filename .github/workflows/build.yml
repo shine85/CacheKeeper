@@ -78,29 +78,43 @@ jobs:
   collection:
     name: 集中采集真实脚本与干净目录回归
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 17
     steps:
       - name: 获取源码
         uses: actions/checkout@v4
       - name: 验证静态采集链路
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: |
           mkdir -p tmp/collection-results
           set -o pipefail
           python3 tests/test_device_collection_portability.py -v 2>&1 | tee tmp/collection-results/portability.log
           python3 -m unittest tests.test_diagnostic_package -v 2>&1 | tee tmp/collection-results/diagnostic-package.log
+          python3 -m unittest tests.test_network_verification_package -v 2>&1 | tee tmp/collection-results/network-verification-package.log
+          python3 -m unittest tests.test_technical_macho tests.test_private_contract_candidate tests.test_private_objc_follow tests.test_private_objc_metadata tests.test_private_contract_launcher tests.test_gurd_scope_projection_contract -v 2>&1 | tee tmp/collection-results/private-contract.log
+          python3 tests/run_native_tests.py --only private-dynamic --output tmp/collection-results/private-dynamic 2>&1 | tee tmp/collection-results/private-dynamic.log
           python3 tests/test_device_collection_batch.py -v 2>&1 | tee tmp/collection-results/batch.log
           python3 -m unittest tests.test_device_collection_resume -v 2>&1 | tee tmp/collection-results/resume.log
           python3 -m unittest tests.test_device_collection_session tests.test_device_collection_session_cli tests.test_device_collection_diagnostics -v 2>&1 | tee tmp/collection-results/session.log
-          python3 -m unittest tests.test_device_collection_phase_report tests.test_device_collection_manifest -v 2>&1 | tee tmp/collection-results/phase-report.log
+          python3 -m unittest tests.test_device_collection_phase_report tests.test_device_collection_manifest tests.test_mihome_image_recovery tests.test_gurd_operation_pair -v 2>&1 | tee tmp/collection-results/phase-report.log
+          python3 -m unittest tests.test_private_saved_edges -v 2>&1 | tee tmp/collection-results/private-saved-edges.log
           python3 tests/test_device_sdk_incremental.py -v 2>&1 | tee tmp/collection-results/sdk.log
           python3 tests/test_standalone_launcher.py -v 2>&1 | tee tmp/collection-results/standalone-launcher.log
+      - name: 验证现有 Shell 三主体与真实元数据规模
+        timeout-minutes: 12
+        run: |
+          set -o pipefail
+          python3 tests/run_native_tests.py --only private-shell --output tmp/collection-results/private-shell 2>&1 | tee tmp/collection-results/private-shell.log
       - name: 保存集中采集回归日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: collection-test-log
-          path: tmp/collection-results/*.log
+          path: |
+            tmp/collection-results/*.log
+            tmp/collection-results/private-dynamic/*.log
+            tmp/collection-results/private-dynamic/summary.json
+            tmp/collection-results/private-shell/*.log
+            tmp/collection-results/private-shell/summary.json
           if-no-files-found: warn
 
   native:
@@ -121,6 +135,14 @@ jobs:
           python3 tests/test_native_orchestration.py
           python3 tests/test_image_runtime_orchestration.py
           python3 tests/test_exact_failure_control.py
+
+      - name: 准备动态读取器真实脚本依赖
+        run: |
+          brew list coreutils >/dev/null 2>&1 || brew install coreutils
+          coreutils_bin="$(brew --prefix coreutils)/libexec/gnubin"
+          test -x "$coreutils_bin/stat"
+          test -x "$coreutils_bin/timeout"
+          echo "$coreutils_bin" >> "$GITHUB_PATH"
 
       - name: 原生回归测试
         run: |
@@ -204,6 +226,8 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
     outputs:
       version: ${{ steps.version.outputs.version }}
+      deb_name: ${{ steps.version.outputs.deb_name }}
+      zip_name: ${{ steps.version.outputs.zip_name }}
     steps:
       - name: 获取源码
         uses: actions/checkout@v4
@@ -250,10 +274,14 @@ jobs:
           path = pathlib.Path('control')
           text = path.read_text(encoding='utf-8')
           base = re.search(r'^Version: (\S+)$', text, re.M).group(1)
+          package = re.search(r'^Package: (\S+)$', text, re.M).group(1)
+          architecture = re.search(r'^Architecture: (\S+)$', text, re.M).group(1)
           version = f"{base}-{os.environ['BUILD_NUMBER']}.{os.environ['BUILD_ATTEMPT']}"
           path.write_text(re.sub(r'^Version: .*$', f'Version: {version}', text, flags=re.M), encoding='utf-8')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print(f'version={version}', file=output)
+              print(f'deb_name={package}_{version}_{architecture}.deb', file=output)
+              print(f'zip_name=CacheKeeper-Diagnostics-{version}.zip', file=output)
           print(f'构建版本：{version}')
           PY
 
@@ -272,20 +300,27 @@ jobs:
       - name: 构建并核验独立手机工具包
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+          DEB_NAME: ${{ steps.version.outputs.deb_name }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
         shell: bash
         run: |
           set -euo pipefail
           make -C tools/diagnose clean
           make -C tools/diagnose all CK_DIAGNOSE_VERSION="$PACKAGE_VERSION" CK_DIAGNOSE_SOURCE="$GITHUB_SHA"
+          make -C tools/verify clean
+          make -C tools/verify all CK_VERIFY_VERSION="$PACKAGE_VERSION" CK_VERIFY_SOURCE="$GITHUB_SHA"
           python3 tools/diagnose/package.py --binary tools/diagnose/.theos/obj/ckdiagnose \
-            --output "packages/CacheKeeper-Diagnostics-$PACKAGE_VERSION.zip" \
+            --verifier tools/verify/.theos/obj/ckverify \
+            --output "packages/$ZIP_NAME" \
             --version "$PACKAGE_VERSION" --source "$GITHUB_SHA"
           python3 - <<'PY'
-          import hashlib, pathlib
+          import hashlib, os, pathlib
           folder = pathlib.Path('packages')
-          archives = list(folder.glob('CacheKeeper-Diagnostics-*.zip'))
-          assert len(archives) == 1
-          archive = archives[0]
+          archive = folder / os.environ['ZIP_NAME']
+          for name in (os.environ['DEB_NAME'], archive.name, 'SHA256SUMS', 'package-contents.txt'):
+              asset = folder / name
+              if asset.is_symlink() or not asset.is_file() or not asset.stat().st_size:
+                  raise SystemExit(f'Missing or invalid build asset: {name}')
           with (folder / 'SHA256SUMS').open('a', encoding='utf-8') as stream:
               stream.write(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
           PY
@@ -294,7 +329,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CacheKeeper-RootHide-${{ steps.version.outputs.version }}
-          path: packages/*
+          path: |
+            packages/${{ steps.version.outputs.deb_name }}
+            packages/${{ steps.version.outputs.zip_name }}
+            packages/SHA256SUMS
+            packages/package-contents.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -323,6 +362,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+          DEB_NAME: ${{ needs.build.outputs.deb_name }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
           SOURCE_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
@@ -350,6 +391,6 @@ jobs:
 
           下载下方 .deb 文件和按需使用的独立工具 ZIP；SHA256SUMS 可用于完整性校验。工具在当前手机的运行及百度滑图效果仍须真机验证。
           EOF
-          gh release create "v$PACKAGE_VERSION" packages/*.deb packages/CacheKeeper-Diagnostics-*.zip packages/SHA256SUMS packages/package-contents.txt packages/CHANGELOG.md \
+          gh release create "v$PACKAGE_VERSION" "packages/$DEB_NAME" "packages/$ZIP_NAME" packages/SHA256SUMS packages/package-contents.txt packages/CHANGELOG.md \
             --repo "$GH_REPO" --target "$SOURCE_SHA" --prerelease \
             --title "缓存管家 $PACKAGE_VERSION · RootHide" --notes-file packages/CHANGELOG.md

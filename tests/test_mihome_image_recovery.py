@@ -1,0 +1,233 @@
+"""Offline decisions from a single manufactured, bounded Mi Home session."""
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from scripts.mihome_image_recovery import analyze
+
+
+MI = "com.xiaomi.mihome"
+VERSION = "0.7.2-252.1"
+START = 1000
+
+
+def counts(blocked=0, forwarded=0):
+    return dict(attempts=blocked + forwarded, allowed=forwarded, blocked=blocked, overflow=False,
+                nonemptyAttempts=blocked + forwarded, nonemptyAllowed=forwarded, nonemptyBlocked=blocked,
+                emptyAttempts=0, emptyAllowed=0, emptyBlocked=0)
+
+
+def policy(epoch, enabled):
+    return dict(epoch=epoch, enabled=enabled, mode="prevent", configuration=100 + epoch, installation=47,
+                identityState="verified" if enabled else "notRevalidated")
+
+
+def image(elapsed, epochs, *, initial=False):
+    writer_epochs, owner_epochs, policies = [], [], []
+    for epoch, enabled, owner, blocked, forwarded in epochs:
+        rule = policy(epoch, enabled)
+        policies.append(rule)
+        writer_epochs.append(dict(rule, data=counts(blocked, forwarded), extended=counts()))
+        owners = [dict(owner=owner, dataBlocked=blocked, dataForwarded=forwarded, extendedBlocked=0,
+                       extendedForwarded=0)] if blocked or forwarded else []
+        owner_epochs.append(dict(epoch=epoch, owners=owners, omitted=False))
+    writer = dict(schemaVersion=3, scope="boundWriterDecisions", attemptBasis="dataAndKeyNonNil",
+                  allowedMeaning="originalCallForwarded", payloadBasis="lengthAtHookEntry",
+                  unclassifiedMeaning="totalMinusEmptyAndNonempty", diskPersistence="notMeasured",
+                  lastEpoch=epochs[-1][0], droppedEpochs=0, truncated=False, overflow=False, epochs=writer_epochs,
+                  unattributed=dict(data=counts(), extended=counts()))
+    updated = START + elapsed - 0.1
+    data = dict(sdk="SDWebImage", runtimeInfo=dict(schemaVersion=1, packageVersion=VERSION, firstObserved=958),
+                updated=updated, state="ready", reason="none", installationCheck=dict(state="verified", errorCode=0),
+                eligible=1, observed=1, writeObservation=writer, ownerEpochPolicies=policies,
+                ownerWriteEvidence=dict(schemaVersion=1, scope="singleImageCacheEngine", epochs=owner_epochs))
+    return dict(bundle=MI, component="image", elapsed=elapsed, observedAt=START + elapsed, sourceUpdated=updated,
+                observation="initialSavedObservation" if initial else "publishedChangeObserved", state="available",
+                producerBoundary="unknown" if initial else "sameSavedProducer", processAliasesScope="thisSampleOnly",
+                data=data)
+
+
+def report():
+    initial = image(1, [(1, True, 7, 2, 0)], initial=True)
+    blocked = image(3, [(1, True, 7, 3, 0)])
+    disabled = image(5, [(1, True, 7, 3, 0), (2, False, 7, 0, 0)])
+    allowed = image(7, [(1, True, 7, 3, 0), (2, False, 7, 0, 1)])
+    target = dict(bundle=MI, nameSource="verifiedInstallationMetadata", state="nameMatched", matches=1)
+    process = dict(candidateBundles=[MI], association="executableName", bundleIdentityVerified=False,
+                   pid=37, startedSeconds=950, startedMicroseconds=0)
+    processes = [dict(elapsed=e, observation=dict(state="available", enumerationState="available",
+                  records=[dict(process)], targets=[dict(target)])) for e in range(10)]
+
+    def saved(item, at, enabled):
+        data = copy.deepcopy(item["data"])
+        data["updated"] = min(at - 0.9, data["updated"])
+        return dict(state="complete", capturedAt=at, configurationSource="available", apps=[
+            dict(bundle=MI, configuration=dict(enabled=enabled, mode="prevent"),
+                 image=dict(state="available", data=data))])
+
+    return dict(schemaVersion=2, toolVersion=VERSION, phase="finished", state="partial",
+                savedBefore=saved(initial, START - 0.1, True), savedAfter=saved(allowed, START + 9, False),
+                capacity=dict(applicationMetadata=[dict(bundle=MI, installationState="verified", version="11.10.201",
+                                                        build="11.10.201.367")]),
+                processWindow=dict(state="complete", startedAt=START, finishedAt=START + 9, samples=processes),
+                stateTimeline=dict(schemaVersion=1, state="complete", droppedSamples=0, readBudgetExceeded=False,
+                                   readFailures=0, omittedBundles=0, samples=[initial, blocked, disabled, allowed]))
+
+
+class MiHomeImageRecoveryTests(unittest.TestCase):
+    def test_same_object_nonempty_block_then_forward(self):
+        result = analyze(report())
+        self.assertEqual(result["state"], "observed", result)
+        self.assertEqual(set(result), {"scope", "state", "reason", "diskPersistence"})
+        self.assertEqual(result["diskPersistence"], "notMeasured")
+
+    def test_first_published_block_of_a_new_process_counts(self):
+        for previous in ("missing", "old"):
+            with self.subTest(previous=previous):
+                raw = report()
+                before = raw["savedBefore"]["apps"][0]
+                if previous == "missing":
+                    before["image"] = {"state": "missing"}
+                else:
+                    before["image"]["data"]["runtimeInfo"]["packageVersion"] = "0.7.2-238.1"
+                first = image(3, [(1, True, 7, 1, 0)])
+                first["producerBoundary"] = "unknown" if previous == "missing" else "changedOrRestarted"
+                later = image(7, [(1, True, 7, 1, 0), (2, False, 7, 0, 1)])
+                for item in (first, later):
+                    item["data"]["runtimeInfo"]["firstObserved"] = START + 1.5
+                raw["stateTimeline"]["samples"] = [first, later]
+                raw["savedAfter"]["apps"][0]["image"]["data"] = copy.deepcopy(later["data"])
+                for sample in raw["processWindow"]["samples"]:
+                    observation = sample["observation"]
+                    if sample["elapsed"] < 2:
+                        observation["records"] = []
+                        observation["targets"][0].update(matches=0, state="notObserved")
+                    else:
+                        observation["records"][0].update(startedSeconds=START + 1, startedMicroseconds=100000)
+                self.assertEqual(analyze(raw)["state"], "observed")
+                for sample in raw["processWindow"]["samples"][2:]:
+                    sample["observation"]["records"][0].update(startedSeconds=START - 10)
+                self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_counter_reset_and_historical_counts_are_not_new_writes(self):
+        for count in (2, 1):
+            with self.subTest(count=count):
+                raw = report()
+                raw["stateTimeline"]["samples"][0] = image(1, [(1, True, 7, 3, 0)], initial=True)
+                raw["stateTimeline"]["samples"][1] = image(3, [(1, True, 7, count, 0)])
+                self.assertNotEqual(analyze(raw)["state"], "observed")
+        raw = report()
+        raw["stateTimeline"]["samples"] = [raw["stateTimeline"]["samples"][-1]]
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_one_publication_contains_both_in_window_epoch_decisions(self):
+        raw = report()
+        samples = raw["stateTimeline"]["samples"]
+        raw["stateTimeline"]["samples"] = [samples[0], samples[-1]]
+        self.assertEqual(analyze(raw)["state"], "observed")
+        raw["savedBefore"]["apps"][0]["image"] = {"state": "missing"}
+        raw["stateTimeline"]["samples"] = [samples[-1]]
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_consecutive_generations_preserve_mode_but_never_bridge_another_mode(self):
+        for interruption in (None, "clean", "auto", "reenabled", "installation"):
+            with self.subTest(interruption=interruption):
+                raw = report()
+                first, blocked = raw["stateTimeline"]["samples"][:2]
+                epochs = [(1, True, 7, 3, 0), (2, True, 7, 0, 0), (3, False, 7, 0, 0)]
+                if interruption == "reenabled":
+                    epochs.append((4, True, 7, 0, 0))
+                epochs.append((len(epochs) + 1, False, 7, 0, 1))
+                later = image(7, epochs)
+                for policies in (later["data"]["ownerEpochPolicies"], later["data"]["writeObservation"]["epochs"]):
+                    if interruption in ("clean", "auto"):
+                        policies[1]["mode"] = interruption
+                    if interruption == "installation":
+                        policies[1]["installation"] += 1
+                raw["stateTimeline"]["samples"] = [first, blocked, later]
+                raw["savedAfter"]["apps"][0]["image"]["data"] = copy.deepcopy(later["data"])
+                expected = "observed" if interruption is None else "insufficient"
+                self.assertEqual(analyze(raw)["state"], expected)
+
+    def test_late_publication_after_stale_initial_receipt_is_not_a_measured_write(self):
+        raw = report()
+        first = raw["stateTimeline"]["samples"][0]
+        first["sourceUpdated"] = first["data"]["updated"] = START - 1
+        self.assertEqual(raw["savedBefore"]["apps"][0]["image"]["data"]["updated"], START - 1)
+        self.assertEqual(analyze(raw)["state"], "insufficient")
+
+    def test_budget_summary_preserves_baseline_but_cannot_prove_transitions_by_itself(self):
+        raw = report()
+        envelope = raw["savedBefore"]["apps"][0]["image"]
+        envelope.update(detailScope="budgetSummary", omittedHistoryDetail=True)
+        envelope["data"] = {key: envelope["data"][key] for key in
+                            ("state", "reason", "updated", "runtimeInfo", "ownerWriteEvidence", "ownerEpochPolicies")}
+        samples = raw["stateTimeline"]["samples"]
+        raw["stateTimeline"]["samples"] = [samples[0], samples[1], samples[-1]]
+        self.assertEqual(analyze(raw)["state"], "observed")
+        raw["stateTimeline"]["samples"] = []
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_distinct_instance_producer_installation_writer_and_window(self):
+        for changed in ("owner", "producer", "installation", "writer", "wrongTarget", "outside", "truncated", "omitted", "pid"):
+            with self.subTest(changed=changed):
+                raw = report()
+                samples = raw["stateTimeline"]["samples"]
+                last = samples[-1]
+                data = last["data"]
+                owner = data["ownerWriteEvidence"]["epochs"][-1]
+                if changed == "owner":
+                    owner["owners"][0]["owner"] = 8
+                elif changed == "producer":
+                    data["runtimeInfo"]["firstObserved"] = 960
+                elif changed == "installation":
+                    for rule in (data["ownerEpochPolicies"][-1], data["writeObservation"]["epochs"][-1]):
+                        rule["installation"] = 99
+                elif changed == "writer":
+                    owner["owners"][0].update(dataForwarded=0, extendedForwarded=1)
+                    data["writeObservation"]["epochs"][-1].update(data=counts(), extended=counts(forwarded=1))
+                elif changed == "wrongTarget":
+                    last["bundle"] = "com.example.other"
+                elif changed == "outside":
+                    last["elapsed"], last["observedAt"], last["sourceUpdated"], data["updated"] = 10, 1010, 1009.9, 1009.9
+                elif changed == "truncated":
+                    data["writeObservation"].update(truncated=True, droppedEpochs=1)
+                elif changed == "omitted":
+                    owner["omitted"] = True
+                elif changed == "pid":
+                    for row in raw["processWindow"]["samples"][5:]:
+                        row["observation"]["records"][0].update(pid=38, startedSeconds=START + 5)
+                self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_older_reports_and_private_content(self):
+        raw = report()
+        for item in raw["stateTimeline"]["samples"]:
+            del item["data"]["ownerWriteEvidence"]
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+        raw = report()
+        marker = "fixture-private-value-never-export"
+        raw["private"] = marker
+        raw["stateTimeline"]["samples"][-1]["data"]["unknownTechnicalField"] = marker
+        self.assertNotIn(marker, json.dumps(analyze(raw)))
+
+    def test_cli_exit_code_and_duplicate_keys(self):
+        root = Path(__file__).resolve().parents[1]
+        (root / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root / "tmp", prefix="mihome-report-") as folder:
+            source = Path(folder) / "report.json"
+            old = report()
+            old["stateTimeline"]["samples"] = []
+            for data, code, state in ((json.dumps(report()), 0, "observed"), (json.dumps(old), 1, "insufficient"),
+                                      ('{"private":"test-private-marker","private":1}', 2, "invalidReport")):
+                with self.subTest(code=code):
+                    source.write_text(data, encoding="utf-8")
+                    result = subprocess.run([sys.executable, "-B", str(root / "scripts/mihome_image_recovery.py"), str(source)],
+                                            capture_output=True, text=True, encoding="utf-8", timeout=10)
+                    verdict = json.loads(result.stdout)
+                    self.assertEqual((result.returncode, verdict["state"]), (code, state))
+                    self.assertNotIn("test-private-marker", result.stdout + result.stderr)
+                    self.assertEqual(set(verdict), {"scope", "state", "reason", "diskPersistence"})

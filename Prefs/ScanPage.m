@@ -270,7 +270,11 @@
     return self.otherRows.count ? @"混合用途与共享数据" : nil;
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    if (section==0) return @"一键开启 = 自动模式 + 标准 NSURLCache 限制 + 新增缓存自动发现。图片写入限制仅覆盖已适配的 SDWebImage 磁盘写入路径；网页缓存回收需单独开启。限制磁盘缓存可能增加流量和重复加载。";
+    if (section==0) {
+        NSString *controls=@"一键开启 = 自动模式 + 标准 NSURLCache 限制 + 新增缓存自动发现。图片写入限制仅覆盖已适配的 SDWebImage 磁盘写入路径；网页缓存回收需单独开启。限制磁盘缓存可能增加流量和重复加载。";
+        if (![self.bundle isEqualToString:@"app.swiftgram.ios"]) return controls;
+        return [controls stringByAppendingString:@"\n\n手动清理 Swiftgram 聊天媒体缓存：返回应用列表，长按 Swiftgram 并点「启动」。在 Swiftgram 13.0（319）中，进入「设置 → 数据与存储 → 存储用量（Storage Usage）」，选择要清理的媒体并确认。返回此页后可点「检测目录」刷新大小。"];
+    }
     if (section==2) return self.unknownRows.count ? @"点击目录进入只读深度检测：类型组成、文件时间与最大文件。未知不等于必需，也不等于垃圾。未知内容暂不自动清理，待专属识别规则按占用适配；已定级为日志的目录仅清理日志特征文件。每目录开关默认开启（参与内容审查）；关闭则保留该目录，不自动清理。" : nil;
     if (section==3) return self.otherRows.count ? @"这些目录可能同时包含资源、业务状态或缓存，尚未逐项确认；不自动清理。已知敏感持久化目录已隐藏。" : nil;
     NSString *message=@"检测目录只更新大小快照，不删除 APP 文件；等待期间显示值不会自行重算。普通缓存须在 APP 稳定挂起满 60 秒或完全退出、文件超过 60 秒并通过预检后处理；专属日志必须完全退出。标准缓存目录（Library/Caches、tmp）按平台用途清理，数据库、图片和无后缀文件也可能清理；用户排除、已确认草稿、唯一副本及必要状态优先保留。自建 Cache 同名目录、Documents 和共享容器不会因此获得删除权限。未知资源等待专属规则。已选目录内新增内容自动覆盖；新增标准缓存根按自动发现选项纳入。点击目录查看实际删除和失败记录。";
@@ -334,7 +338,8 @@
         NSDictionary *result=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.network.plist",self.bundle]];
         NSDictionary *network=axs_cachekeeper_network_projection(result);
         if (network) {
-            NSString *status=network[@"policyObservation"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
+            NSString *status=[network[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
+                [network[@"policyObservation"] isEqual:@"disabledInProcess"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
                 ([result[@"applied"] boolValue] ? @"未限制存储入口或已恢复容量请求" : @"容量恢复待重试");
             NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
             cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingFormat:@"\n%@\n当时NSURLCache策略：%@；覆盖范围限于公开存储入口，实际写盘效果未验证。",axs_cachekeeper_presentation_saved_runtime(result,panelVersion),status];
@@ -399,15 +404,15 @@
     }
     if (path.section==0 && path.row==5) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text=@"已适配图片缓存";cell.detailTextLabel.numberOfLines=0;
+        cell.textLabel.text=@"图片 SDK 缓存";cell.detailTextLabel.numberOfLines=0;
         id state=[self axs_cachekeeper_display:@"appEnabled.plist"][self.bundle];
-        NSString *detail=@"当前支持已核实的 SDWebImage 磁盘写入路径；限制状态只代表该路径，不覆盖未知 writer。沿用此 APP 的目录选择和保留范围。切后台回收磁盘图片，保留内存缓存。";
-        if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n此 APP 总开关关闭，清理和限制均不执行。"];
+        NSString *detail=@"这里显示 SDWebImage 磁盘写入和清理记录。其他图片组件的状态未知。";
+        if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n当前设置：此 APP 已关闭图片缓存管理。"];
         else detail=[detail stringByAppendingString:axs_cachekeeper_wants_restriction(state) ?
-            @"\n当前模式同时限制已适配缓存写盘；关闭总开关或选择只清理模式可恢复写盘。" : @"\n只清理模式允许正常写盘，仅回收已有缓存。"];
+            @"\n当前设置：识别到兼容实例后，限制磁盘写入并在后台请求清理。" : @"\n当前设置：允许写盘，识别到兼容实例后在后台请求清理。"];
         NSDictionary *record=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.imagecache.plist",self.bundle]];
         if (record.count) detail=[detail stringByAppendingFormat:@"\n%@\n当时结果：%@",axs_cachekeeper_presentation_saved_runtime(record,[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"]),axs_cachekeeper_image_cache_message(record)];
-        else detail=[detail stringByAppendingString:@"\n尚无运行记录；需重新打开此 APP 并加载图片后观察，不代表已限制或清空。"];
+        else detail=[detail stringByAppendingString:@"\n尚无可用的图片缓存回执。"];
         if (axs_cachekeeper_image_cache_raw_projection(record) && record[@"operationHistory"])
             detail=[detail stringByAppendingFormat:@"\n%@",axs_cachekeeper_operation_history_summary(record[@"operationHistory"])];
         cell.detailTextLabel.text=detail;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;

@@ -2,11 +2,14 @@
 #import "../AxsCacheKeeperDiagnostics.h"
 #import "../AxsCacheKeeperDirectories.h"
 #import "../AxsCacheKeeperRecords.h"
+#import "../AxsCacheKeeperScanTask.h"
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static void axs_cachekeeper_scan_test_check(BOOL condition, NSString *message) {
     if (!condition) { fprintf(stderr,"FAIL: scan diagnostics: %s\n",message.UTF8String);exit(1); }
@@ -391,6 +394,43 @@ static void axs_cachekeeper_scan_test_measurement(NSString *folder) {
     puts("PASS: scan diagnostics real measurement and discovery");
 }
 
+static void axs_cachekeeper_scan_test_nested_rounds(NSString *folder) {
+    if(geteuid()==0) {puts("SKIP: nested EACCES fixture requires an unprivileged account");return;}
+    NSString *bundle=@"app.swiftgram.ios",*home=[folder stringByAppendingPathComponent:@"synthetic-home"];
+    NSString *child=[home stringByAppendingPathComponent:@"Documents/nested-private-canary"];
+    axs_cachekeeper_scan_test_check([NSFileManager.defaultManager createDirectoryAtPath:child withIntermediateDirectories:YES attributes:nil error:nil],@"create nested permission fixture");
+    NSURL *url=[NSURL fileURLWithPath:home];
+    AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *identifier) {
+        (void)identifier;return @{@"home":url,@"groups":@{}};
+    } writer:nil];
+    for(NSUInteger round=0;round<3;round++) {
+        axs_cachekeeper_scan_test_check(chmod(child.fileSystemRepresentation,round==0 ? 0 : 0700)==0,@"set synthetic directory mode");
+        if(round==1) axs_cachekeeper_scan_test_close_error(EIO);
+        NSDictionary *request=@{@"token":NSUUID.UUID.UUIDString,@"bundle":bundle};
+        axs_cachekeeper_scan_test_check([request writeToFile:[folder stringByAppendingPathComponent:@"request.plist"] atomically:YES],@"write scan round request");
+        NSUInteger ticks=0;while([service tick] && ++ticks<100) {}
+        axs_cachekeeper_scan_test_check(ticks<100,@"scan round terminated");
+    }
+    NSDictionary *history=[NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"snapshots.plist"]];
+    AxsCacheKeeperDiagnostics *exporter=[[AxsCacheKeeperDiagnostics alloc] initWithFolder:folder];
+    NSDictionary *report=[exporter reportWithApps:@[@{@"id":bundle,@"version":@"1.0"}] environment:@{}];
+    NSArray *saved=history[bundle][@"recentScans"],*exported=report[@"apps"][0][@"scan"][@"data"][@"recentScans"];
+    NSDictionary *expected=@{@"stage":@"entryOpen",@"reason":@"permissionDenied",@"errorDomain":@"posix",
+        @"errorCode":@(EACCES),@"scope":@"home",@"count":@1};
+    NSDictionary *closeError=@{@"stage":@"closeDirectory",@"reason":@"closeFailure",@"errorDomain":@"posix",
+        @"errorCode":@(EIO),@"scope":@"home",@"count":@1};
+    for(NSArray *rounds in @[saved ?: @[],exported ?: @[]]) {
+        axs_cachekeeper_scan_test_check(rounds.count==3 && [rounds[0][@"scanDiagnostics"][@"errors"] isEqual:@[expected]] &&
+            [rounds[0][@"scanDiagnostics"][@"enumerationErrors"] isEqual:@1] && ![rounds[0][@"scanDiagnostics"][@"measurementComplete"] boolValue] &&
+            [rounds[1][@"scanDiagnostics"][@"errors"] isEqual:@[closeError]] && ![rounds[1][@"scanDiagnostics"][@"measurementComplete"] boolValue] &&
+            [rounds[2][@"scanDiagnostics"][@"measurementComplete"] boolValue] && [rounds[2][@"scanDiagnostics"][@"errors"] count]==0,
+            @"nested EACCES, injected closedir EIO and recovery survive saved rounds and report");
+    }
+    NSData *json=[NSJSONSerialization dataWithJSONObject:exported options:0 error:nil];
+    NSString *text=json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+    axs_cachekeeper_scan_test_check(text && ![text containsString:@"nested-private-canary"],@"report omits private nested name");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         axs_cachekeeper_scan_test_check(argc==3, @"mode and unique fixture directory are required");
@@ -402,6 +442,7 @@ int main(int argc, const char *argv[]) {
         if ([mode isEqual:@"missing-home"]) axs_cachekeeper_scan_test_missing_home(folder);
         else if ([mode isEqual:@"export"]) axs_cachekeeper_scan_test_export_boundary(folder);
         else if ([mode isEqual:@"history-export"]) axs_cachekeeper_scan_test_history_export(folder);
+        else if ([mode isEqual:@"nested-rounds"]) axs_cachekeeper_scan_test_nested_rounds(folder);
         else if ([mode isEqual:@"measurement"]) axs_cachekeeper_scan_test_measurement(folder);
         else axs_cachekeeper_scan_test_check(NO,@"unsupported fixture mode");
     }

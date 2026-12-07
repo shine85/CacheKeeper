@@ -114,6 +114,7 @@ targets:
       - path: ../../tests/ui/ScaledRepresentationRebuildTests.m
       - path: ../../AxsCacheKeeperOperationInfo.m
       - path: ../../AxsCacheKeeperImageCache.m
+      - path: ../../AxsCacheKeeperQQImageSource.m
       - path: ../../AxsCacheKeeperImageCacheRuntime.m
       - path: ../../AxsCacheKeeperImageCoordinator.m
       - path: ../../AxsCacheKeeperCleanupRules.m

@@ -31,6 +31,11 @@ def run():
     (ROOT / "tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="host-evidence-", dir=ROOT / "tmp") as directory:
         out = pathlib.Path(directory)
+        policy_test = out / "network-policy-receipt"
+        subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        str(ROOT / "tests/network_policy_receipt_tests.c"), "-o", str(policy_test)],
+                       check=True, timeout=60)
+        subprocess.run([str(policy_test)], check=True, timeout=60)
         wrapper = out / "host-production.m"
         declarations = ('#import <Foundation/Foundation.h>\n#include <notify.h>\n'
                         '#import "' + (ROOT / "AxsCacheKeeperPolicy.h").as_posix() + '"\n'

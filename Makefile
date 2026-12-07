@@ -32,6 +32,7 @@ CacheKeeper_FILES += AxsCacheKeeperDependencySnapshot.m AxsCacheKeeperInstallati
 CacheKeeper_FILES += AxsCacheKeeperWebKitCache.m AxsCacheKeeperWebKitObservation.m AxsCacheKeeperWebKitRuntime.xm
 CacheKeeper_FILES += AxsCacheKeeperWebKitCoordinator.m
 CacheKeeper_FILES += AxsCacheKeeperImageCache.m AxsCacheKeeperImageCacheRuntime.m AxsCacheKeeperImageCoordinator.m
+CacheKeeper_FILES += AxsCacheKeeperQQImageSource.m
 CacheKeeper_FILES += AxsCacheKeeperGurdSource.m AxsCacheKeeperGurdCache.m AxsCacheKeeperGurdRuntime.m
 CacheKeeper_FILES += AxsCacheKeeperOperationInfo.m AxsCacheKeeperHostEvidence.m
 CacheKeeper_FILES += AxsCacheKeeperScanTask.m

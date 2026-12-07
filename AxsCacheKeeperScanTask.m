@@ -148,25 +148,31 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
     _stack=[NSMutableArray new];_diagnostics=axs_cachekeeper_scan_diagnostics_new();_state=@"running";
     _metadataObserver=[observer copy];
     struct stat original,opened,current;
-    if (!root.isFileURL || (hasRootFD ? (rootFD<0 || fstat(rootFD,&original)) : lstat(root.fileSystemRepresentation,&original))) { [self axs_cachekeeper_fail:@"readError" code:errno ?: EINVAL stat:YES];return self; }
-    if(hasRootFD && (lstat(root.fileSystemRepresentation,&current) || !AxsCacheKeeperScanSame(&original,&current))) {
-        [self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];return self;
+    if (!root.isFileURL) { [self axs_cachekeeper_fail:@"readError" code:EINVAL stage:@"rootStat"];return self; }
+    if (hasRootFD ? fstat(rootFD,&original) : lstat(root.fileSystemRepresentation,&original)) {
+        [self axs_cachekeeper_fail:@"readError" code:errno stage:@"rootStat"];return self;
     }
-    if(_metadataObserver && !S_ISDIR(original.st_mode)) {[self axs_cachekeeper_fail:@"readError" code:ENOTDIR stat:NO];return self;}
+    if(hasRootFD) {
+        if(lstat(root.fileSystemRepresentation,&current)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"rootRecheck"];return self;}
+        if(!AxsCacheKeeperScanSame(&original,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:@"rootRecheck"];return self;}
+    }
+    if(_metadataObserver && !S_ISDIR(original.st_mode)) {[self axs_cachekeeper_fail:@"readError" code:ENOTDIR stage:@"rootOpen"];return self;}
     int fd=hasRootFD ? fcntl(rootFD,F_DUPFD_CLOEXEC,0) : axs_cachekeeper_open_directory(root.path);
-    if(fd<0) { [self axs_cachekeeper_fail:@"readError" code:errno stat:NO];return self; }
-    if(fstat(fd,&opened) || !AxsCacheKeeperScanSame(&original,&opened)) {close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];return self;}
-    if(_metadataObserver && !AxsCacheKeeperScanUnchanged(&original,&opened)) {close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];return self;}
+    if(fd<0) { [self axs_cachekeeper_fail:@"readError" code:errno stage:@"rootOpen"];return self; }
+    if(fstat(fd,&opened)) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"rootRecheck"];return self;}
+    if(!(_metadataObserver ? AxsCacheKeeperScanUnchanged(&original,&opened) : AxsCacheKeeperScanSame(&original,&opened))) {
+        close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:@"rootRecheck"];return self;
+    }
     DIR *directory=fdopendir(fd);
-    if(!directory) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stat:NO];return self;}
+    if(!directory) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"rootOpen"];return self;}
     _identity=opened;AxsCacheKeeperScanFrame *frame=[AxsCacheKeeperScanFrame new];frame->directory=directory;frame->identity=opened;[_stack addObject:frame];
     if(_metadataObserver) frame.observerComponents=@[];
     if(_metadataObserver) _metadataObserver(&opened,@[]);
     return self;
 }
-- (void)axs_cachekeeper_fail:(NSString *)state code:(int)code stat:(BOOL)statFailure {
-    axs_cachekeeper_scan_count(_diagnostics,statFailure ? @"statErrors" : @"enumerationErrors",1);
-    axs_cachekeeper_scan_error(_diagnostics,@"home",statFailure ? @"entryStat" : @"enumerate",
+- (void)axs_cachekeeper_fail:(NSString *)state code:(int)code stage:(NSString *)stage {
+    axs_cachekeeper_scan_count(_diagnostics,axs_cachekeeper_cursor_stat_stage(stage) ? @"statErrors" : @"enumerationErrors",1);
+    axs_cachekeeper_scan_error(_diagnostics,@"home",stage,
         [state isEqual:@"identityChanged"] ? @"identityChanged" : (code==EACCES || code==EPERM ? @"permissionDenied" : @"readFailure"),@"posix",MAX(0,MIN(code,255)),1);
     [self stopWithState:state];
 }
@@ -199,25 +205,33 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 }
 - (BOOL)axs_cachekeeper_validate {
     struct stat current;
-    if(lstat(_root.fileSystemRepresentation,&current) || !AxsCacheKeeperScanUnchanged(&_identity,&current)) return NO;
+    if(lstat(_root.fileSystemRepresentation,&current)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"rootRecheck"];return NO;}
+    if(!AxsCacheKeeperScanUnchanged(&_identity,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:@"rootRecheck"];return NO;}
     for(NSUInteger i=0;i<_stack.count;i++) {
         AxsCacheKeeperScanFrame *frame=_stack[i];
-        if(fstat(dirfd(frame->directory),&current) || !AxsCacheKeeperScanUnchanged(&frame->identity,&current)) return NO;
-        if(i && (fstatat(dirfd(_stack[i-1]->directory),frame.name.bytes,&current,AT_SYMLINK_NOFOLLOW) || !AxsCacheKeeperScanSame(&frame->identity,&current))) return NO;
+        NSString *stage=i ? @"entryRecheck" : @"rootRecheck";
+        if(fstat(dirfd(frame->directory),&current)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:stage];return NO;}
+        if(!AxsCacheKeeperScanUnchanged(&frame->identity,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:stage];return NO;}
+        if(i) {
+            if(fstatat(dirfd(_stack[i-1]->directory),frame.name.bytes,&current,AT_SYMLINK_NOFOLLOW)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:stage];return NO;}
+            if(!AxsCacheKeeperScanSame(&frame->identity,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:stage];return NO;}
+        }
     }
     return YES;
 }
 - (void)advanceEntries:(NSUInteger)entries seconds:(NSTimeInterval)seconds {
     if(![_state isEqual:@"running"]) return;
-    if(![self axs_cachekeeper_validate]) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];return;}
+    if(![self axs_cachekeeper_validate]) return;
     NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+MAX(0,seconds);
     NSUInteger visited=0;
     while(_stack.count && visited<entries && NSProcessInfo.processInfo.systemUptime<deadline) { @autoreleasepool {
         AxsCacheKeeperScanFrame *frame=_stack.lastObject;errno=0;struct dirent *entry=readdir(frame->directory);
         if(!entry) {
             int code=errno;struct stat current;
-            if(code) {[self axs_cachekeeper_fail:@"readError" code:code stat:NO];break;}
-            if(fstat(dirfd(frame->directory),&current) || !AxsCacheKeeperScanUnchanged(&frame->identity,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];break;}
+            if(code) {[self axs_cachekeeper_fail:@"readError" code:code stage:@"enumerate"];break;}
+            NSString *stage=_stack.count==1 ? @"rootRecheck" : @"entryRecheck";
+            if(fstat(dirfd(frame->directory),&current)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:stage];break;}
+            if(!AxsCacheKeeperScanUnchanged(&frame->identity,&current)) {[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:stage];break;}
             if([self axs_cachekeeper_closeFrame:frame]) {
                 _state=@"readError";_diagnostics[@"measurementComplete"]=@NO;
                 [self closeWithErrorCode:NULL];break;
@@ -228,7 +242,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
         if([_diagnostics[@"entriesVisited"] unsignedLongLongValue]>=_limit) {[self stopWithState:@"entryLimit"];break;}
         visited++;axs_cachekeeper_scan_count(_diagnostics,@"entriesVisited",1);
         struct stat info;
-        if(fstatat(dirfd(frame->directory),entry->d_name,&info,AT_SYMLINK_NOFOLLOW)) {[self axs_cachekeeper_fail:@"readError" code:errno stat:YES];break;}
+        if(fstatat(dirfd(frame->directory),entry->d_name,&info,AT_SYMLINK_NOFOLLOW)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryStat"];break;}
         NSArray<NSData *> *components=nil;
         if(_metadataObserver) {
             NSData *name=[NSData dataWithBytes:entry->d_name length:strlen(entry->d_name)];
@@ -238,25 +252,26 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
         if(S_ISDIR(info.st_mode)) {
             if(_stack.count>=_depth) {[self stopWithState:@"depthLimit"];break;}
             int fd=openat(dirfd(frame->directory),entry->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-            if(fd<0) {[self axs_cachekeeper_fail:@"readError" code:errno stat:NO];break;}
+            if(fd<0) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryOpen"];break;}
             struct stat opened;
-            if(fstat(fd,&opened) || !AxsCacheKeeperScanSame(&info,&opened)) {close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];break;}
-            if(_metadataObserver && !AxsCacheKeeperScanUnchanged(&info,&opened)) {close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];break;}
+            if(fstat(fd,&opened)) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"entryRecheck"];break;}
+            if(!(_metadataObserver ? AxsCacheKeeperScanUnchanged(&info,&opened) : AxsCacheKeeperScanSame(&info,&opened))) {
+                close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:@"entryRecheck"];break;
+            }
             DIR *directory=fdopendir(fd);
-            if(!directory) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stat:NO];break;}
+            if(!directory) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"entryOpen"];break;}
             AxsCacheKeeperScanFrame *child=[AxsCacheKeeperScanFrame new];child->directory=directory;child->identity=opened;
             child.name=[NSData dataWithBytes:entry->d_name length:strlen(entry->d_name)+1];[_stack addObject:child];
             if(_metadataObserver) child.observerComponents=components;
         } else if(S_ISREG(info.st_mode)) {
             if(!_metadataObserver) [_allocation observe:&info];
-            if(info.st_size<0 || UINT64_MAX-_bytes<(uint64_t)info.st_size) {[self axs_cachekeeper_fail:@"readError" code:EOVERFLOW stat:YES];break;}
+            if(info.st_size<0 || UINT64_MAX-_bytes<(uint64_t)info.st_size) {[self axs_cachekeeper_fail:@"readError" code:EOVERFLOW stage:@"entryStat"];break;}
             _bytes+=(uint64_t)info.st_size;
         }
     } }
     if([_state isEqual:@"running"]) {
         // Recheck after the last entry too; otherwise a rename during a slice could publish success.
-        if(![self axs_cachekeeper_validate]) [self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stat:NO];
-        else if(!_stack.count) _state=@"complete";
+        if([self axs_cachekeeper_validate] && !_stack.count) _state=@"complete";
     }
 }
 - (void)stopWithState:(NSString *)state {

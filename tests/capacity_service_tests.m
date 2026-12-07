@@ -367,6 +367,8 @@ static void ckerrorSchema(NSString *base) {
         ckcheck([axs_cachekeeper_capacity_projection(bad)[@"state"] isEqual:@"invalid"],"source failure rejects invented domain errno and stage combinations");
     }
     NSArray *valid=@[ckerrorSummary(1,1,NO,0,@[enumOne,statOne]),ckerrorSummary(3,1,YES,2,@[enumOne,statOne]),
+        ckerrorSummary(1,0,NO,0,@[@{@"stage":@"closeDirectory",@"reason":@"closeFailure",@"errorDomain":@"posix",@"errorCode":@(EIO),@"count":@1}]),
+        ckerrorSummary(1,1,NO,0,@[ckerrorRow(@"entryOpen",1),ckerrorRow(@"entryRecheck",1)]),
         ckerrorSummary(UINT32_MAX,0,YES,0,@[ckerrorRow(@"enumerate",UINT32_MAX)]),
         ckerrorSummary(UINT32_MAX,1,YES,1,@[ckerrorRow(@"enumerate",UINT32_MAX)]),
         ckerrorSummary(UINT32_MAX,UINT32_MAX,YES,UINT32_MAX,@[enumOne,statOne]),
@@ -621,7 +623,7 @@ static void ckcursorErrors(NSString *base) {
         }];
     ckrequest(status,NSUUID.UUID.UUIDString,NO);ckfinish(service);NSDictionary *result=ckresult(status);
     NSDictionary *errors=result[@"roots"][0][@"measurement"][@"cursorErrors"],*error=[errors[@"errors"] firstObject];
-    ckcheck([result[@"state"] isEqual:@"partial"] && [error[@"errorCode"] isEqual:@(ESTALE)] && [error[@"stage"] isEqual:@"enumerate"] &&
+    ckcheck([result[@"state"] isEqual:@"partial"] && [error[@"errorCode"] isEqual:@(ESTALE)] && [error[@"stage"] isEqual:@"rootRecheck"] &&
         [error[@"count"] isEqual:@1] && !error[@"scope"],"real cursor error survives service schema and saved result");
     NSMutableDictionary *legacy=ckmutablePlist(result);[legacy[@"roots"][0][@"measurement"] removeObjectForKey:@"cursorErrors"];
     ckcheck([axs_cachekeeper_capacity_projection(legacy)[@"state"] isEqual:@"partial"],"old measurement without cursor errors is valid");

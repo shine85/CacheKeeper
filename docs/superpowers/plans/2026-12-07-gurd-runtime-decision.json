@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "kind": "cachekeeper.gurdRuntimeReviewDecision",
+  "date": "2026-12-07",
+  "decision": "doNotExecuteMetadataOnlyProbe",
+  "executionReady": false,
+  "reason": "metadataAndSlotEqualityCannotCloseProductionTransaction",
+  "target": {
+    "bundle": "com.ss.iphone.ugc.Aweme",
+    "version": "41.4.0",
+    "build": "414023",
+    "frameworkUUID": "d26448fc2c5030919f29c0aa7f8b217b",
+    "imageSize": 1045958048,
+    "mainUUID": null,
+    "mainUUIDState": "notEstablishedFromCurrentPreservedEvidence",
+    "sourceBinding": {
+      "receiptSHA256": "09253b770f639de8d7bb9d4f8ac809b42a1b105f81a2caf8e725d963ef2763cf",
+      "installationSHA256": "77667c2aff004dc25e79e706fcc71824b9ea9a1458cb924e7e8606879983407c",
+      "profileSHA256": "5d176cd8bf1c3f2fbc680e25d9e799c753cd6efcda89b615ba02db51e4ceb9ef",
+      "headerSHA256": "81d84e540ff320efa791a5589b4d807a9568572e96c67befcb1ff596b2898a55",
+      "functionStartsSHA256": "28656de391b972d89e3a3a905707e7eaf4d6ae4a5c5a3ece14478c059e12cb1e",
+      "uuid": "d26448fc2c5030919f29c0aa7f8b217b",
+      "size": 1045958048,
+      "version": "41.4.0",
+      "build": "414023"
+    }
+  },
+  "proposedScope": {
+    "alreadyRunningProcessOnly": true,
+    "attachCount": 1,
+    "scriptCount": 1,
+    "classNames": [
+      "IESGurdActivePackageMeta",
+      "IESGurdFileBusinessManager",
+      "IESGurdFilePaths",
+      "IESGurdKit",
+      "IESGurdResourceMetadataCache",
+      "IESGurdResourceMetadataStorage"
+    ],
+    "metadataSamplesPerClass": 2,
+    "maximumMethodsPerClass": 4096,
+    "maximumIvarsPerClass": 256,
+    "maximumTechnicalStringBytes": 512,
+    "maximumResultBytes": 65536,
+    "imageSlots": [
+      {
+        "vm": "0x3cc8ede0",
+        "maximumReads": 3,
+        "bytesPerRead": 8
+      },
+      {
+        "vm": "0x3cc8eec8",
+        "maximumReads": 3,
+        "bytesPerRead": 8
+      }
+    ],
+    "heapDereference": false,
+    "retainObjects": false,
+    "tryEnter": false,
+    "hook": false,
+    "applicationLaunch": false,
+    "applicationRestart": false,
+    "businessMethodCall": false,
+    "resourceCleanup": false
+  },
+  "proposedLimits": {
+    "stageSeconds": 240,
+    "diagnosticSeconds": 240,
+    "prelaunchSeconds": 90,
+    "serverWindowSeconds": 60,
+    "serverKillGraceSeconds": 5,
+    "serverEndSeconds": 75,
+    "observationSeconds": 20,
+    "observationGraceSeconds": 8,
+    "workerSeconds": 60,
+    "workerCleanupSeconds": 20,
+    "stopSeconds": 15,
+    "totalSeconds": 900,
+    "implementedInCurrentAdapter": false
+  },
+  "allowedFutureEffects": [
+    "createOneOwnedStage",
+    "signStagedAssets",
+    "startOneAuthenticatedLoopbackServer",
+    "attachOneExistingAwemeProcess",
+    "loadUnloadOneScript",
+    "detach",
+    "stopOwnedServer",
+    "cleanupOnlyOwnedStage"
+  ],
+  "mustStopFor": [
+    "missingMainUUID",
+    "identityChanged",
+    "foregroundUnconfirmed",
+    "assetMismatch",
+    "imageUUIDMismatch",
+    "codeWindowMismatch",
+    "metadataChanged",
+    "unknownLifetime",
+    "unknownOutput",
+    "budgetExceeded",
+    "timeout",
+    "cancelled",
+    "cleanupFailed"
+  ],
+  "unlocksProductionExecutor": false,
+  "runtimeExecuted": false,
+  "contractValidated": false,
+  "historicalDenialsPreserved": true,
+  "jdRejectedRouteRetried": false,
+  "currentSources": [
+    {
+      "path": "scoped_runtime_session.py",
+      "sha256": "16c2c2d067f3fcb7b7cab465f12166809d3b2660e4c87bf120f3a4f8e8726205"
+    },
+    {
+      "path": "tmp/feedback-1792/resource_runtime_client.py",
+      "sha256": "038c5aeb631ba80abe0674c433fd1f29d747f23d7377edea509c441f7bfab199"
+    },
+    {
+      "path": "packages/采集报告/2026-11-25-final-followthrough/gurd_runtime_worker.py",
+      "sha256": "1659ce5fefb9f00b7f2693d547b4a2529cfd4c7c4e9ba93f7ec2a60d32e30469"
+    },
+    {
+      "path": "packages/采集报告/2026-11-25-final-followthrough/gurd_readiness_probe.js",
+      "sha256": "d8adde00b0285de8eac3008b734cb7533a260e0dc2546071607e811747570915"
+    }
+  ],
+  "evidence": {
+    "batch-0": {
+      "receiptSHA256": "f2a7eb0921bf7449020f25a16a3e760e1282aa35fe2b4292db253f179b601af5",
+      "receiptBytes": 9209199,
+      "rangeCount": 34
+    },
+    "batch-1": {
+      "receiptSHA256": "1f039e9371ac0426139f3e653151d1740f07575dc6bc263478ee95f3097abf86",
+      "receiptBytes": 9204347,
+      "rangeCount": 10
+    },
+    "imports": {
+      "receiptSHA256": "17d2db8c7d1d86c4af62b714be6eb008fefce2df77dc071f1447413baa9556c6",
+      "receiptBytes": 35438,
+      "rangeCount": 28
+    },
+    "format": {
+      "receiptSHA256": "d7830b87487c4bb6fd5bab7f185fbd94b9f3f71d7df558698dadcdaa11376d2e",
+      "receiptBytes": 32451,
+      "rangeCount": 2
+    }
+  }
+}

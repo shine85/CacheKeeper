@@ -28,6 +28,9 @@ STARTUP_BASELINE = "f6581498c7d4277daa22f777b4f82d7253b4be2f"
 MAIN_METADATA_GATE = 'return index==0 ? bundle.bundleIdentifier : bundle.infoDictionary[index==1 ? @"CFBundleShortVersionString" : @"CFBundleVersion"];'
 MAIN_LAYOUT_GATE = 'return AxsCacheKeeperImageLegacyLayoutCheck(base,executable.slide,layout);'
 OWNER_POOL_RED = "INFO: release live=1 observed=1 released=0 expected=1\nFAIL: image-runtime-source: weak owner release is recorded once without retention"
+COMMIT_CHECK = 'if (!same) return @"pathChanged";'
+COMMIT_OWNER_CHECK = 'if (!before || !original) return @"ownerChanged";'
+COMMIT_RED = "FAIL: image-runtime-source: changed cache scope must skip before submitting the whole-root SDK clear"
 
 
 def verify_case(role, scenario, result):
@@ -41,6 +44,8 @@ def verify_case(role, scenario, result):
         ("red", "refresh"): (REFRESH_RED, "refresh amplification RED at actual 64-owner worker"),
         ("red", "fingerprint"): (EXPECTED_RED, "runtime helper mutation RED at the actual write hook"),
         ("red", "fingerprint-shifted"): (EXPECTED_RED, "runtime helper mutation RED at the actual write hook"),
+        ("red", "commit-root-replaced"): (COMMIT_RED, "replacement root reaches original SDK clear without final checks"),
+        ("red", "commit-sidecar-added"): (COMMIT_RED, "late sidecar reaches original SDK clear without final checks"),
     }.get((role, scenario))
     if red:
         expected, description = red
@@ -83,7 +88,7 @@ def run(main_view=False) -> int:
             raise SystemExit("FAIL: image-runtime-source aggregate budget exhausted")
         return min(maximum, seconds)
     source = (ROOT / "AxsCacheKeeperImageCache.m").read_text(encoding="utf-8-sig")
-    if any(source.count(gate) != 1 for gate in (GATE, REFRESH_GATE, ADMISSION_GATE, MEMBER_GATE, OWNER_POOL_GATE)):
+    if any(source.count(gate) != 1 for gate in (GATE, REFRESH_GATE, ADMISSION_GATE, MEMBER_GATE, OWNER_POOL_GATE, COMMIT_CHECK, COMMIT_OWNER_CHECK)):
         raise SystemExit("FAIL: ambiguous runtime helper gate mutation")
     workspace = ROOT / "tmp/image-startup-20261126" if main_view else ROOT / "tmp/feedback-1792"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -115,6 +120,8 @@ def run(main_view=False) -> int:
             if role == "red":
                 candidate = candidate.replace(REFRESH_GATE, 'NSString *otherRelative=AxsCacheKeeperImageRelative(context[@"home"],other.path);')
                 candidate = candidate.replace(ADMISSION_GATE, "        (void)reason;")
+                candidate = candidate.replace(COMMIT_CHECK, '(void)same;')
+                candidate = candidate.replace(COMMIT_OWNER_CHECK, 'if (!original) return @"ownerChanged";')
             # Runtime fixtures cannot impersonate Baidu's ARM64 executable on a
             # macOS host. Substitute metadata and layout fingerprints only; the
             # complete production MainLayoutCheck control flow/Executable lookup
@@ -138,13 +145,17 @@ def run(main_view=False) -> int:
                             "-I" + str(folder), "-I" + str(ROOT),
                             "-framework", "Foundation", str(ROOT / "tests/image_runtime_source_tests.m"),
                             str(ROOT / "AxsCacheKeeperCleanupRules.m"),
-                            str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(helper), "-o", str(binary)],
+                            str(ROOT / "AxsCacheKeeperQQImageSource.m"), str(ROOT / "AxsCacheKeeperOperationInfo.m"), str(helper), "-o", str(binary)],
                            cwd=ROOT, check=True, timeout=remaining(60))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 failures.append(f"{role}/compile")
                 print(f"FAIL: image-runtime-source {role} compile: {error}", file=sys.stderr, flush=True)
                 continue
             scenarios = (("main-view",) if role == "view-red" else ("rediscovery",) if role == "rediscovery-red" else ("startup",) if role == "startup-red" else ("main-view", "recovery-race", "rediscovery", "startup", "startup-lazy", "startup-negative")) if main_view else ("owner-pool",) if role == "pool-red" else ("admission",) if role == "member-red" else ("fingerprint", "fingerprint-shifted", "pinned", "refresh", "sample", "admission") + (("owner-pool",) if role == "green" else ())
+            if not main_view and role in ("red", "green"):
+                scenarios += ("commit-root-replaced", "commit-sidecar-added")
+                if role == "green":
+                    scenarios += ("sdk-clear-exception",)
             failures.extend(run_cases(binary, role, scenarios, remaining))
     if failures:
         print("FAIL: image-runtime-source cases: " + ", ".join(failures), file=sys.stderr, flush=True)

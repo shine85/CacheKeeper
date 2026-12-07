@@ -11,3 +11,4 @@
 Makefile text eol=lf
 control text eol=lf
 layout/DEBIAN/* text eol=lf
+tests/fixtures/collection-phases/*.json -text

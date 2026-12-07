@@ -2,6 +2,15 @@
 #import <Foundation/Foundation.h>
 #include <math.h>
 #import "AxsCacheKeeperRuntimeInfo.h"
+// Matching bundle metadata can rule out this contract before installation I/O.
+// A match alone supplies neither installation identity nor a cleanable scope.
+static NSString *const AxsCacheKeeperGurdHostBundle=@"com.ss.iphone.ugc.Aweme";
+static NSString *const AxsCacheKeeperGurdHostVersion=@"41.2.0";
+static NSString *const AxsCacheKeeperGurdHostBuild=@"412021";
+static inline BOOL axs_cachekeeper_gurd_matches_host_metadata(id bundle,id version,id build) {
+ return [AxsCacheKeeperGurdHostBundle isEqual:bundle] && [AxsCacheKeeperGurdHostVersion isEqual:version] &&
+        [AxsCacheKeeperGurdHostBuild isEqual:build];
+}
 // Closed technical codes only; public snapshots never contain resource names or paths.
 static inline BOOL axs_cachekeeper_gurd_keys(id value,NSArray *keys) {
  return [value isKindOfClass:NSDictionary.class] && [value count]==keys.count &&
@@ -18,15 +27,15 @@ static inline BOOL axs_cachekeeper_gurd_reason(id reason) {
  return [@[@"none",@"configurationInvalid",@"appDisabled",@"installationUnverified",@"installationChanged",@"configurationChanged",@"scopeNotAuthorized",@"excludedOverlap",@"scopeUnproven",@"unsupportedHost",@"identityMismatch",@"sourceUnavailable",@"sourceException",@"hostNotReady",@"scopeInvalid",@"rootUnavailable",@"rootIdentityChanged",@"reportWriteFailed",@"noBackgroundTime",@"foreground",@"expired",@"revoked",@"beforeSampleFailed",@"afterSampleFailed",@"hostException",@"historyRejected",@"historyInterrupted",@"notRecorded"] containsObject:reason];
 }
 static inline NSDictionary *axs_cachekeeper_gurd_scope_unproven_default(void) {
- return @{@"state":@"scopeUnproven",@"hostBundle":@"com.ss.iphone.ugc.Aweme",@"hostVersion":@"41.2.0",@"hostBuild":@"412021",
+ return @{@"state":@"scopeUnproven",@"hostBundle":AxsCacheKeeperGurdHostBundle,@"hostVersion":AxsCacheKeeperGurdHostVersion,@"hostBuild":AxsCacheKeeperGurdHostBuild,
   @"hostIdentity":@"aweme-core-window-set-v1",@"candidateSource":@"unavailable",@"predicateVersion":@"unavailable",
   @"rootIdentity":@"unavailable",@"candidateCount":@0,@"candidateDigest":@"",@"excludedCount":@0,@"exclusionDigest":@""};
 }
 static inline NSDictionary *axs_cachekeeper_gurd_scope_proof_projection(id value) {
  NSArray *keys=@[@"state",@"hostBundle",@"hostVersion",@"hostBuild",@"hostIdentity",@"candidateSource",@"predicateVersion",@"rootIdentity",@"candidateCount",@"candidateDigest",@"excludedCount",@"exclusionDigest"];
  if(!axs_cachekeeper_gurd_keys(value,keys) || ![@[@"complete",@"scopeUnproven",@"identityMismatch"] containsObject:value[@"state"]] ||
- ![value[@"hostBundle"] isEqual:@"com.ss.iphone.ugc.Aweme"] || ![value[@"hostVersion"] isEqual:@"41.2.0"] ||
- ![value[@"hostBuild"] isEqual:@"412021"] || ![value[@"hostIdentity"] isEqual:@"aweme-core-window-set-v1"] ||
+ !axs_cachekeeper_gurd_matches_host_metadata(value[@"hostBundle"],value[@"hostVersion"],value[@"hostBuild"]) ||
+ ![value[@"hostIdentity"] isEqual:@"aweme-core-window-set-v1"] ||
  ![value[@"candidateSource"] isKindOfClass:NSString.class] || ![value[@"predicateVersion"] isKindOfClass:NSString.class] ||
  ![value[@"rootIdentity"] isKindOfClass:NSString.class] || ![value[@"rootIdentity"] length] ||
  !axs_cachekeeper_gurd_integer(value[@"candidateCount"],9007199254740991ULL) ||

@@ -50,7 +50,7 @@ def require_methods(log, methods, red):
         raise RuntimeError('actual XCTest method starts/outcomes do not match the complete requested set')
 
 def project_spec(root, framework, candidate, version, output):
-    sources=[root/'tests/ui/ImageCacheIntegrationTests.m',candidate,root/'AxsCacheKeeperImageCacheRuntime.m',
+    sources=[root/'tests/ui/ImageCacheIntegrationTests.m',root/'AxsCacheKeeperQQImageSource.m',candidate,root/'AxsCacheKeeperImageCacheRuntime.m',
              root/'AxsCacheKeeperImageCoordinator.m',root/'AxsCacheKeeperCleanupRules.m',root/'AxsCacheKeeperOperationInfo.m',
              root/'AxsCacheKeeperInstallation.m']
     common={'CODE_SIGNING_ALLOWED':'YES','CODE_SIGN_IDENTITY':'-','CLANG_ENABLE_OBJC_ARC':'YES',
@@ -68,6 +68,25 @@ def project_spec(root, framework, candidate, version, output):
                         'AXS_CACHEKEEPER_IMAGE_FRAMEWORK_TESTING=1']}})},
         schemes={'ImageFrameworkHarness':{'build':{'targets':{'ImageFrameworkHarness':'all'}},'test':{'targets':[TARGET]}}})
 
+def run_stage(output,summary,name,command,timeout=60,check=True):
+    def save(): (output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
+    row=dict(name=name,state='running');summary['stages'].append(row);save()
+    try:
+        result=run_command(command,timeout=timeout,check=False,capture_output=True,text=True)
+    except subprocess.TimeoutExpired as error:
+        # communicate supplies partial output as bytes even with text=True.
+        # Keep its evidence after the shared supervisor has settled the group.
+        captured=[]
+        for value in (error.stdout,error.stderr):
+            captured.append(value.decode('utf-8',errors='replace') if isinstance(value,bytes) else value or '')
+        (output/(name+'.log')).write_text(''.join(captured),encoding='utf-8')
+        row.update(state='timeout',timeoutSeconds=timeout);save()
+        raise
+    (output/(name+'.log')).write_text(result.stdout+result.stderr,encoding='utf-8')
+    row.update(state='passed' if result.returncode==0 else 'nonzero',returncode=result.returncode);save()
+    if check and result.returncode:raise RuntimeError(name+' failed; inspect '+str(output/(name+'.log')))
+    print(name+': '+str(result.returncode),flush=True);return result
+
 def run(version, sdk):
     revision=releases()[version]
     if version in PRIOR_VERSIONS:raise ValueError('baseline must reject this newly supported SDK version')
@@ -77,12 +96,7 @@ def run(version, sdk):
     summary=dict(version=version,revision=revision,baseline=BASELINE,state='running',stages=[])
     def save(): (output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
     def call(name,command,timeout=60,check=True):
-        row=dict(name=name,state='running');summary['stages'].append(row);save()
-        result=run_command(command,timeout=timeout,check=False,capture_output=True,text=True)
-        (output/(name+'.log')).write_text(result.stdout+result.stderr,encoding='utf-8')
-        row.update(state='passed' if result.returncode==0 else 'nonzero',returncode=result.returncode);save()
-        if check and result.returncode:raise RuntimeError(name+' failed; inspect '+str(output/(name+'.log')))
-        print(name+': '+str(result.returncode),flush=True);return result
+        return run_stage(output,summary,name,command,timeout,check)
     save()
     try:
         actual=call('sdk-revision',['git','-C',str(sdk),'rev-parse','HEAD']).stdout.strip()

@@ -15,12 +15,18 @@ from native_test_batch import Suite, run_suites, summary_exit_code
 import run_native_core
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PORTABLE_C_GROUPS = frozenset(("resource-layout", "image-effect", "image-admission-core", "scaled-representation-geometry"))
+PORTABLE_C_GROUPS = frozenset(("resource-layout", "image-effect", "qq-image-gate", "image-admission-core", "scaled-representation-geometry"))
 # Wrapper budgets include several compile and test processes. Individual native
 # commands retain their <=60 second timeout in their actual test runners.
 SCRIPT_GROUPS = (
     ("runtime-diagnostic-assets", "test_runtime_diagnostic_assets.py", 60),
+    # 119+ desktop cases include real subprocess deadlines and four startup paths.
+    # This is the suite budget, unrelated to the device reader's 180-second limit.
+    ("private-dynamic", "run_private_dynamic_tests.py", 300),
+    ("private-shell", "run_private_shell_tests.py", 660),
     ("standalone-diagnostics", "run_standalone_diagnostics_tests.py", 900),
+    ("network-device-verification", "run_network_device_verification_tests.py", 600),
+    ("verification-session", "run_verification_session_tests.py", 480),
     ("qq-resource-schema", "../test_qq_method_schema.py", 60),
     ("qq-resource-code", "../test_qq_image_code.cjs", 60),
     ("presentation-red", "run_presentation_red.py", 180),
@@ -33,7 +39,9 @@ SCRIPT_GROUPS = (
     ("platform-cache-policy", "run_platform_cache_policy_tests.py", 495),
     ("capacity", "run_capacity_tests.py", 480),
     ("resource-layout", "run_resource_layout_tests.py", 135),
-    ("image-effect", "run_image_effect_tests.py", 195),
+    ("image-effect", "run_image_effect_tests.py", 375),
+    ("qq-image-gate", "run_qq_image_gate_tests.py", 180),
+    ("qq-image-source", "run_qq_image_source_tests.py", 120),
     ("image-effect-status", "run_image_effect_status_tests.py", 180),
     ("image-admission-core", "run_image_admission_core_tests.py", 180),
     ("image-admission-status", "run_image_admission_status_tests.py", 180),
@@ -108,7 +116,7 @@ def _report_timeout(group: str, error: subprocess.TimeoutExpired) -> None:
 
 def run_group(name: str) -> int:
     compiler = shutil.which("xcrun")
-    if name not in ({"owner-snapshot", "package-version", "runtime-diagnostic-assets", "qq-resource-schema", "qq-resource-code"} | PORTABLE_C_GROUPS) and (sys.platform != "darwin" or not compiler):
+    if name not in ({"owner-snapshot", "package-version", "runtime-diagnostic-assets", "qq-resource-schema", "qq-resource-code", "private-dynamic", "private-shell"} | PORTABLE_C_GROUPS) and (sys.platform != "darwin" or not compiler):
         print("UNAVAILABLE: native regression tests require macOS and xcrun; no tests ran.")
         return 2
     for group, script, _ in SCRIPT_GROUPS:
@@ -144,7 +152,9 @@ def main(argv=None) -> int:
     sys.stderr.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)
     names = [name for name, _, _ in (*SCRIPT_GROUPS, *CORE_GROUPS)]
-    parser.add_argument("--group", choices=names, help="execute one isolated group (used by the batch)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--group", choices=names, help="execute one isolated group (used by the batch)")
+    selection.add_argument("--only", choices=names, nargs="+", help="仅运行所选组，保留组预算、日志和汇总")
     parser.add_argument("--output", type=pathlib.Path, default=None, help="directory for suite logs and summary.json")
     args = parser.parse_args(argv)
     (ROOT / "tmp").mkdir(exist_ok=True)
@@ -157,7 +167,8 @@ def main(argv=None) -> int:
     output = args.output or ROOT / "tmp" / ("native-results-" + str(time.time_ns()))
     suites = [Suite(name, [sys.executable, "-u", str(pathlib.Path(__file__).resolve()), "--group", name], timeout,
                     environment={"PYTHONIOENCODING": "utf-8"})
-              for name, _, timeout in (*SCRIPT_GROUPS, *CORE_GROUPS)]
+              for name, _, timeout in (*SCRIPT_GROUPS, *CORE_GROUPS)
+              if args.only is None or name in args.only]
     summary = run_suites(suites, output, ROOT)
     print("Native suite report: " + str(output / "summary.json"))
     return summary_exit_code(summary)

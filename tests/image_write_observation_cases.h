@@ -98,6 +98,7 @@ static void axs_cachekeeper_runtime_write_observation(AxsCacheKeeperImageCache *
     __attribute__((objc_precise_lifetime)) SDImageCache *disabledOwner=[[SDImageCache alloc] initWithNamespace:@"disabled-identity"
         diskCacheDirectory:[home stringByAppendingPathComponent:@"Library/Caches"] config:[SDImageCacheConfig new]];
     axs_cachekeeper_runtime_refresh(engine);
+    NSNumber *verifiedInstall=[engine.receipt[@"writeObservation"][@"epochs"] lastObject][@"installation"];
     [context setDictionary:axs_cachekeeper_runtime_disabled_context(home)];
     axs_cachekeeper_runtime_refresh(engine);
     [disabledOwner.diskCache setData:[NSData data] forKey:@"disabled"];
@@ -107,6 +108,9 @@ static void axs_cachekeeper_runtime_write_observation(AxsCacheKeeperImageCache *
     axs_cachekeeper_runtime_require([disabledRow[@"enabled"] isEqual:@NO] &&
         [disabledRow[@"data"][@"allowed"] isEqual:@1] && [disabledRow[@"extended"][@"allowed"] isEqual:@1],
         "disabled real-context empty identity retains its own original-call evidence");
+    axs_cachekeeper_runtime_require(verifiedInstall.unsignedIntegerValue>0 &&
+        [disabledRow[@"installation"] isEqual:verifiedInstall],
+        "disabled Runtime keeps the previously verified installation generation");
     axs_cachekeeper_runtime_require([disabledRow[@"identityState"] isEqual:@"notRevalidated"] &&
         [engine.receipt[@"eligible"] isEqual:@0] && [engine.receipt[@"restricted"] isEqual:@0] &&
         atomic_load(&axs_cachekeeper_runtime_writes)==1 && atomic_load(&axs_cachekeeper_runtime_metadata)==1,
@@ -128,7 +132,7 @@ static void axs_cachekeeper_runtime_write_observation(AxsCacheKeeperImageCache *
         "invalid configuration or reenabled empty identity cannot inherit disabled attribution or authorization");
     return;
 #endif
-    SDDiskCache *disk;NSData *data=[NSData data];
+    SDDiskCache *disk;NSData *data=[@"owner-fixture" dataUsingEncoding:NSUTF8StringEncoding];
 #if !AXS_CACHEKEEPER_WRITE_OBSERVATION_OLD
     axs_cachekeeper_run_write_status_tests();
     __weak id weakOwner;NSDictionary *beforeRelease;
@@ -200,6 +204,7 @@ static void axs_cachekeeper_runtime_write_observation(AxsCacheKeeperImageCache *
         [axs_cachekeeper_write_epoch(observation,cleanEpoch)[@"data"][@"allowed"] isEqual:@2],"cancel gap is unassigned and disabled original forwarding has its own evidence");
     axs_cachekeeper_runtime_require(axs_cachekeeper_image_cache_raw_projection(engine.receipt)!=nil,"new evidence obeys complete production receipt projection");
     NSMutableDictionary *legacy=[engine.receipt mutableCopy];[legacy removeObjectForKey:@"writeObservation"];
+    [legacy removeObjectForKey:@"ownerWriteEvidence"];
     axs_cachekeeper_runtime_require(axs_cachekeeper_image_cache_raw_projection(legacy)!=nil,"schema one legacy receipts remain valid without invented evidence");
     dispatch_apply(32,dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^(size_t index){(void)index;
         [disk setData:data forKey:@"concurrent"];[disk setExtendedData:data forKey:@"concurrent"];
@@ -217,6 +222,12 @@ static void axs_cachekeeper_runtime_write_observation(AxsCacheKeeperImageCache *
     [disk setData:data forKey:@"released-owner"];
     dispatch_sync(engine.work,^{[engine axs_cachekeeper_publish];});
     axs_cachekeeper_runtime_require([[[engine.receipt[@"writeObservation"] objectForKey:@"epochs"] lastObject][@"data"][@"allowed"] isEqual:@34],"retained disk forwarding is counted without retaining the released owner");
+#if AXS_CACHEKEEPER_OWNER_WRITES
+    NSDictionary *detached=[engine.receipt[@"ownerWriteEvidence"][@"epochs"] lastObject];
+    NSDictionary *prior=[detached[@"owners"] firstObject];
+    axs_cachekeeper_runtime_require([detached[@"omitted"] isEqual:@YES] && [prior[@"dataForwarded"] isEqual:@33],
+        "detached disk keeps aggregate forwarding but cannot claim another live-owner write");
+#endif
     for (NSUInteger index=0;index<20;index++) axs_cachekeeper_runtime_refresh(engine);
     NSDictionary *observation=engine.receipt[@"writeObservation"];
     axs_cachekeeper_runtime_require([observation[@"epochs"] count]==16 && [observation[@"droppedEpochs"] unsignedIntegerValue]>0 &&

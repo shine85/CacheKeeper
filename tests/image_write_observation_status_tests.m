@@ -86,6 +86,126 @@ static void ck_write_status_roundtrip(AxsCacheKeeperWriteObservation observation
     ck_write_status_require([axs_cachekeeper_image_cache_message(legacy) containsString:@"未开启"],
         "specific disabled state remains visible without historical writer observations");
 }
+#if AXS_CACHEKEEPER_WRITE_PAYLOAD_OBSERVATION
+static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
+    AxsCacheKeeperWriteObservation observation={0};
+    uint64_t first=axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
+    ck_write_status_payload(&observation,first,0,true,YES);
+    ck_write_status_payload(&observation,first,1,false,YES);
+    ck_write_status_payload(&observation,first,0,false,NO);
+    uint64_t second=axs_cachekeeper_write_epoch_begin(&observation,2,1,false,2);
+    ck_write_status_payload(&observation,second,0,false,YES);
+    NSDictionary *writer=axs_cachekeeper_write_observation_record(observation);
+    NSMutableDictionary *receipt=[baseReceipt mutableCopy];receipt[@"writeObservation"]=writer;
+    for (NSNumber *schema in @[@1,@2,@3]) {
+        receipt[@"writeObservation"]=[schema isEqual:@3] ? writer : ck_write_status_legacy(writer,schema.unsignedIntegerValue);
+        NSDictionary *old=axs_cachekeeper_image_cache_projection(receipt);
+        ck_write_status_require(old && !old[@"ownerWriteEvidence"],"older receipts omit owner evidence through export");
+    }
+    NSDictionary *owner=@{@"owner":@12,@"dataBlocked":@1,@"dataForwarded":@0,@"extendedBlocked":@0,@"extendedForwarded":@1};
+    NSDictionary *resumed=@{@"owner":@12,@"dataBlocked":@0,@"dataForwarded":@1,@"extendedBlocked":@0,@"extendedForwarded":@0};
+    NSDictionary *one=@{@"epoch":@1,@"owners":@[owner],@"omitted":@NO};
+    NSDictionary *two=@{@"epoch":@2,@"owners":@[resumed],@"omitted":@NO};
+    NSDictionary *evidence=@{@"schemaVersion":@1,@"scope":@"singleImageCacheEngine",@"epochs":@[one,two]};
+    receipt[@"ownerWriteEvidence"]=evidence;
+    ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerWriteEvidence"] isEqual:evidence],
+        "complete nonempty decisions for the same owner survive mode changes and export");
+    for (NSDictionary *legacy in @[ck_write_status_legacy(writer,1),ck_write_status_legacy(writer,2)]) {
+        receipt[@"writeObservation"]=legacy;
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence requires classified writer counts");
+    }
+    [receipt removeObjectForKey:@"writeObservation"];
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence requires its writer sibling");
+    receipt[@"writeObservation"]=writer;
+    NSMutableDictionary *partial=[one mutableCopy];partial[@"owners"]=@[];partial[@"omitted"]=@YES;
+    NSMutableDictionary *changed=[evidence mutableCopy];changed[@"epochs"]=@[partial,two];receipt[@"ownerWriteEvidence"]=changed;
+    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"a partial epoch may omit unattributed decisions");
+    partial[@"omitted"]=@NO;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"a complete epoch accounts for every nonempty decision");
+    for (NSArray *rows in @[@[one],@[one,two,two],@[two,one],@[one,one]]) {
+        changed[@"epochs"]=rows;
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner epochs must match every retained writer epoch in order");
+    }
+    NSMutableDictionary *row=[one mutableCopy], *entry=[owner mutableCopy];
+    changed[@"epochs"]=@[row,two];row[@"owners"]=@[entry];row[@"omitted"]=@YES;
+    for (NSString *key in @[@"dataBlocked",@"dataForwarded",@"extendedBlocked",@"extendedForwarded"]) {
+        entry[key]=@2;
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"partial owner counts cannot exceed the matching writer decision");
+        entry[key]=owner[key];
+    }
+    for (NSString *key in owner) {
+        entry[key]=@YES;
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner ordinals and all counters reject booleans");
+        [entry removeObjectForKey:key];
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"each owner requires its ordinal and all four counters");
+        entry[key]=owner[key];
+    }
+    for (id invalid in @[@0,@(-1),@1.5,@"12",@(AXS_CACHEKEEPER_WRITE_MAX+1)]) {
+        entry[@"owner"]=invalid;
+        ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner ordinal must be a positive bounded integer");
+    }
+    entry[@"owner"]=owner[@"owner"];
+    entry[@"dataBlocked"]=@0;entry[@"extendedForwarded"]=@0;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"a zero-evidence owner cannot be listed");
+    entry[@"dataBlocked"]=@1;
+    NSMutableDictionary *other=[owner mutableCopy];other[@"dataBlocked"]=@0;
+    row[@"owners"]=@[entry,other];
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"a repeated owner is rejected even if totals fit");
+    other[@"owner"]=@13;
+    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"distinct owners may divide the matching writer decisions");
+    other[@"dataBlocked"]=@1;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"partial owner counts are bounded in aggregate across distinct owners");
+    other[@"dataBlocked"]=@0;
+    row[@"epoch"]=@YES;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"epoch rejects booleans");
+    row[@"epoch"]=@1;row[@"omitted"]=@1;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"omitted requires a Foundation boolean");
+    row[@"omitted"]=@NO;changed[@"schemaVersion"]=@YES;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence schema rejects booleans");
+    changed[@"schemaVersion"]=@1;changed[@"scope"]=@"sharedBetweenEngines";
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner ordinals are restricted to one image cache engine");
+    changed[@"scope"]=evidence[@"scope"];
+    for (NSMutableDictionary *level in @[changed,row,entry]) {
+        level[@"path"]=@"/private/canary";
+        ck_write_status_require(!axs_cachekeeper_image_cache_projection(receipt),"unexpected private fields reject the entire export");
+        [level removeObjectForKey:@"path"];
+    }
+    AxsCacheKeeperWriteCounts *data=&observation.epochs[0].writers[0];
+    *data=(AxsCacheKeeperWriteCounts){.attempts=5,.blocked=5,.nonemptyAttempts=5,.nonemptyBlocked=5};
+    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
+    NSMutableArray *owners=[NSMutableArray new];row[@"owners"]=owners;row[@"omitted"]=@YES;
+    for (unsigned i=0;i<5;i++) {
+        NSMutableDictionary *slot=[entry mutableCopy];slot[@"owner"]=@(i+1);[owners addObject:slot];
+    }
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"five distinct owner slots exceed the bound even with matching counts");
+    [owners removeLastObject];
+    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"four distinct owners fit a partial receipt");
+    *data=(AxsCacheKeeperWriteCounts){.attempts=AXS_CACHEKEEPER_WRITE_MAX,.allowed=AXS_CACHEKEEPER_WRITE_MAX,.overflow=true};
+    row[@"owners"]=@[other];row[@"omitted"]=@NO;
+    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"epoch writer overflow prevents claiming complete owner evidence");
+    row[@"omitted"]=@YES;
+    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"overflow in one epoch allows a partial owner record only for that epoch");
+#if AXS_CACHEKEEPER_OWNER_WRITES
+    AxsCacheKeeperWriteObservation terminal={0};
+    for (unsigned i=0;i<AXS_CACHEKEEPER_WRITE_EPOCH_CAP;i++) {
+        axs_cachekeeper_write_epoch_begin(&terminal,i+1,1,true,2);
+    }
+    terminal.lastEpoch=AXS_CACHEKEEPER_WRITE_MAX;
+    terminal.droppedEpochs=terminal.lastEpoch-terminal.count;
+    for (unsigned i=0;i<terminal.count;i++) terminal.epochs[i].identifier=terminal.droppedEpochs+i+1;
+    axs_cachekeeper_write_observe_owner(&terminal,terminal.lastEpoch,0,true,true,12);
+    ck_write_status_require(!axs_cachekeeper_write_epoch_begin(&terminal,17,1,true,2) && terminal.overflow,
+        "terminal epoch identifier exhaustion is independent of per-writer overflow");
+    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(terminal);
+    NSDictionary *terminalEvidence=axs_cachekeeper_owner_write_evidence_record(&terminal);
+    receipt[@"ownerWriteEvidence"]=terminalEvidence;
+    ck_write_status_require(![terminalEvidence[@"epochs"][terminal.count-1][@"omitted"] boolValue] &&
+        [axs_cachekeeper_image_cache_projection(receipt)[@"ownerWriteEvidence"] isEqual:terminalEvidence],
+        "retained owner decisions can be complete after terminal epoch exhaustion");
+#endif
+}
+#endif
 void axs_cachekeeper_run_write_status_tests(void) {
     AxsCacheKeeperWriteObservation observation={0};
     ck_write_status_roundtrip(observation);
@@ -108,6 +228,9 @@ void axs_cachekeeper_run_write_status_tests(void) {
     ck_write_status_require([payloadRecord[@"schemaVersion"] isEqual:@3] &&
         [payloadRecord[@"epochs"][0][@"data"][@"nonemptyBlocked"] isEqual:@1],"current producer records actual nonempty decisions");
     ck_write_status_require([axs_cachekeeper_image_cache_message(blockedReceipt) containsString:@"非空 data 1/1/0"],"summary distinguishes nonempty decisions");
+#if AXS_CACHEKEEPER_WRITE_PAYLOAD_OBSERVATION
+    ck_write_status_owner_evidence(blockedReceipt);
+#endif
     for(NSString *mutation in @[@"missing",@"sum",@"subset",@"overlap",@"boolean",@"private",@"basis"]) {
         NSData *bytes=[NSPropertyListSerialization dataWithPropertyList:payloadRecord format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
         NSMutableDictionary *bad=[NSPropertyListSerialization propertyListWithData:bytes options:NSPropertyListMutableContainersAndLeaves format:NULL error:nil];

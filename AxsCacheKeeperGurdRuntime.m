@@ -61,7 +61,8 @@ static NSDictionary *AxsCacheKeeperGurdContext(void) {
         BOOL valid=axs_cachekeeper_gurd_access && !stateError && !selectionError && axs_cachekeeper_state_valid(state);
         NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
         NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"],*installation=@"";
-        if (valid && axs_cachekeeper_app_enabled(state)) {
+        BOOL supportedHost=axs_cachekeeper_gurd_matches_host_metadata(bundle,version,build);
+        if (valid && axs_cachekeeper_app_enabled(state) && supportedHost) {
             NSError *error=nil;
             if (!axs_cachekeeper_gurd_installation || !axs_cachekeeper_validate_installation_snapshot_with_context(
                 axs_cachekeeper_gurd_installation,NSBundle.mainBundle.bundleURL,version,AxsCacheKeeperInstallationContextHostMainBundle,&error)) {
@@ -88,7 +89,7 @@ static NSDictionary *AxsCacheKeeperGurdContext(void) {
 }
 void axs_cachekeeper_configure_gurd_cache(BOOL containerEligible,BOOL configurationAccess) {
     // This contract belongs to the verified current Aweme host, not arbitrary SDK users.
-    if (!containerEligible || ![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.ss.iphone.ugc.Aweme"]) return;
+    if (!containerEligible || ![AxsCacheKeeperGurdHostBundle isEqual:NSBundle.mainBundle.bundleIdentifier]) return;
     static dispatch_once_t once;
     dispatch_once(&once,^{
         axs_cachekeeper_gurd_context_lock=[NSObject new];axs_cachekeeper_gurd_access=configurationAccess;

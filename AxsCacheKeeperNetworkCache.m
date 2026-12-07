@@ -200,6 +200,18 @@ static BOOL axs_cachekeeper_track_cache(NSURLCache *cache) {
     }
     return axs_cachekeeper_apply_capacity(cache,state,NO,NO,NULL);
 }
+// The plugin requested these native reads/writes. A rejected cache keeps its
+// dirty state for an explicit retry without unwinding an unrelated host call.
+static BOOL axs_cachekeeper_configure_instance(NSURLCache *cache,AxsCacheKeeperNetworkCapacity *state) {
+    @try {
+        if (state) return axs_cachekeeper_apply_capacity(cache,state,NO,NO,NULL);
+        return axs_cachekeeper_track_cache(cache);
+    } @catch (NSException *exception) {
+        (void)exception;
+        NSLog(@"[CacheKeeper] NSURLCache 拒绝访问磁盘容量，本次配置未完成");
+        return NO;
+    }
+}
 static void axs_cachekeeper_set_capacity(NSURLCache *cache, SEL selector, NSUInteger capacity) {
     Dl_info source={0};
     // 取直接调用方；初始化结束后的明确请求也必须能解除该对象的来源未确认状态。
@@ -294,7 +306,7 @@ static void axs_cachekeeper_finish_initialization(AxsCacheKeeperNetworkInitializ
         // setters update this stable state while Foundation runs outside the lock.
         axs_cachekeeper_end_initialization(frame);
     }
-    if (apply) (void)axs_cachekeeper_apply_capacity(cache,state,NO,NO,NULL);
+    if (apply) (void)axs_cachekeeper_configure_instance(cache,state);
 }
 static void axs_cachekeeper_end_initialization(AxsCacheKeeperNetworkInitialization *frame) {
     @synchronized (axs_cachekeeper_cache_lock) {
@@ -330,7 +342,7 @@ static id axs_cachekeeper_init_url(id object __attribute__((ns_consumed)), SEL s
     } @finally { axs_cachekeeper_end_initialization(&frame); }
 }
 static void axs_cachekeeper_set_shared(id object, SEL selector, NSURLCache *cache) {
-    axs_cachekeeper_track_cache(cache);
+    (void)axs_cachekeeper_configure_instance(cache,nil);
     axs_cachekeeper_original_set_shared(object, selector, cache);
 }
 static NSCachedURLResponse *axs_cachekeeper_restricted_response(NSCachedURLResponse *response) {
@@ -416,12 +428,19 @@ BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {
             capture=!state.hasDesired || (prevent && !state.pending);
             if (prevent && !capture) state.pending=YES;
         }
-        applied &= capture ? axs_cachekeeper_track_cache(cache) : axs_cachekeeper_apply_capacity(cache,state,NO,NO,NULL);
+        applied &= axs_cachekeeper_configure_instance(cache,capture ? nil : state);
     }
     // Constructing sharedURLCache and all capacity access stay outside our lock.
-    NSURLCache *shared=prevent ? NSURLCache.sharedURLCache : nil;
+    NSURLCache *shared=nil;
+    if (prevent) {
+        @try { shared=NSURLCache.sharedURLCache; }
+        @catch (NSException *exception) {
+            (void)exception;
+            NSLog(@"[CacheKeeper] 无法取得共享 NSURLCache，本次配置未完成");
+        }
+    }
     if (shared && [instances indexOfObjectIdenticalTo:shared]==NSNotFound)
-        applied &= axs_cachekeeper_track_cache(shared);
+        applied &= axs_cachekeeper_configure_instance(shared,nil);
     @synchronized (axs_cachekeeper_cache_lock) {
         if (axs_cachekeeper_policy_revision!=policy || axs_cachekeeper_prevent_network!=prevent) return NO;
         for (NSURLCache *cache in axs_cachekeeper_capacities.keyEnumerator.allObjects) {
@@ -430,8 +449,10 @@ BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {
             if (axs_cachekeeper_initializing_cache(cache)) continue;
             if (state.dirty || state.reconcileScheduled || (!prevent && (state.pending || state.restorationUnverified))) return NO;
         }
-        for (AxsCacheKeeperNetworkInitialization *frame=axs_cachekeeper_initializations;frame;frame=frame->next)
-            if (frame->root->provisional.active || (!prevent && frame->root->restorationUnverified)) return NO;
+        for (AxsCacheKeeperNetworkInitialization *frame=axs_cachekeeper_initializations;frame;frame=frame->next) {
+            AxsCacheKeeperNetworkInitialization *root=frame->root;
+            if (root->provisional.active || (!prevent && (root->restorationUnverified || (root->suppressed && root->desired)))) return NO;
+        }
         return applied && (!prevent || shared!=nil);
     }
 }

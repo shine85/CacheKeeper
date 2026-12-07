@@ -124,14 +124,18 @@ def _root(root):
         _need(type(truncated) is bool and type(details) is list and len(details)<=16,'diagnosticCursorErrorShape')
         safe_details=[];enumerated=statted=0
         for item in details:
-            _need(type(item) is dict and item.get('stage') in ('entryStat','enumerate') and
-                  item.get('reason') in ('identityChanged','permissionDenied','readFailure') and
-                  item.get('errorDomain')=='posix','diagnosticCursorErrorValue')
+            _need(type(item) is dict,'diagnosticCursorErrorValue')
+            stage=item.get('stage')
+            stat_stage=stage in ('rootStat','rootRecheck','entryStat','entryRecheck')
+            valid_reason=(item.get('reason')=='closeFailure' if stage=='closeDirectory' else
+                          item.get('reason') in ('identityChanged','permissionDenied','readFailure'))
+            _need((stat_stage or stage in ('rootOpen','entryOpen','enumerate','closeDirectory')) and
+                  valid_reason and item.get('errorDomain')=='posix','diagnosticCursorErrorValue')
             code=_number(item.get('errorCode'));count=_number(item.get('count'))
             _need(code<=255 and 0<count<=2**32-1,'diagnosticCursorErrorRange')
             safe_details.append(dict(stage=item['stage'],errorDomain='posix',errorCode=code,reason=item['reason'],count=count))
-            if item['stage']=='enumerate':enumerated+=count
-            else:statted+=count
+            if stat_stage:statted+=count
+            else:enumerated+=count
         if not truncated:
             _need(counters['omittedErrorCount']==0 and enumerated==counters['enumerationErrors'] and
                   statted==counters['statErrors'],'diagnosticCursorErrorTotals')

@@ -11,6 +11,9 @@ extern void axs_cachekeeper_prepare_network_cache_tests(void);
 extern void axs_cachekeeper_run_network_cache_tests(NSString *fixture);
 static void (*AxsNetworkRealSetter)(id,SEL,NSUInteger);
 static NSUInteger (*AxsNetworkRealGetter)(id,SEL);
+static id (*AxsNetworkRealSharedGetter)(id,SEL);
+static void (*AxsNetworkRealSharedSetter)(id,SEL,id);
+static BOOL AxsNetworkFailSharedGetter,AxsNetworkFailSharedSetter;
 static NSURLCache *AxsNetworkTarget;
 static void (^AxsNetworkAction)(void);
 static atomic_bool AxsNetworkSetterArmed,AxsNetworkGetterArmed;
@@ -44,6 +47,14 @@ static NSUInteger AxsNetworkGetter(id object,SEL selector) {
     if (object==AxsNetworkTarget && atomic_exchange(&AxsNetworkAfterGetterArmed,false)) AxsNetworkAfterGetter(value);
     return value;
 }
+static id AxsNetworkSharedGetter(id object,SEL selector) {
+    if (AxsNetworkFailSharedGetter) @throw [NSException exceptionWithName:@"AxsNetworkSharedGetter" reason:nil userInfo:nil];
+    return AxsNetworkRealSharedGetter(object,selector);
+}
+static void AxsNetworkSharedSetter(id object,SEL selector,id cache) {
+    if (AxsNetworkFailSharedSetter) @throw [NSException exceptionWithName:@"AxsNetworkSharedSetter" reason:nil userInfo:nil];
+    AxsNetworkRealSharedSetter(object,selector,cache);
+}
 static NSURLCache *AxsNetworkCreate(NSString *folder,NSString *name) {
     return [[NSURLCache alloc] initWithMemoryCapacity:1048576 diskCapacity:8388608 diskPath:[folder stringByAppendingPathComponent:name]];
 }
@@ -70,6 +81,10 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
     Method getter=class_getInstanceMethod(NSURLCache.class,@selector(diskCapacity));
     AxsNetworkRealSetter=(void *)method_setImplementation(setter,(IMP)AxsNetworkSetter);
     AxsNetworkRealGetter=(void *)method_setImplementation(getter,(IMP)AxsNetworkGetter);
+    if ([scenario isEqual:@"getter-exception"]) {
+        AxsNetworkRealSharedGetter=(void *)method_setImplementation(class_getClassMethod(NSURLCache.class,@selector(sharedURLCache)),(IMP)AxsNetworkSharedGetter);
+        AxsNetworkRealSharedSetter=(void *)method_setImplementation(class_getClassMethod(NSURLCache.class,@selector(setSharedURLCache:)),(IMP)AxsNetworkSharedSetter);
+    }
     axs_cachekeeper_prepare_network_cache_tests();
     if ([scenario isEqual:@"existing"]) {axs_cachekeeper_run_network_cache_tests(folder);return 0;}
     if ([scenario isEqual:@"initial-getter-new-request"]) {
@@ -206,12 +221,39 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
         BOOL setterFailure=[scenario isEqual:@"setter-exception"];
         AxsNetworkAction=^{@throw [NSException exceptionWithName:@"AxsNetworkNativeFailure" reason:@"one controlled native boundary failure" userInfo:nil];};
         if (setterFailure) atomic_store(&AxsNetworkSetterArmed,true);else atomic_store(&AxsNetworkGetterArmed,true);
-        BOOL caught=NO;
-        @try {if (setterFailure) first.diskCapacity=16777216;else (void)axs_cachekeeper_configure_network_cache(YES);}
+        BOOL caught=NO,applied=YES;
+        @try {if (setterFailure) first.diskCapacity=16777216;else applied=axs_cachekeeper_configure_network_cache(YES);}
         @catch (NSException *error) {caught=[error.name isEqual:@"AxsNetworkNativeFailure"];}
-        AxsNetworkRequire(caught,"native exception propagates to its caller");
+        AxsNetworkRequire(setterFailure ? caught : (!caught && !applied && second.diskCapacity==0),
+            "host setter preserves its exception; configuration records failed getter and restricts other instances");
         AxsNetworkRequire(axs_cachekeeper_configure_network_cache(NO),"native exception retires active write and permits explicit recovery");
         AxsNetworkRequire(first.diskCapacity==(setterFailure ? 16777216 : 8388608),"explicit recovery retains latest requested capacity");
+        if (!setterFailure) {
+            atomic_store(&AxsNetworkSetterArmed,true);
+            AxsNetworkRequire(!axs_cachekeeper_configure_network_cache(YES) && second.diskCapacity==0,
+                "a throwing policy setter does not abort restriction of healthy caches");
+            AxsNetworkRequire(axs_cachekeeper_configure_network_cache(YES) && first.diskCapacity==0,
+                "a later explicit refresh recovers the previously failing cache");
+            atomic_store(&AxsNetworkSetterArmed,true);
+            AxsNetworkRequire(!axs_cachekeeper_configure_network_cache(NO) && second.diskCapacity==8388608,
+                "a restoration failure leaves healthy caches restored and remains retryable");
+            AxsNetworkRequire(axs_cachekeeper_configure_network_cache(NO) && first.diskCapacity==8388608,
+                "explicit disable retries the original restoration");
+            AxsNetworkFailSharedGetter=YES;
+            AxsNetworkRequire(!axs_cachekeeper_configure_network_cache(YES) && second.diskCapacity==0,
+                "failed shared cache lookup is reported after known caches are processed");
+            AxsNetworkFailSharedGetter=NO;
+            atomic_store(&AxsNetworkSetterArmed,true);
+            NSURLCache.sharedURLCache=first;
+            AxsNetworkRequire(NSURLCache.sharedURLCache==first && !atomic_load(&AxsNetworkSetterArmed),
+                "shared cache replacement forwards even if plugin tracking fails");
+            AxsNetworkFailSharedSetter=YES;caught=NO;
+            @try { NSURLCache.sharedURLCache=second; }
+            @catch (NSException *error) {caught=[error.name isEqual:@"AxsNetworkSharedSetter"];}
+            AxsNetworkFailSharedSetter=NO;
+            AxsNetworkRequire(caught && axs_cachekeeper_configure_network_cache(NO),
+                "shared cache setter keeps the original host exception and permits later restoration");
+        }
     } else if ([scenario isEqual:@"parallel-setters"]) {
         dispatch_group_t group=dispatch_group_create();
         for (NSUInteger thread=0;thread<4;thread++) dispatch_group_async(group,dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{

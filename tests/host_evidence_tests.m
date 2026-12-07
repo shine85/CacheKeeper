@@ -121,6 +121,15 @@ static void CKExport(NSString *folder,NSString *bundle) {
         [app[@"capabilities"][@"network"][@"actionState"] isEqual:@"disabledInProcess"] &&
         [app[@"capabilities"][@"network"][@"effectVerification"] isEqual:@"notVerified"],
         "saved disabled process observation and verification state reach the diagnostic export");
+    NSMutableDictionary *restored=[off mutableCopy];restored[@"policyObservation"]=@"capacityRestoreReported";
+    CKRequire([restored writeToFile:path(@"network") atomically:YES],"save process capacity restore receipt");
+    app=[report()[@"apps"] firstObject];
+    CKRequire([app[@"network"][@"data"][@"policyObservation"] isEqual:@"capacityRestoreReported"] &&
+        [app[@"capabilities"][@"network"][@"actionState"] isEqual:@"capacityRestoreReported"] &&
+        [app[@"capabilities"][@"network"][@"effectVerification"] isEqual:@"notVerified"],
+        "capacity restoration configuration survives export without certifying persistent writes");
+    restored[@"applied"]=@NO;
+    CKRequire(!axs_cachekeeper_network_projection(restored),"failed restore cannot be reported as applied");
     for (NSDictionary *change in @[@{@"prevent":@YES},@{@"applied":@NO},@{@"policyObservation":@"other"}]) {
         NSMutableDictionary *bad=[off mutableCopy];[bad addEntriesFromDictionary:change];
         CKRequire(!axs_cachekeeper_network_projection(bad),"contradictory off observation rejected");

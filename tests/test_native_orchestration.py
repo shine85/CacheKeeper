@@ -341,7 +341,7 @@ class NativeOrchestrationTests(unittest.TestCase):
         # A successful compiler/test may consume its whole permitted command
         # budget. The parent must leave time to publish that group's result.
         required = {"resource-layout": 60 + 60,
-                    "image-effect": 2 * (60 + 30),
+                    "image-effect": 4 * (60 + 30),
                     "image-source-observation": 60 + 4 * (60 + 30),
                     # Scope contract, fixed-source retrieval, full GREEN,
                     # isolated symlink GREEN/RED and exclusion RED, then
