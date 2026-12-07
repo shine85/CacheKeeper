@@ -106,13 +106,11 @@ ck_objc_classref() {
     namevm=$CK_OBJC_POINTER; ck_map "$namevm"; maximum=$CK_AVAILABLE; ((maximum<=128)) || maximum=128
     # Keep the observed name byte-exact; known names additionally retain their pin.
     ck_read "$CK_MAP" "$maximum"
-    actual_len=$(printf '%s' "$CK_B64" | base64 -d | od -An -v -tu1 | awk '{for(i=1;i<=NF;i++){n++;if($i==0){print n;exit}}}')
-    if [[ -z $actual_len ]]; then printf 'GAP|%s|unterminated-class-name\n' "$label"; return; fi
+    ck_string_prefix; actual_len=$CK_STRING_LENGTH
+    if ((actual_len==0)); then printf 'GAP|%s|unterminated-class-name\n' "$label"; return; fi
     ((actual_len>1)) || { printf 'GAP|%s|empty-class-name\n' "$label"; return; }
-    actual_name=$(printf '%s' "$CK_B64" | base64 -d | head -c "$((actual_len-1))")
+    actual_name=$(printf '%s' "$CK_B64" | base64 -d | tr -d '\000') || ck_fail reader string-decode-failed
     if [[ -n $name ]] && { ((actual_len!=${#name}+1)) || [[ $actual_name != "$name" ]]; }; then printf 'GAP|%s|pinned-class-name-mismatch\n' "$label"; return; fi
-    CK_B64=$(printf '%s' "$CK_B64" | base64 -d | head -c "$actual_len" | base64 | tr -d '\r\n')
-    CK_SHA=$(printf '%s' "$CK_B64" | base64 -d | sha256sum); CK_SHA=${CK_SHA%% *}
     ck_emit_range "$label.name" "$CK_MAP" "$actual_len"
     if [[ $actual_name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then CK_OBJC_OBS_OWNER=$actual_name; fi
     if ((matches==1)); then CK_OBJC_OBS_CLASS=$CK_OBJC_OBS_OWNER; fi

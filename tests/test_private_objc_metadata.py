@@ -1,9 +1,10 @@
-"""动态方法元数据的真实 Bash 回归；新文件，无旧版本可备份。"""
+"""动态方法元数据的真实 Bash 回归。"""
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ from test_technical_macho import BASE, objc_fixture
 
 
 class PrivateObjCMetadataTests(unittest.TestCase):
-    def run_shell(self, fixture):
+    def run_shell(self, fixture, *, cwd=None):
         bash = shutil.which('bash')
         self.assertIsNotNone(bash, '元数据回归需要真实 Bash')
         sources = ROOT / 'scripts' / 'device_collection_sources'
@@ -25,7 +26,82 @@ class PrivateObjCMetadataTests(unittest.TestCase):
         # 通过 stdin 提供脚本，避免 Windows 命令行长度限制改变测试输入。
         return subprocess.run([bash, '--noprofile', '--norc', '-s'],
                               input=script + '\n' + fixture, capture_output=True,
-                              text=True, encoding='utf-8', timeout=30)
+                              text=True, encoding='utf-8', timeout=30, cwd=cwd)
+
+    def bounded_reader(self, image, commands, *, preamble=''):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='private-string-') as tmp:
+            work = Path(tmp)
+            (work / 'Fixture').write_bytes(image)
+            fixture = ('export PATH="/usr/bin:$PATH"\n'
+                       f'CK_BINARY=Fixture CK_SIZE={len(image)} CK_MODE=pinned\n'
+                       'CK_ACTIVE=fixture\n' + preamble + '\n' + commands + '\n'
+                       'printf "READ|%s\\n" "$CK_READ"\nCK_ACTIVE=""\n')
+            return self.run_shell(fixture, cwd=work)
+
+    @staticmethod
+    def backpressured_od():
+        # 数值字节不变；合法空白超过管道容量，稳定暴露提前关闭读端。
+        return r'''
+od() {
+    command od "$@" | {
+        IFS= read -r first
+        printf '%s\n' "$first"
+        printf '%262144s\n' ''
+        cat
+    }
+}
+'''
+
+    def test_bounded_cstring_drains_producer_before_emitting_exact_prefix(self):
+        image = b'normal\0' + b'UNREQUESTED_TRAILER'.ljust(249, b'X')
+        result = self.bounded_reader(image, 'ck_cstring selector.string 0 256',
+                                     preamble=self.backpressured_od())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = [candidate._range(line.split('|')) for line in result.stdout.splitlines()
+                if line.startswith('RANGE|')]
+        self.assertEqual([(row['label'], row['data']) for row in rows],
+                         [('selector.string', b'normal\0')])
+        self.assertIn('READ|256\n', result.stdout)
+
+    def test_class_name_drains_producer_and_keeps_only_terminated_name(self):
+        _, image = objc_fixture()
+        result = self.bounded_reader(image, f'''
+ck_segment {BASE} {len(image)} 0 {len(image)}
+ck_objc_ro_region {BASE + 0x1100} 1024
+ck_objc_classref owner 4224
+printf 'OWNER|%s\n' "$CK_OBJC_OBS_OWNER"
+''', preamble=self.backpressured_od())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = [candidate._range(line.split('|')) for line in result.stdout.splitlines()
+                if line.startswith('RANGE|')]
+        self.assertEqual(next(row['data'] for row in rows if row['label'] == 'owner.name'),
+                         b'NewImageCache\0')
+        self.assertIn('OWNER|NewImageCache\n', result.stdout)
+        self.assertIn('READ|248\n', result.stdout)
+
+    def test_bounded_cstring_preserves_nul_edges_and_unterminated_gap(self):
+        for image, expected in ((b'\0' + b'X' * 255, b'\0'),
+                                (b'A' * 255 + b'\0', b'A' * 255 + b'\0'),
+                                (b'A' * 256, None)):
+            with self.subTest(expected_length=None if expected is None else len(expected)):
+                result = self.bounded_reader(image, 'ck_cstring selector.string 0 256')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                rows = [candidate._range(line.split('|')) for line in result.stdout.splitlines()
+                        if line.startswith('RANGE|')]
+                self.assertEqual([row['data'] for row in rows], [] if expected is None else [expected])
+                if expected is None:
+                    self.assertIn('GAP|selector.string|unterminated-string\n', result.stdout)
+                self.assertIn('READ|256\n', result.stdout)
+
+    def test_bounded_string_pipeline_error_is_not_ignored(self):
+        result = self.bounded_reader(b'normal\0' + b'X' * 249,
+                                     'ck_cstring selector.string 0 256', preamble=r'''
+od() { command od "$@"; return 37; }
+''')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('GAP|reader|string-decode-failed\n', result.stdout)
+        self.assertNotIn('RANGE|', result.stdout)
+        self.assertIn('APP_END|fixture|failed\n', result.stdout)
 
     def test_string_crosses_retained_gap_without_repeating_bytes(self):
         result = self.run_shell(r'''

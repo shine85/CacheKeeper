@@ -185,16 +185,29 @@ ck_map() {
     for s in "${CK_SEGMENTS[@]}"; do read -r vm vmsize off size <<< "$s"; if ((ptr>=vm && ptr-vm<size)); then CK_MAP=$((off+ptr-vm)); CK_AVAILABLE=$((size-(ptr-vm))); matches=$((matches+1)); fi; done
     ((matches==1)) || ck_fail pointer unmapped-pointer
 }
+ck_string_prefix() {
+    local words byte oct escaped='' length=0
+    local -a bytes=()
+    # ck_read 已限制字节数；先完整消费管道，再截取首个 NUL，避免 SIGPIPE。
+    words=$(printf '%s' "$CK_B64" | base64 -d | od -An -v -tu1 | tr '\n' ' ') || ck_fail reader string-decode-failed
+    read -r -a bytes <<< "$words"
+    CK_STRING_LENGTH=0
+    for byte in "${bytes[@]}"; do
+        printf -v oct '\\%03o' "$byte"; escaped+=$oct; length=$((length+1))
+        if ((byte==0)); then CK_STRING_LENGTH=$length; break; fi
+    done
+    ((CK_STRING_LENGTH>0)) || return 0
+    CK_B64=$(printf '%b' "$escaped" | base64 | tr -d '\r\n') || ck_fail reader string-encode-failed
+    CK_SHA=$(printf '%b' "$escaped" | sha256sum) || ck_fail reader string-hash-failed
+    CK_SHA=${CK_SHA%% *}
+}
 ck_cstring() {
-    local label=$1 offset=$2 available=$3 max consumed data sha
+    local label=$1 offset=$2 available=$3 max
     max=$available; ((max<=256)) || max=256
     ck_read "$offset" "$max"
-    consumed=$(printf '%s' "$CK_B64" | base64 -d | od -An -v -tu1 | awk '{for(i=1;i<=NF;i++){n++;if($i==0){print n;exit}}}')
-    if [[ -z $consumed ]]; then printf 'GAP|%s|unterminated-string\n' "$label"; return; fi
-    data=$(printf '%s' "$CK_B64" | base64 -d | head -c "$consumed" | base64 | tr -d '\r\n')
-    sha=$(printf '%s' "$data" | base64 -d | sha256sum); sha=${sha%% *}
-    CK_B64=$data; CK_SHA=$sha
-    ck_emit_range "$label" "$offset" "$consumed"
+    ck_string_prefix
+    if ((CK_STRING_LENGTH==0)); then printf 'GAP|%s|unterminated-string\n' "$label"; return; fi
+    ck_emit_range "$label" "$offset" "$CK_STRING_LENGTH"
 }
 ck_pointer() {
     local label=$1 slot=$2 ptr bytes
