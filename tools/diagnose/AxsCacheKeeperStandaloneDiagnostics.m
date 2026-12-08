@@ -738,7 +738,7 @@ static BOOL AxsCacheKeeperDiagnoseReady(int descriptor,NSString *output,NSString
         @"completionMarker":[output stringByAppendingPathComponent:@"完成.txt"],@"completion":@"pending"} mutableCopy];
     if(prepared){message[@"phase"]=[state isEqual:@"preparing"] ? @"verifying" : [state isEqual:@"windowClosed"] ? @"measuringCapacity" : @"observing";
         NSArray *eligible=readiness[@"readyTargets"] ?: @[];
-        message[@"functionalAcceptanceAllowed"]=@(eligible.count>0);
+        message[@"functionalAcceptanceAllowed"]=[NSNumber numberWithBool:eligible.count>0];
         message[@"readyTargets"]=eligible;
         message[@"observationTargets"]=readiness[@"observationTargets"] ?: @[];
         message[@"message"]=readiness ? readiness[@"message"] : @"正在自动验证，请等待操作提示。";}
@@ -828,7 +828,7 @@ int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSStr
         report[@"processWindow"]=@{@"state":@"running",@"startedAt":@(windowStarted),@"samples":[samples copy]};
         NSDictionary *readiness=axs_cachekeeper_diagnose_target_readiness(plan,savedBefore,samples.lastObject[@"observation"],
             @AXS_CACHEKEEPER_DIAGNOSE_VERSION,verifierPassed);
-        report[@"targetReadiness"]=readiness;report[@"functionalAcceptanceAllowed"]=@([readiness[@"readyTargets"] count]>0);
+        report[@"targetReadiness"]=readiness;report[@"functionalAcceptanceAllowed"]=[NSNumber numberWithBool:[readiness[@"readyTargets"] count]>0];
         report[@"targetReadinessLatest"]=readiness;
         if ([readiness[@"readyTargets"] count]) report[@"targetFirstReadyElapsed"]=@0;
         report[@"acceptanceInstruction"]=readiness[@"message"];
@@ -908,7 +908,7 @@ int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSStr
     report[@"largestObservedApplications"]=AxsCacheKeeperDiagnoseLargest(capacity[@"record"]);
     dispatch_source_cancel(timelineTimer);dispatch_sync(timelineQueue,^{});
     [timeline sampleAtUptime:NSProcessInfo.processInfo.systemUptime force:YES];
-    NSMutableDictionary *terminalTimeline=[[timeline snapshot] mutableCopy];terminalTimeline[@"collectionActiveThroughCapacity"]=@(publicationStage==nil);
+    NSMutableDictionary *terminalTimeline=[[timeline snapshot] mutableCopy];terminalTimeline[@"collectionActiveThroughCapacity"]=[NSNumber numberWithBool:publicationStage==nil];
     terminalTimeline[@"collectionFinishedElapsed"]=@(NSProcessInfo.processInfo.systemUptime-timelineBegan);
     report[@"stateTimeline"]=terminalTimeline;
     BOOL complete=verifierPassed && [capacity[@"state"] isEqual:@"complete"] && processComplete &&

@@ -61,9 +61,9 @@ class DynamicLauncherTests(unittest.TestCase):
         shutil.copyfile(native_tests.DynamicNativeReaderTests.executable(), self.package / 'ck-private-reader')
         self.write_hashes()
         programs = {
-            'uicache': '#!/bin/bash\nprintf "Path: %s\\n" "$CK_TEST_APP"\n',
-            'rootfs': '#!/bin/bash\nprintf "%s\\n" "$1"\n',
-            'jbroot': '#!/bin/bash\nprintf "%s\\n" "$1"\n',
+            'uicache': '#!/usr/bin/env bash\nprintf "Path: %s\\n" "$CK_TEST_APP"\n',
+            'rootfs': '#!/usr/bin/env bash\nprintf "%s\\n" "$1"\n',
+            'jbroot': '#!/usr/bin/env bash\nprintf "%s\\n" "$1"\n',
         }
         for name, content in programs.items():
             (self.bin / name).write_text(content, encoding='utf-8', newline='\n')
@@ -77,7 +77,7 @@ class DynamicLauncherTests(unittest.TestCase):
     def write_fields(self, *, version='171265', bundle='com.360buy.jdmobile', failed_key=None):
         values = {'CFBundleIdentifier': bundle, 'CFBundleShortVersionString': version,
                   'CFBundleVersion': '16.1.95', 'CFBundleExecutable': 'Main'}
-        rows = ['#!/bin/bash', 'case "$2" in']
+        rows = ['#!/usr/bin/env bash', 'case "$2" in']
         for key, value in values.items():
             encoded = base64.b64encode((value + '\n').encode()).decode()
             command = "printf '%s' " + shlex.quote(encoded) + ' | base64 -d'
@@ -111,7 +111,7 @@ class DynamicLauncherTests(unittest.TestCase):
         self.package = self.work / 'from actual archive'
         with zipfile.ZipFile(artifact['archive']) as archive:
             archive.extractall(self.package)
-        (self.bin / 'uicache').write_text('#!/bin/bash\nexit 77\n', encoding='utf-8', newline='\n')
+        (self.bin / 'uicache').write_text('#!/usr/bin/env bash\nexit 77\n', encoding='utf-8', newline='\n')
 
     def test_real_packager_archive_passes_integrity_from_sh_entry(self):
         self.prepare_archive()
@@ -191,7 +191,7 @@ class DynamicLauncherTests(unittest.TestCase):
         preferred.mkdir()
         marker = self.work / 'preferred-stat-used'
         wrapper = preferred / 'stat'
-        wrapper.write_text('#!/bin/bash\nprintf used > "$CK_TEST_STAT_MARKER"\nexec ' +
+        wrapper.write_text('#!/usr/bin/env bash\nprintf used > "$CK_TEST_STAT_MARKER"\nexec ' +
                            shlex.quote(_shell_path(Path(stat))) + ' "$@"\n',
                            encoding='utf-8', newline='\n')
         wrapper.chmod(0o755)
@@ -261,7 +261,7 @@ class DynamicLauncherTests(unittest.TestCase):
                       (output / 'installation.tsv').read_text(encoding='utf-8'))
 
     def test_system_path_roundtrip_failure_stops_before_native(self):
-        (self.bin / 'jbroot').write_text('#!/bin/bash\nprintf "/wrong/system/path\\n"\n',
+        (self.bin / 'jbroot').write_text('#!/usr/bin/env bash\nprintf "/wrong/system/path\\n"\n',
                                        encoding='utf-8', newline='\n')
         result, output = self.invoke()
         self.assert_not_started(result, output)
@@ -275,13 +275,13 @@ class DynamicLauncherTests(unittest.TestCase):
         except OSError as error:
             self.fail(f'必需双视角目录符号链接回归未执行: {error}')
         (self.bin / 'jbroot').write_text(
-            '#!/bin/bash\n'
+            '#!/usr/bin/env bash\n'
             'suffix=${1#"$CK_TEST_NATIVE_BASE"}\n'
             '[[ $suffix != "$1" ]] || exit 9\n'
             'printf "%s%s\\n" "$CK_TEST_NATIVE_ALIAS" "$suffix"\n',
             encoding='utf-8', newline='\n')
         (self.bin / 'rootfs').write_text(
-            '#!/bin/bash\n'
+            '#!/usr/bin/env bash\n'
             'if [[ $1 == "$CK_TEST_NATIVE_ALIAS"/* ]]; then\n'
             '  printf "%s%s\\n" "$CK_TEST_NATIVE_BASE" "${1#"$CK_TEST_NATIVE_ALIAS"}"\n'
             'else printf "%s\\n" "$1"; fi\n', encoding='utf-8', newline='\n')
@@ -289,7 +289,7 @@ class DynamicLauncherTests(unittest.TestCase):
         real_timeout = shutil.which('timeout', path=str(Path(self.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
         self.assertIsNotNone(real_timeout)
         (self.bin / 'timeout').write_text(
-            '#!/bin/bash\n'
+            '#!/usr/bin/env bash\n'
             'if [[ $1 == -k ]]; then\n'
             '  shift 3\n'
             '  printf "%s\\n%s\\n" "$2" "$3" > "$CK_TEST_NATIVE_ARGS"\n'

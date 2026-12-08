@@ -223,7 +223,8 @@ def main():
                                   capture_output=True, text=True, timeout=20)
         messages = [json.loads(line) for line in launched.stdout.splitlines()]
         assert launched.returncode == 0 and [row['state'] for row in messages] == ['preparing', 'started'], launched.stderr
-        assert messages[1]['phase'] == 'observing' and messages[1]['functionalAcceptanceAllowed'] is False
+        assert messages[1]['phase'] == 'observing', messages[1]
+        assert messages[1]['functionalAcceptanceAllowed'] is False, messages[1]
         assert messages[1]['readyTargets'] == [], messages[1]
         assert '可以开始操作' not in launched.stderr and '请勿做功能验收' in launched.stderr
         report = Path(messages[1]['report'])
@@ -234,7 +235,9 @@ def main():
             time.sleep(.1)
             current = json.loads(report.read_text())
         assert current['state'] == 'partial' and current['phase'] == 'finished', current
-        assert current['networkVerification']['state'] == 'failed' and current['functionalAcceptanceAllowed'] is False
+        assert current['networkVerification']['state'] == 'failed', current
+        assert current['functionalAcceptanceAllowed'] is False, current
+        assert current['stateTimeline']['collectionActiveThroughCapacity'] is True, current['stateTimeline']
         assert current['networkVerification']['reason'] == 'toolUnavailable', current['networkVerification']
         assert current['targetReadiness']['readyTargets'] == messages[1]['readyTargets']
         assert current['targetReadinessAtEnd']['readyTargets'] == []

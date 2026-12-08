@@ -33,8 +33,8 @@ class DynamicBatchLauncherTests(unittest.TestCase):
             legacy.native_tests.DynamicNativeReaderTests.executable().read_bytes())
         fixture.write_hashes()
         self.apps = {}
-        registrations = ['#!/bin/bash', 'printf "%s\\n" "$2" >> "$CK_TEST_CALLS"', 'case "$2" in']
-        fields = ['#!/bin/bash', 'case "$3" in']
+        registrations = ['#!/usr/bin/env bash', 'printf "%s\\n" "$2" >> "$CK_TEST_CALLS"', 'case "$2" in']
+        fields = ['#!/usr/bin/env bash', 'case "$3" in']
         for target in profiles.BATCH_TARGETS:
             profile = profiles.get_profile(target)
             app = fixture.work / (target + '.app')
@@ -102,7 +102,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
 
     def test_self_check_only_failure_retains_exit_and_copy_without_queries(self):
         reader = self.fixture.package / 'ck-private-reader'
-        reader.write_text('#!/bin/bash\nexit 137\n', encoding='ascii', newline='\n')
+        reader.write_text('#!/usr/bin/env bash\nexit 137\n', encoding='ascii', newline='\n')
         self.fixture.write_hashes()
         result, output = self.invoke(args=('--self-check-only',))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -179,7 +179,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
 
     def test_startup_failure_stops_before_any_installation_query(self):
         reader = self.fixture.package / 'ck-private-reader'
-        reader.write_text('#!/bin/bash\nexit 137\n', encoding='ascii', newline='\n')
+        reader.write_text('#!/usr/bin/env bash\nexit 137\n', encoding='ascii', newline='\n')
         self.fixture.write_hashes()
         original = reader.read_bytes()
         result, output = self.invoke()
@@ -195,7 +195,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
 
     def test_self_check_requires_exact_marker_and_zero_exit(self):
         reader = self.fixture.package / 'ck-private-reader'
-        reader.write_text('#!/bin/bash\nprintf wrong-marker\\n\nexit 0\n', encoding='ascii', newline='\n')
+        reader.write_text('#!/usr/bin/env bash\nprintf wrong-marker\\n\nexit 0\n', encoding='ascii', newline='\n')
         self.fixture.write_hashes()
         result, output = self.invoke()
         self.assertEqual(result.returncode, 1)
@@ -222,7 +222,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
         native = self.fixture.work / 'native-reader'
         shutil.copyfile(reader, native)
         native.chmod(0o755)
-        reader.write_text('#!/bin/bash\nprintf changed >> "$0"\nexec "$CK_TEST_REAL_READER" "$@"\n',
+        reader.write_text('#!/usr/bin/env bash\nprintf changed >> "$0"\nexec "$CK_TEST_REAL_READER" "$@"\n',
                           encoding='ascii', newline='\n')
         self.fixture.write_hashes()
         original = reader.read_bytes()
@@ -275,7 +275,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
         self.assertIsNotNone(timeout)
         marker = fixture.work / 'blocked-preflight'
         stopped = fixture.work / 'supervisor-stopped'
-        rootfs = ('#!/bin/bash\nif [[ $1 == *gurd-current.app ]]; then\n'
+        rootfs = ('#!/usr/bin/env bash\nif [[ $1 == *gurd-current.app ]]; then\n'
                   '  printf started > "$CK_TEST_BLOCKED"\n'
                   '  trap "" INT TERM\n  sleep 10\nfi\nprintf "%s\\n" "$1"\n')
         (fixture.bin / 'rootfs').write_text(rootfs, encoding='utf-8', newline='\n')

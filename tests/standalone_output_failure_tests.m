@@ -104,7 +104,7 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
                 ![capacity[@"state"] isEqual:@"notStarted"] || !report[@"savedAfter"] ||
                 [report[@"processWindow"][@"samples"] count]<minimumSamples ||
                 ![NSFileManager.defaultManager fileExistsAtPath:ready[@"completionMarker"]]) {
-                fputs("FAIL: publication failure after launch must preserve observations and finish partial\n",stderr);return 1;
+                fputs("FAIL: standalone: publication failure after launch must preserve observations and finish partial\n",stderr);return 1;
             }
             return 0;
         }

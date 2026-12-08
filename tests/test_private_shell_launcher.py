@@ -38,7 +38,7 @@ def timeout_wrapper_prefix(executable, *, target=None, self_check=False):
     test = '[[ $self_check == yes ]]' if self_check else '[[ $target == ' + shlex.quote(target or '*') + ' ]]'
     if target is None and not self_check:
         test = '[[ -n $target ]]'
-    return ['#!/bin/bash', 'original=("$@")', 'foreground=()',
+    return ['#!/usr/bin/env bash', 'original=("$@")', 'foreground=()',
             'if [[ $1 == --foreground ]]; then foreground=(--foreground); shift; fi',
             'if [[ $1 == -k ]]; then shift 2; fi', 'shift', 'command=("$@")',
             "target='' output='' self_check=no", 'for ((i=0;i<$#;i++)); do',
@@ -84,7 +84,7 @@ class SupervisorProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='supervisor-job-query-') as temporary:
             runner = Path(temporary) / 'query.sh'
             source = ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh'
-            runner.write_text('#!/bin/bash\nset -euo pipefail\nsource ' + shlex.quote(shell_path(source)) + '\n'
+            runner.write_text('#!/usr/bin/env bash\nset -euo pipefail\nsource ' + shlex.quote(shell_path(source)) + '\n'
                               'trap ":" INT TERM HUP\nset -m\nsleep 10 & owner=$!\n'
                               'bash -c \'sleep 0.1; kill -"$1" -- -"$2"\' signal "$1" "$$" & notifier=$!\n'
                               'set +m\njobs() { command sleep 0.5; builtin jobs "$@"; }\n'
@@ -178,7 +178,7 @@ class SupervisorProtocolTests(unittest.TestCase):
             commands.mkdir()
             # 只替换原子发布边界：真实 owner 已写 ready，并保持组锚点。
             mv = commands / 'mv'
-            mv.write_text('#!/bin/bash\ncase "$CK_PROTOCOL_MODE" in\n'
+            mv.write_text('#!/usr/bin/env bash\ncase "$CK_PROTOCOL_MODE" in\n'
                           'malformed) printf "CK_SUPERVISOR_V1 broken 0\\n" > "$3" ;;\n'
                           'truncated) printf "CK_SUPERVISOR_V1 %s 0" "$PPID" > "$3" ;;\n'
                           'multiple) cat "$2" "$2" > "$3" ;;\n'
@@ -206,7 +206,7 @@ class SupervisorProtocolTests(unittest.TestCase):
                     '        printf "command-reaped code=%s\\n" "$command_code" >> "$work/signal-trace"\n'
                     "        command_pid=''", 1)
             runner = work / 'run.sh'
-            runner.write_text('#!/bin/bash\nset -euo pipefail\n'
+            runner.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
                               'if [[ $CK_PROTOCOL_MODE == without-bashpid ]]; then unset BASHPID; fi\n'
                               'work=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
                               'if [[ $CK_PROTOCOL_MODE == clock-function* ]]; then\n'
@@ -266,13 +266,17 @@ class SupervisorProtocolTests(unittest.TestCase):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
                 if process.poll() is None:
                     process.kill()
-                process.communicate(timeout=5)
+                process_stdout, process_stderr = process.communicate(timeout=5)
                 sentinel.terminate()
                 sentinel.wait(timeout=5)
             self.assertFalse(timed_out, '监督协议异常后无限等待 owner')
             self.assertEqual(process.returncode, 0)
             signal_trace = (work / 'signal-trace').read_text() if (work / 'signal-trace').exists() else ''
-            self.assertEqual((work / 'observed').read_text(), str(expected) + '\n', signal_trace)
+            protocol_evidence = {str(path.relative_to(result)): path.read_text(errors='replace')
+                                 for path in (result / 'installation.tsv', result / 'supervisor/ready',
+                                              result / 'supervisor/complete') if path.is_file()}
+            self.assertEqual((work / 'observed').read_text(), str(expected) + '\n',
+                             (signal_trace, protocol_evidence, process_stdout, process_stderr))
             if mode == 'clock-function-cancel':
                 self.assertEqual((work / 'cancel-observed').read_text(), 'yes')
             if expected == 125:
@@ -332,8 +336,8 @@ class ShellLauncherTests(unittest.TestCase):
         self.bin.mkdir()
         self.calls = self.work / 'calls'
         self.apps = {}
-        registrations = ['#!/bin/bash', 'printf "%s\\n" "$2" >> "$CK_TEST_CALLS"', 'case "$2" in']
-        fields = ['#!/bin/bash', 'case "$3" in']
+        registrations = ['#!/usr/bin/env bash', 'printf "%s\\n" "$2" >> "$CK_TEST_CALLS"', 'case "$2" in']
+        fields = ['#!/usr/bin/env bash', 'case "$3" in']
         for target in BATCH_TARGETS:
             profile = get_profile(target)
             app = self.work / (target + '.app')
@@ -352,7 +356,7 @@ class ShellLauncherTests(unittest.TestCase):
             fields += ['*) exit 9 ;;', 'esac ;;']
         self.program('uicache', '\n'.join(registrations + ['*) exit 9 ;;', 'esac']) + '\n')
         self.program('plutil', '\n'.join(fields + ['*) exit 9 ;;', 'esac']) + '\n')
-        self.program('rootfs', '#!/bin/bash\nprintf "%s\\n" "$1"\n')
+        self.program('rootfs', '#!/usr/bin/env bash\nprintf "%s\\n" "$1"\n')
 
     def program(self, name, text):
         (self.bin / name).write_bytes(text.encode('utf-8'))
@@ -366,7 +370,7 @@ class ShellLauncherTests(unittest.TestCase):
     def control_collectors(self, *, fail_first=False, mutate_first=False):
         # 控制监督器分支；真实解析另由真实入口测试覆盖。
         for target in BATCH_TARGETS:
-            text = '#!/bin/bash\nprintf "control\\n" > "$2/receipt.txt"\n'
+            text = '#!/usr/bin/env bash\nprintf "control\\n" > "$2/receipt.txt"\n'
             if target == BATCH_TARGETS[0] and mutate_first:
                 text += 'printf changed >> "$(dirname -- "$1")/../../Info.plist"\n'
             text += 'exit ' + ('7' if fail_first and target == BATCH_TARGETS[0] else '0') + '\n'
@@ -395,7 +399,7 @@ class ShellLauncherTests(unittest.TestCase):
     def test_actual_archive_sh_entry_reads_current_image_and_keeps_partial(self):
         # 只给京东安装登记；读取器在当前小型真实 Mach-O 中找到三条 own methods。
         jd = self.apps['jd-current']
-        self.program('uicache', '#!/bin/bash\nprintf "%s\\n" "$2" >> "$CK_TEST_CALLS"\n'
+        self.program('uicache', '#!/usr/bin/env bash\nprintf "%s\\n" "$2" >> "$CK_TEST_CALLS"\n'
                      '[[ $2 == com.360buy.jdmobile ]] || exit 7\n'
                      'printf "Path: %s\\n" ' + shlex.quote(shell_path(jd)) + '\n')
         result, output = self.invoke()
@@ -518,7 +522,7 @@ class ShellLauncherTests(unittest.TestCase):
         self.assertIsNotNone(executable)
         marker = self.work / 'blocked-preflight'
         stopped = self.work / 'supervisor-stopped'
-        self.program('rootfs', '#!/bin/bash\nif [[ $1 == *gurd-current.app ]]; then\n'
+        self.program('rootfs', '#!/usr/bin/env bash\nif [[ $1 == *gurd-current.app ]]; then\n'
                      'printf started > "$CK_TEST_BLOCKED"\ntrap "" INT TERM\nsleep 10 &\n'
                      'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\nwait "$sleeper"\n'
                      'printf late > "$CK_TEST_LATE"\nfi\nprintf "%s\\n" "$1"\n')
@@ -645,12 +649,12 @@ class ShellLauncherTests(unittest.TestCase):
     def test_returned_collector_cannot_leave_live_descendants(self):
         self.control_collectors()
         helper = self.work / 'lingering-helper.sh'
-        helper.write_text('#!/bin/bash\ntrap "" INT TERM\nsleep 10 &\n'
+        helper.write_text('#!/usr/bin/env bash\ntrap "" INT TERM\nsleep 10 &\n'
                           'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\n'
                           'wait "$sleeper"\nprintf late > "$CK_TEST_LATE"\n',
                           encoding='utf-8', newline='\n')
         collector = self.package / (BATCH_TARGETS[0] + '.sh')
-        collector.write_text('#!/bin/bash\nbash "$CK_TEST_HELPER" > /dev/null 2>&1 &\n'
+        collector.write_text('#!/usr/bin/env bash\nbash "$CK_TEST_HELPER" > /dev/null 2>&1 &\n'
                              'until [[ -s $CK_TEST_PIDS ]]; do sleep 0.01; done\nexit 7\n',
                              encoding='utf-8', newline='\n')
         self.reseal()
@@ -756,7 +760,7 @@ class ShellLauncherTests(unittest.TestCase):
 
     def test_invalid_plist_scalar_is_rejected_without_echoing_private_tail(self):
         self.control_collectors()
-        self.program('plutil', '#!/bin/bash\nif [[ $2 == CFBundleIdentifier ]]; then\n'
+        self.program('plutil', '#!/usr/bin/env bash\nif [[ $2 == CFBundleIdentifier ]]; then\n'
                      'printf "com.ss.iphone.ugc.Aweme\\nPRIVATE_CANARY\\n"\nelse exit 8; fi\n')
         result, output = self.invoke()
         self.assertEqual(result.returncode, 1)
