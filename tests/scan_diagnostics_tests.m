@@ -397,9 +397,11 @@ static void axs_cachekeeper_scan_test_measurement(NSString *folder) {
 static void axs_cachekeeper_scan_test_nested_rounds(NSString *folder) {
     if(geteuid()==0) {puts("SKIP: nested EACCES fixture requires an unprivileged account");return;}
     NSString *bundle=@"app.swiftgram.ios",*home=[folder stringByAppendingPathComponent:@"synthetic-home"];
-    NSString *child=[home stringByAppendingPathComponent:@"Documents/nested-private-canary"];
+    NSString *child=[home stringByAppendingPathComponent:@"Library/Caches/nested-private-canary"];
     axs_cachekeeper_scan_test_check([NSFileManager.defaultManager createDirectoryAtPath:child withIntermediateDirectories:YES attributes:nil error:nil],@"create nested permission fixture");
     NSURL *url=[NSURL fileURLWithPath:home];
+    NSArray *candidates=axs_cachekeeper_scan_targets(url,@{},NULL);
+    axs_cachekeeper_scan_test_check(candidates.count==1 && [candidates[0][@"path"] isEqual:@"Library/Caches"],@"nested fixture is inside the actual cache candidate");
     AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *identifier) {
         (void)identifier;return @{@"home":url,@"groups":@{}};
     } writer:nil];

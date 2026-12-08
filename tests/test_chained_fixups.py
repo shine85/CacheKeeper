@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -162,8 +163,8 @@ class ChainedTests(unittest.TestCase):
                 script = script.replace('record_count=0', 'record_count='+str(record_start), 1)
             (path / 'read.sh').write_text(script, encoding='utf-8', newline='\n')
             result = _run_process([shutil.which('bash'), '--noprofile', '--norc', '-c',
-                                   'export PATH=/usr/bin:/bin:$PATH; exec bash read.sh image output jd-r4'],
-                                  cwd=path, env=os.environ.copy(), timeout=60)
+                                   HOST_TOOLS_PREFIX + 'exec bash read.sh image output jd-r4'],
+                                  cwd=path, env=shell_environment(), timeout=60)
             return result, (path / 'output/receipt.txt').read_bytes()
 
     def test_real_shell_roundtrip_offset_and_absolute_chains(self):
@@ -220,8 +221,8 @@ class ChainedTests(unittest.TestCase):
             shutil.copyfile(ROOT / 'scripts/device_collection_sources/private-shell-chained.awk', path / 'chain.awk')
             words = struct.unpack('<'+'I'*(len(page)//4), page)
             result = subprocess.run([shutil.which('bash'), '--noprofile', '--norc', '-c',
-                'export PATH=/usr/bin:/bin:$PATH; exec awk -v mode=proof -v plan=plan -v imagebase=0 -v readbase=0 -v pagesize=4096 -v total='+str(len(page))+' -f chain.awk'],
-                input=' '.join(map(str, words)), text=True, capture_output=True, cwd=path, timeout=20)
+                HOST_TOOLS_PREFIX + 'exec awk -v mode=proof -v plan=plan -v imagebase=0 -v readbase=0 -v pagesize=4096 -v total='+str(len(page))+' -f chain.awk'],
+                input=' '.join(map(str, words)), text=True, capture_output=True, cwd=path, env=shell_environment(), timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             return [row.split() for row in result.stdout.splitlines()]
 

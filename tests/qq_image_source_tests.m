@@ -19,6 +19,15 @@ static Class axs_qq_test_class(const char *name) {
 #import "../AxsCacheKeeperImageCache.m"
 
 static void ck(BOOL ok,const char *message) {if (!ok) {fprintf(stderr,"FAIL: qq-source: %s\n",message);exit(1);}}
+static void axs_qq_shape_evidence(id value,SEL first,SEL second,const char *label) {
+ Class cls=object_getClass(value);Dl_info owner={0},one={0},two={0};
+ dladdr((__bridge const void *)cls,&owner);
+ dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)class_getMethodImplementation(cls,first)),&one);
+ if (second) dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)class_getMethodImplementation(cls,second)),&two);
+ fprintf(stderr,"QQ_SHAPE %s class=%s owner=%s first=%s second=%s anchorsEqual=%d\n",label,class_getName(cls),
+  owner.dli_fname ?: "unknown",one.dli_fname ?: "unknown",two.dli_fname ?: "none",
+  axs_cachekeeper_qq_foundation_base==axs_cachekeeper_qq_corefoundation_base);
+}
 static id seenImage,seenKey;
 static NSUInteger writes,clears;
 static BOOL throwClear,failClear;
@@ -227,7 +236,13 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  writes=0;
  NSArray *standardPayload=[NSArray arrayWithObjects:key,data,nil];
  AxsCacheKeeperQQWritePayload standardClassification=AxsCacheKeeperQQWritePayloadUnknown;
- ck(axs_cachekeeper_qq_async_payload(standardPayload,&standardClassification) && standardClassification==AxsCacheKeeperQQWritePayloadNonempty,"fixed upstream two-element Foundation factory has a covered standard shape");
+ BOOL standardAccepted=axs_cachekeeper_qq_async_payload(standardPayload,&standardClassification);
+ if (!standardAccepted || standardClassification!=AxsCacheKeeperQQWritePayloadNonempty) {
+  axs_qq_shape_evidence(standardPayload,@selector(count),@selector(objectAtIndex:),"array");
+  axs_qq_shape_evidence(key,@selector(length),NULL,"key");
+  axs_qq_shape_evidence(data,@selector(length),NULL,"data");
+ }
+ ck(standardAccepted && standardClassification==AxsCacheKeeperQQWritePayloadNonempty,"fixed upstream two-element Foundation factory has a covered standard shape");
  NSInvocationOperation *operation=[[NSInvocationOperation alloc] initWithTarget:one selector:@selector(storeKeyWithDataToDisk:) object:standardPayload];
  [one->input addOperation:operation];[operation waitUntilFinished];ck(writes==0,"prevent blocks real queued disk endpoint");
  NSString *singleKey=@"abcdef0123456789abcdef0123456789ab";

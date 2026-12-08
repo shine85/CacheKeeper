@@ -67,7 +67,7 @@ class LauncherTests(unittest.TestCase):
             executable(tools/'jbroot','#!/bin/sh\nif [ "$1" = / ]; then printf "%s\\n" "$CK_FIXTURE_ROOT"; else printf "%s\\n" "$1"; fi\n')
             executable(tools/'rootfs','#!/bin/sh\nprintf "%s\\n" "$1"\n')
             if sys.platform=='darwin':
-                actual_stat=shutil.which('stat')
+                actual_stat='/usr/bin/stat'
                 executable(tools/'stat',f'#!/bin/sh\n[ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %d:%i ] && [ "$4" = -- ] && [ "$#" = 5 ] || exit 98\nexec "{actual_stat}" -L -f %d:%i "$5"\n')
             actual_ln=shutil.which('ln')
             executable(tools/'ln',f'#!/bin/sh\n[ "$1" = -s ] && [ "$2" = / ] || exit 99\nexec "{actual_ln}" -s "$CK_FIXTURE_ROOT" "$3"\n')
@@ -96,7 +96,7 @@ class LauncherTests(unittest.TestCase):
             executable(tools/'jbroot','#!/bin/sh\nif [ "$1" = / ]; then printf "%s\\n" "$CK_FIXTURE_ROOT"; else printf "%s\\n" "$1"; fi\n')
             executable(tools/'rootfs','#!/bin/sh\nprintf "%s\\n" "$1"\n')
             if sys.platform=='darwin':
-                executable(tools/'stat',f'#!/bin/sh\nexec "{shutil.which("stat")}" -L -f %d:%i "$5"\n')
+                executable(tools/'stat','#!/bin/sh\nexec /usr/bin/stat -L -f %d:%i "$5"\n')
             executable(tools/'ln',f'#!/bin/sh\nexec "{shutil.which("ln")}" -s "$CK_FIXTURE_ROOT" "$3"\n')
             executable(package/'ckverify','#!/bin/sh\necho must-not-run-in-shell >&2\nexit 99\n')
             executable(package/'ckdiagnose','#!/bin/sh\n[ "$6" = --verify-tool ] && [ "$7" = "' + str(package/'ckverify') + '" ] || exit 91\nprintf \'{"state":"preparing"}\\n{"state":"started"}\\n\'\n')

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 
 from test_private_dynamic_reader import BASE, dynamic_fixture
 from native_test_batch import _run_process
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 from private_shell_fixture import CANARY, GURD_SIZES, gurd_scale_fixture
 from device_collection_sources.technical_macho import parse_layout
 from private_dynamic_profiles import get_profile
@@ -54,9 +55,9 @@ class ShellReaderTests(unittest.TestCase):
         begin = time.monotonic()
         result = _run_process(
             [bash, '--noprofile', '--norc', '-c',
-             'export PATH=/usr/bin:/bin:$PATH; exec bash collect.sh image output "$1"',
+             HOST_TOOLS_PREFIX + 'exec bash collect.sh image output "$1"',
              'shell-reader-test', profile],
-            cwd=work, env=os.environ.copy(), timeout=180)
+            cwd=work, env=shell_environment(), timeout=180)
         elapsed = time.monotonic() - begin
         receipt = output / 'receipt.txt'
         self.assertTrue(receipt.is_file(), result.stderr)

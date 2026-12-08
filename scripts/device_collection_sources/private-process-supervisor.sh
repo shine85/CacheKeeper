@@ -39,11 +39,10 @@ ck_supervisor_main() {
         while :; do
             waited=$epoch
             if builtin wait "$command_pid"; then command_code=0; else command_code=$?; fi
+            # wait 被信号中断必为 >128；已取得普通退出码后不再查询/回收同一 job。
+            ((command_code>128)) || break
             ((epoch!=waited)) || break
-            if ! ck_job_is_active "$command_pid"; then
-                if builtin wait "$command_pid"; then command_code=0; else command_code=$?; fi
-                break
-            fi
+            # 直接重入 wait；旧 Bash 的 jobs 查询会丢弃刚结束 job 的可等待状态。
         done
         command_pid=''
     else
@@ -113,11 +112,8 @@ wait_supervisor() {
     while :; do
         wait_epoch=$interrupt_epoch
         if wait "$active_pid"; then physical=0; else physical=$?; fi
+        ((physical>128)) || break
         ((interrupt_epoch!=wait_epoch)) || break
-        if ! ck_job_is_active "$active_pid"; then
-            if wait "$active_pid"; then physical=0; else physical=$?; fi
-            break
-        fi
     done
     supervisor_code=125
     if ((valid==1 && physical==137)); then supervisor_code=$((10#$command_code)); fi

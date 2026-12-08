@@ -95,7 +95,8 @@ static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_shape(id sample,SEL first
 static void axs_cachekeeper_qq_prepare_payload_shapes(void) {
  static dispatch_once_t once;dispatch_once(&once,^{
   Dl_info foundation={0},core={0};
-  if (!dladdr((__bridge const void *)NSArray.class,&foundation) || !dladdr((const void *)CFArrayGetCount,&core)) return;
+  // 用框架导出符号确定归属；桥接集合类不承诺定义在 Foundation 镜像中。
+  if (!dladdr((const void *)&NSFoundationVersionNumber,&foundation) || !dladdr((const void *)CFArrayGetCount,&core)) return;
   axs_cachekeeper_qq_foundation_base=foundation.dli_fbase;axs_cachekeeper_qq_corefoundation_base=core.dli_fbase;
   // Mirror both fixed upstream immutable array factories. Samples
   // belong to us; no payload object is asked to describe or classify itself.

@@ -84,7 +84,8 @@ def observe_candidate(green, base, detach):
     save(config, {mi: {'enabled': False}})
     name = 'ck' + uuid.uuid4().hex[:9]
     host_binary = base / name
-    shutil.copy2('/bin/sleep', host_binary)
+    # 只需自有可执行副本，不能复制 macOS 系统文件的受保护 flags。
+    shutil.copy('/bin/sleep', host_binary)
     host = subprocess.Popen([str(host_binary), '22'])
     reader, writer = os.pipe()
     child = None

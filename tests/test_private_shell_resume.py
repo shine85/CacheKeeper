@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
 from native_test_batch import _run_process
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 from test_private_shell_receipt import shell_fixture, raw
 from test_private_shell_launcher import shell_path
 import private_contract_candidate as fixed
@@ -64,8 +65,8 @@ class ResumeTests(unittest.TestCase):
             (utilities / name).write_text(text, encoding='utf-8', newline='\n')
         (work / 'collect.sh').write_text(fixed.script_for(recipe), encoding='utf-8', newline='\n')
         return _run_process([shutil.which('bash'), '--noprofile', '--norc', '-c',
-              'chmod +x bin/*; export PATH="$PWD/bin:/usr/bin:/bin:$PATH"; exec bash collect.sh'],
-              cwd=work, env=os.environ.copy(), timeout=60)
+              HOST_TOOLS_PREFIX + 'chmod +x bin/*; export PATH="$PWD/bin:$PATH"; exec bash collect.sh'],
+              cwd=work, env=shell_environment(), timeout=60)
 
     def test_real_fixed_reader_only_collects_missing_bodies_and_merges_verified_bytes(self):
         baseline, full, expected = source_fixture()
@@ -153,8 +154,8 @@ class ResumeTests(unittest.TestCase):
             with zipfile.ZipFile(built['archive']) as archive:
                 archive.extractall(package)
             process = _run_process([shutil.which('bash'), '--noprofile', '--norc', '-c',
-                'chmod +x bin/*; export PATH="$PWD/bin:/usr/bin:/bin:$PATH"; exec sh "from zip/run.sh"'],
-                cwd=work, env=os.environ.copy(), timeout=60)
+                HOST_TOOLS_PREFIX + 'chmod +x bin/*; export PATH="$PWD/bin:$PATH"; exec sh "from zip/run.sh"'],
+                cwd=work, env=shell_environment(), timeout=60)
             self.assertEqual(process.returncode, 0, process.stderr+process.stdout)
             folders = list(package.glob('result-*')); self.assertEqual(len(folders), 1)
             directory = folders[0] / 'qq-current'

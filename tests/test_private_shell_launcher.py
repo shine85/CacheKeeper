@@ -18,6 +18,7 @@ import unittest
 import zipfile
 
 from native_test_batch import _run_process
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -63,12 +64,12 @@ class SupervisorProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='timer-direct-control-') as temporary:
             marker = shell_path(Path(temporary) / 'worker-pid')
             direct = _run_process([shell, '--noprofile', '--norc', '-c',
-                'export PATH="/usr/bin:/bin:$PATH"; set -m; '
+                HOST_TOOLS_PREFIX + 'set -m; '
                 'command timeout --foreground -k 1.5 1 bash -c \'trap "exit 143" TERM; '
                 'printf "%s\\n" "$$" > "$1"; while :; do command sleep 0.05; done\' worker "$1" & timer=$!; '
                 'set +m; until [[ -s $1 ]]; do command sleep 0.01; done; '
                 'kill -TERM "$timer"; wait "$timer"', 'direct-timer', marker],
-                cwd=ROOT, env=os.environ.copy(), timeout=6)
+                cwd=ROOT, env=shell_environment(), timeout=6)
             self.assertNotEqual(direct.returncode, 0, direct.stdout + direct.stderr)
         for mode in ('clock-function', 'clock-function-cancel'):
             with self.subTest(mode=mode):
@@ -158,8 +159,8 @@ class SupervisorProtocolTests(unittest.TestCase):
     def test_real_timeout_kill_after_preserves_command_status(self):
         shell = shutil.which('bash')
         direct = _run_process([shell, '--noprofile', '--norc', '-c',
-                               'export PATH="/usr/bin:/bin:$PATH"; timeout --foreground -k 1.5 1 bash -c \'trap "" TERM; while :; do :; done\''],
-                              cwd=ROOT, env=os.environ.copy(), timeout=6)
+                               HOST_TOOLS_PREFIX + 'timeout --foreground -k 1.5 1 bash -c \'trap "" TERM; while :; do :; done\''],
+                               cwd=ROOT, env=shell_environment(), timeout=6)
         self.assertIn(direct.returncode, (124, 137), direct.stdout + direct.stderr)
         self.check_protocol_failure('kill-after', expected=direct.returncode)
 
@@ -233,10 +234,10 @@ class SupervisorProtocolTests(unittest.TestCase):
                               'if [[ $CK_PROTOCOL_MODE == clock-function-cancel && -n $cancel_clock && $interrupted == 143 ]]; then printf yes > "$work/cancel-observed"; fi\n'
                               'printf "%s\\n" "$supervisor_cleanup_confirmed" > "$work/cleanup-confirmed"\n',
                               encoding='utf-8', newline='\n')
-            environment = dict(os.environ, CK_PROTOCOL_MODE=mode)
+            environment = dict(shell_environment(), CK_PROTOCOL_MODE=mode)
             environment['CK_PROTOCOL_BIN'] = shell_path(commands)
             process = subprocess.Popen([shell, '--noprofile', '--norc', '-c',
-                                        'export PATH="$CK_PROTOCOL_BIN:/usr/bin:/bin:$PATH"; exec bash "$1"',
+                                        HOST_TOOLS_PREFIX + 'export PATH="$CK_PROTOCOL_BIN:$PATH"; exec bash "$1"',
                                         'protocol-test', shell_path(runner)],
                                        env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             sentinel = subprocess.Popen([shell, '--noprofile', '--norc', '-c', 'sleep 20'],
@@ -374,7 +375,7 @@ class ShellLauncherTests(unittest.TestCase):
 
     def invoke(self, env=None):
         before = set(self.package.glob('result-*'))
-        variables = dict(os.environ, CK_TEST_BIN=shell_path(self.bin), CK_TEST_CALLS=shell_path(self.calls),
+        variables = dict(shell_environment(), CK_TEST_BIN=shell_path(self.bin), CK_TEST_CALLS=shell_path(self.calls),
                          CK_TEST_RUN=shell_path(self.package / 'run.sh'),
                          CK_TEST_ROOT_LOG=shell_path(self.work / 'group-root.log'))
         variables.update(env or {})
@@ -382,7 +383,7 @@ class ShellLauncherTests(unittest.TestCase):
                   'set +m; wait "$batch"; code=$?; cat "$CK_TEST_ROOT_LOG"; exit "$code"'
                   if variables.get('CK_TEST_GROUP_SIGNAL') == 'yes' else 'exec sh "$CK_TEST_RUN"')
         result = _run_process([self.shell, '--noprofile', '--norc', '-c',
-                               'chmod +x "$CK_TEST_BIN"/*; export PATH="$CK_TEST_BIN:/usr/bin:/bin:$PATH"; ' + launch],
+                               HOST_TOOLS_PREFIX + 'chmod +x "$CK_TEST_BIN"/*; export PATH="$CK_TEST_BIN:$PATH"; ' + launch],
                               cwd=self.work, env=variables,
                               timeout=20 if variables.get('CK_TEST_GROUP_SIGNAL') == 'yes' else 120)
         created = set(self.package.glob('result-*')) - before

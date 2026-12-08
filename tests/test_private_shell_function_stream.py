@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 import base64
 import hashlib
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -49,10 +50,10 @@ class FunctionStreamTests(unittest.TestCase):
             (work / 'table').write_bytes(table)
             shutil.copyfile(ROOT / 'scripts/device_collection_sources/private-shell-scan.awk', work / 'scan.awk')
             result = subprocess.run([shutil.which('bash'), '--noprofile', '--norc', '-c',
-                'export PATH=/usr/bin:/bin:$PATH; set -o pipefail; od -An -v -tu4 table | '
+                HOST_TOOLS_PREFIX + 'set -o pipefail; od -An -v -tu4 table | '
                 'awk -v mode=functions -v want=4294967300 -v base=4294967296 '
                 f'-v textend={BASE+COUNT*4+8} -v total={len(table)} -f scan.awk'],
-                cwd=work, env=os.environ.copy(), text=True, capture_output=True, timeout=60)
+                cwd=work, env=shell_environment(), text=True, capture_output=True, timeout=60)
         return result
 
     def test_real_awk_accepts_dense_table_and_emits_only_wanted_successor(self):

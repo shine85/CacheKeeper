@@ -117,7 +117,7 @@ static void probeReceiptIO(AxsCacheKeeperImageCache *engine,SDImageCache *owner)
 static void probeTerminalReceipt(AxsCacheKeeperImageCache *engine,SDImageCache *owner) {
     dispatch_sync(engine.work,^{});probePump(.05);dispatch_sync(engine.work,^{});
     NSString *path=[[probeFolder stringByAppendingPathComponent:@"Status"] stringByAppendingPathComponent:[probeBundle stringByAppendingString:@".imagecache.plist"]];
-    NSString *stock=[owner.diskCachePath stringByAppendingPathComponent:@"terminal-stock"];
+    NSString *stock=[owner.diskCachePath stringByAppendingPathComponent:@"0123456789abcdef0123456789abcdef"];
     axs_cachekeeper_runtime_require([[@"actual cache stock" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:stock atomically:YES],"terminal publication fixture has actual SDK stock");
     dispatch_semaphore_t sdkHeld=dispatch_semaphore_create(0),sdkRelease=dispatch_semaphore_create(0);
     dispatch_semaphore_t terminalEntered=dispatch_semaphore_create(0),terminalRelease=dispatch_semaphore_create(0);
@@ -142,7 +142,15 @@ static void probeTerminalReceipt(AxsCacheKeeperImageCache *engine,SDImageCache *
     NSDictionary *pending=[NSDictionary dictionaryWithContentsOfFile:path];
     axs_cachekeeper_runtime_require(probeBegins==begun+1 && probeEnds==ended && [pending[@"pending"] unsignedIntegerValue]==1,"pending SDK action is persisted before preparation completion is delivered");
     dispatch_semaphore_signal(sdkRelease);
-    axs_cachekeeper_runtime_require(dispatch_semaphore_wait(terminalEntered,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))==0,"completed SDK action reaches terminal publication before disk write");
+    long terminalWait=dispatch_semaphore_wait(terminalEntered,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC));
+    if (terminalWait) {
+        NSDictionary *receipt=engine.receipt;
+        fprintf(stderr,"TERMINAL_FIXTURE state=%s reason=%s pending=%lu completed=%lu clears=%u\n",
+            [receipt[@"state"] UTF8String],[receipt[@"reason"] UTF8String],
+            (unsigned long)[receipt[@"pending"] unsignedIntegerValue],
+            (unsigned long)[receipt[@"apiCompleted"] unsignedIntegerValue],atomic_load(&axs_cachekeeper_runtime_clears));
+    }
+    axs_cachekeeper_runtime_require(terminalWait==0,"completed SDK action reaches terminal publication before disk write");
     axs_cachekeeper_runtime_require([NSFileManager.defaultManager fileExistsAtPath:stock] && atomic_load(&axs_cachekeeper_runtime_clears)==1,"established no-op SDK fixture completed with actual residual stock before terminal persistence");
     probePump(.1);
     axs_cachekeeper_runtime_require(probeEnds==ended,"background task survives older notices until terminal receipt publication finishes");

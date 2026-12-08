@@ -286,13 +286,15 @@ class DynamicLauncherTests(unittest.TestCase):
             '  printf "%s%s\\n" "$CK_TEST_NATIVE_BASE" "${1#"$CK_TEST_NATIVE_ALIAS"}"\n'
             'else printf "%s\\n" "$1"; fi\n', encoding='utf-8', newline='\n')
         # 只在本地拦截 timeout 的 native 分支记录参数，再运行同一个真实二进制。
+        real_timeout = shutil.which('timeout', path=str(Path(self.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
+        self.assertIsNotNone(real_timeout)
         (self.bin / 'timeout').write_text(
             '#!/bin/bash\n'
             'if [[ $1 == -k ]]; then\n'
             '  shift 3\n'
             '  printf "%s\\n%s\\n" "$2" "$3" > "$CK_TEST_NATIVE_ARGS"\n'
             '  exec "$@"\n'
-            'fi\nexec /usr/bin/timeout "$@"\n', encoding='utf-8', newline='\n')
+            'fi\nexec ' + shlex.quote(_shell_path(Path(real_timeout))) + ' "$@"\n', encoding='utf-8', newline='\n')
         arguments = self.work / 'native-arguments.txt'
         env = {'CK_TEST_NATIVE_BASE': _shell_path(self.work),
                'CK_TEST_NATIVE_ALIAS': _shell_path(alias),

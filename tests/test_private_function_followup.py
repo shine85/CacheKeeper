@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'tests')]
 from native_test_batch import _run_process
+from host_shell_environment import HOST_TOOLS_PREFIX, shell_environment
 from test_private_shell_receipt import shell_fixture, raw
 from test_private_shell_launcher import shell_path
 import private_contract_candidate as fixed
@@ -56,8 +57,8 @@ class FunctionFollowupTests(unittest.TestCase):
             (utilities / name).write_text(text, encoding='ascii', newline='\n')
         (work / 'collect.sh').write_text(fixed.script_for(recipe), encoding='utf-8', newline='\n')
         return _run_process([shutil.which('bash'), '--noprofile', '--norc', '-c',
-            'chmod +x bin/*; export PATH="$PWD/bin:/usr/bin:/bin:$PATH"; exec bash collect.sh'],
-            cwd=work, env=os.environ.copy() | (environment or {}), timeout=60)
+            HOST_TOOLS_PREFIX + 'chmod +x bin/*; export PATH="$PWD/bin:$PATH"; exec bash collect.sh'],
+            cwd=work, env=shell_environment() | (environment or {}), timeout=60)
 
     def missing_body(self):
         offset = self.methods[0]['offset']
