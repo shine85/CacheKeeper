@@ -177,6 +177,21 @@ class SupervisorProtocolTests(unittest.TestCase):
                           encoding='utf-8', newline='\n')
             mv.chmod(0o755)
             source = (ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh').read_text(encoding='utf-8')
+            if mode == 'clock-function-cancel':
+                # 失败时保留同一次判定的事实，不用第二次 jobs 查询推测前一次状态。
+                source = source.replace('    [[ $owned ==',
+                    '    printf "job-check pid=%s target=%s owned=%q\\n" "$$" "$1" "$owned" >> "$work/signal-trace"\n'
+                    '    [[ $owned ==', 1)
+                source = source.replace('        pending=1',
+                    '        printf "owner-signal pid=%s command=%s\\n" "$$" "$command_pid" >> "$work/signal-trace"\n'
+                    '        pending=1', 1)
+                source = source.replace('kill -"$signal" "$pid" 2>/dev/null || :;',
+                    'if kill -"$signal" "$pid" 2>/dev/null; then '
+                    'printf "signal-sent target=%s\\n" "$pid" >> "$work/signal-trace"; else '
+                    'printf "signal-failed target=%s code=%s\\n" "$pid" "$?" >> "$work/signal-trace"; fi;', 1)
+                source = source.replace("        command_pid=''",
+                    '        printf "command-reaped code=%s\\n" "$command_code" >> "$work/signal-trace"\n'
+                    "        command_pid=''", 1)
             runner = work / 'run.sh'
             runner.write_text('#!/bin/bash\nset -euo pipefail\n'
                               'if [[ $CK_PROTOCOL_MODE == without-bashpid ]]; then unset BASHPID; fi\n'
@@ -191,7 +206,7 @@ class SupervisorProtocolTests(unittest.TestCase):
                               'if [[ $CK_PROTOCOL_MODE == cancel ]]; then sleep 0.1; fi\nfi\n' + source +
                               '\nresult="$work/result-12345678/probe"\ninterrupted=0 interrupt_epoch=0 active_pid=\n'
                               'printf "%s\\n" "$$" > "$work/root-pid"\n'
-                              "trap 'interrupted=143; interrupt_epoch=$((interrupt_epoch+1)); if [[ -n $active_pid ]]; then kill -TERM $active_pid 2>/dev/null || :; fi' TERM\n"
+                              "trap 'interrupted=143; interrupt_epoch=$((interrupt_epoch+1)); printf \"root-signal owner=%s\\n\" \"$active_pid\" >> \"$work/signal-trace\"; if [[ -n $active_pid ]]; then kill -TERM $active_pid 2>/dev/null || :; fi' TERM\n"
                               'if [[ $CK_PROTOCOL_MODE == cancel ]]; then root=$$; (sleep 0.02; kill -TERM "$root") & fi\n'
                               'if [[ $CK_PROTOCOL_MODE == clock-function-cancel ]]; then root=$$; '
                               '(until [[ -s $work/worker-pid ]]; do command sleep 0.01; done; kill -TERM "$root") & fi\n'
@@ -243,7 +258,8 @@ class SupervisorProtocolTests(unittest.TestCase):
                 sentinel.wait(timeout=5)
             self.assertFalse(timed_out, '监督协议异常后无限等待 owner')
             self.assertEqual(process.returncode, 0)
-            self.assertEqual((work / 'observed').read_text(), str(expected) + '\n')
+            signal_trace = (work / 'signal-trace').read_text() if (work / 'signal-trace').exists() else ''
+            self.assertEqual((work / 'observed').read_text(), str(expected) + '\n', signal_trace)
             if mode == 'clock-function-cancel':
                 self.assertEqual((work / 'cancel-observed').read_text(), 'yes')
             if expected == 125:
