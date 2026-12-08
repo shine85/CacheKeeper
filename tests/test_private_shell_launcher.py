@@ -58,9 +58,21 @@ PR_GET_CHILD_SUBREAPER = 37
 
 class SupervisorProtocolTests(unittest.TestCase):
     def test_timer_cleanup_cannot_leave_function_wrapper_children(self):
+        shell = shutil.which('bash')
+        self.assertIsNotNone(shell)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='timer-direct-control-') as temporary:
+            marker = shell_path(Path(temporary) / 'worker-pid')
+            direct = _run_process([shell, '--noprofile', '--norc', '-c',
+                'export PATH="/usr/bin:/bin:$PATH"; set -m; '
+                'command timeout --foreground -k 1.5 1 bash -c \'trap "exit 143" TERM; '
+                'printf "%s\\n" "$$" > "$1"; while :; do command sleep 0.05; done\' worker "$1" & timer=$!; '
+                'set +m; until [[ -s $1 ]]; do command sleep 0.01; done; '
+                'kill -TERM "$timer"; wait "$timer"', 'direct-timer', marker],
+                cwd=ROOT, env=os.environ.copy(), timeout=6)
+            self.assertNotEqual(direct.returncode, 0, direct.stdout + direct.stderr)
         for mode in ('clock-function', 'clock-function-cancel'):
             with self.subTest(mode=mode):
-                self.check_protocol_failure(mode, expected=0 if mode == 'clock-function' else 143)
+                self.check_protocol_failure(mode, expected=0 if mode == 'clock-function' else direct.returncode)
 
     def test_command_status_does_not_require_bash4_pid_variable(self):
         self.check_protocol_failure('without-bashpid', expected=0)
