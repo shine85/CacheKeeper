@@ -65,8 +65,7 @@ static BOOL axs_cachekeeper_qq_installed;
 static atomic_bool axs_cachekeeper_qq_ready;
 static atomic_ulong axs_cachekeeper_qq_generation;
 static AxsCacheKeeperQQObservationResult (^axs_cachekeeper_qq_observer)(id);
-static BOOL (^axs_cachekeeper_qq_restricted)(id);
-static void (^axs_cachekeeper_qq_uncovered)(id,unsigned);
+static void (^axs_cachekeeper_qq_forwarded)(id,unsigned,AxsCacheKeeperQQWritePayload);
 static BOOL (^axs_cachekeeper_qq_blocked)(id,unsigned,AxsCacheKeeperQQWritePayload);
 static id (^axs_cachekeeper_qq_before_clear)(id);
 static void (^axs_cachekeeper_qq_after_clear)(id,id,BOOL);
@@ -190,7 +189,8 @@ static AxsCacheKeeperQQImageRoot *axs_cachekeeper_qq_owner_gate(id owner) {
 }
 static void axs_cachekeeper_qq_sync(id owner,SEL selector,id image,id key) {
  axs_cachekeeper_qq_observe(owner);AxsCacheKeeperQQImageRoot *gate=axs_cachekeeper_qq_owner_gate(owner);[gate enter];
- @try {if (!image || !key || !gate || !axs_cachekeeper_qq_blocked || !axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadNonempty))
+ // The image is encoded inside the original call; its pointer does not prove byte length.
+ @try {if (!image || !key || !gate || !axs_cachekeeper_qq_blocked || !axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadUnknown))
   ((void (*)(id,SEL,id,id))axs_cachekeeper_qq_original[9])(owner,selector,image,key);
  } @finally {[gate leave];}
 }
@@ -214,16 +214,16 @@ static void axs_cachekeeper_qq_store(id owner,SEL selector,id values) {
  axs_cachekeeper_qq_observe(owner);AxsCacheKeeperQQImageRoot *gate=axs_cachekeeper_qq_owner_gate(owner);[gate enter];
  // Preserve malformed/empty calls and their original exception behavior.
  @try {
-  BOOL restricting=gate && axs_cachekeeper_qq_restricted && axs_cachekeeper_qq_restricted(owner);
-  if (!restricting) {
-   if (axs_cachekeeper_qq_uncovered) axs_cachekeeper_qq_uncovered(owner,1);
-   ((void (*)(id,SEL,id))axs_cachekeeper_qq_original[8])(owner,selector,values);return;
-  }
   AxsCacheKeeperQQWritePayload payload=AxsCacheKeeperQQWritePayloadUnknown;
   BOOL supported=axs_cachekeeper_qq_async_payload(values,&payload);
-  if (!supported && axs_cachekeeper_qq_uncovered) axs_cachekeeper_qq_uncovered(owner,1);
-  if (!supported || !gate || !axs_cachekeeper_qq_blocked || !axs_cachekeeper_qq_blocked(owner,1,payload))
-   ((void (*)(id,SEL,id))axs_cachekeeper_qq_original[8])(owner,selector,values);
+  if (supported && gate && axs_cachekeeper_qq_blocked) {
+   // One callback owns both the policy decision and its epoch. Once allowed,
+   // later refreshes cannot retroactively block or reclassify this invocation.
+   if (axs_cachekeeper_qq_blocked(owner,1,payload)) return;
+  } else if (axs_cachekeeper_qq_forwarded) {
+   axs_cachekeeper_qq_forwarded(owner,1,AxsCacheKeeperQQWritePayloadUnknown);
+  }
+  ((void (*)(id,SEL,id))axs_cachekeeper_qq_original[8])(owner,selector,values);
  } @finally {[gate leave];}
 }
 static void axs_cachekeeper_qq_clear(id owner,SEL selector) {
@@ -305,10 +305,10 @@ static void axs_cachekeeper_qq_clear(id owner,SEL selector) {
  }
  return YES;
 }
-+ (void)installWithObserver:(AxsCacheKeeperQQObservationResult (^)(id))observer restricted:(BOOL (^)(id))restricted uncoveredWrite:(void (^)(id,unsigned))uncovered blockedWrite:(BOOL (^)(id,unsigned,AxsCacheKeeperQQWritePayload))blocked beforeClear:(id (^)(id))beforeClear afterClear:(void (^)(id,id,BOOL))afterClear {
++ (void)installWithObserver:(AxsCacheKeeperQQObservationResult (^)(id))observer forwardedWrite:(void (^)(id,unsigned,AxsCacheKeeperQQWritePayload))forwarded blockedWrite:(BOOL (^)(id,unsigned,AxsCacheKeeperQQWritePayload))blocked beforeClear:(id (^)(id))beforeClear afterClear:(void (^)(id,id,BOOL))afterClear {
  axs_cachekeeper_qq_prepare_payload_shapes();
  axs_cachekeeper_qq_observer=[observer copy];axs_cachekeeper_qq_blocked=[blocked copy];
- axs_cachekeeper_qq_restricted=[restricted copy];axs_cachekeeper_qq_uncovered=[uncovered copy];
+ axs_cachekeeper_qq_forwarded=[forwarded copy];
  axs_cachekeeper_qq_before_clear=[beforeClear copy];
  axs_cachekeeper_qq_after_clear=[afterClear copy];
  if (axs_cachekeeper_qq_installed) return;
@@ -339,6 +339,12 @@ static void axs_cachekeeper_qq_clear(id owner,SEL selector) {
 }
 + (BOOL)owner:(id)owner matchesBinding:(NSDictionary *)binding {
  return [self methodsUnchanged] && [self owner:owner hasBindingStructure:binding];
+}
++ (BOOL)owner:(id)owner matchesForwardingBinding:(NSDictionary *)binding {
+ if (![self methodsUnchanged] || !binding || object_getClass(owner)!=axs_cachekeeper_qq_class) return NO;
+ return object_getIvar(owner,axs_cachekeeper_qq_root_ivar)==binding[@"path"] &&
+  object_getIvar(owner,axs_cachekeeper_qq_in_ivar)==binding[@"input"] &&
+  object_getIvar(owner,axs_cachekeeper_qq_out_ivar)==binding[@"output"];
 }
 + (BOOL)owner:(id)owner hasBindingStructure:(NSDictionary *)binding {
  if (!binding || object_getClass(owner)!=axs_cachekeeper_qq_class) return NO;

@@ -33,7 +33,6 @@ static NSString *const AxsCacheKeeperMiHome=@"com.xiaomi.mihome";
 static NSArray *AxsCacheKeeperDiagnoseProcessTargets(void) {
     return [AxsCacheKeeperDiagnoseTargets() arrayByAddingObject:AxsCacheKeeperMiHome];
 }
-static NSDictionary *AxsCacheKeeperDiagnoseError(NSString *state,NSInteger code) {return @{@"state":state,@"errorCode":@(code)};}
 static BOOL AxsCacheKeeperDiagnoseFail(NSError **error,int code) {if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:code ?: EIO userInfo:nil];return NO;}
 static id AxsCacheKeeperDiagnoseJSON(id value,NSUInteger depth) {
     if(depth>32)return NSNull.null;

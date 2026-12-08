@@ -511,7 +511,7 @@ static BOOL AxsCacheKeeperImageInstanceUnchanged(AxsCacheKeeperImageBinding *bin
     binding.admissionReason=reason ? AxsCacheKeeperImageReasonParse(reason.UTF8String) : AxsCacheKeeperImageReasonNone;
     return !reason;
 }
-static BOOL AxsCacheKeeperImageBlocksWriteClassified(id disk,unsigned writer,unsigned payload) {
+static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned payload,BOOL mayBlock) {
     BOOL nonempty=payload==2;
     AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(disk,AxsCacheKeeperImageBindingKey);
     if (!binding) return NO;
@@ -522,14 +522,14 @@ static BOOL AxsCacheKeeperImageBlocksWriteClassified(id disk,unsigned writer,uns
     }
     __attribute__((objc_precise_lifetime)) id owner=nonempty && traceOwner ? binding.owner : nil;
     BOOL valid=NO;
-    if (restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
+    if (mayBlock && restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
         [engine requestDiscoveryRefresh];
-    else if (restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
+    else if (mayBlock && restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
     // A disk may outlive or be detached from its owner. Read only the admitted
     // in-memory disk getter; keep its receiver alive through the counting decision.
     BOOL sameDisk=owner && valid;
-    if (owner && !restricted && binding.contract==AxsCacheKeeperImageContractQQMusic)
-        sameDisk=[AxsCacheKeeperQQImageSource owner:owner matchesBinding:binding.qqBinding];
+    if (owner && (!mayBlock || !restricted) && binding.contract==AxsCacheKeeperImageContractQQMusic)
+        sameDisk=[AxsCacheKeeperQQImageSource owner:owner matchesForwardingBinding:binding.qqBinding];
     if (owner && !restricted && object_getClass(owner)==axs_cachekeeper_image_class && axs_cachekeeper_image_owner_disk_getter) {
         SEL getter=sel_registerName("diskCache");
         if (class_getMethodImplementation(object_getClass(owner),getter)==axs_cachekeeper_image_owner_disk_getter)
@@ -539,31 +539,26 @@ static BOOL AxsCacheKeeperImageBlocksWriteClassified(id disk,unsigned writer,uns
     // identity gates ran. Never use those old checks to block under a new epoch.
     @synchronized(binding) {
         BOOL sameEpoch=binding.writeEpoch==epoch;
-        BOOL blocked=valid && binding.restricted && sameEpoch;
+        BOOL blocked=mayBlock && valid && binding.restricted && sameEpoch;
         if (blocked && binding.blockedWrites<AXS_CACHEKEEPER_WRITE_MAX) binding.blockedWrites++;
         AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
         if (engine && binding.disk==disk && ledger) @synchronized(ledger) {
             uint64_t number=sameDisk && sameEpoch && binding.traceWriteOwner && !binding.invalidated &&
-                (!restricted || valid) ? binding.operationOwner : 0;
+                (!mayBlock || !restricted || valid) ? binding.operationOwner : 0;
             axs_cachekeeper_write_observe_classified(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number);
         }
         return blocked;
     }
 }
+static BOOL AxsCacheKeeperImageBlocksWriteClassified(id disk,unsigned writer,unsigned payload) {
+    return AxsCacheKeeperImageWriteClassified(disk,writer,payload,YES);
+}
 static BOOL AxsCacheKeeperImageBlocksWrite(id disk,unsigned writer,BOOL nonempty) {
     return AxsCacheKeeperImageBlocksWriteClassified(disk,writer,nonempty ? 2 : 1);
 }
-static BOOL AxsCacheKeeperQQRestrictionActive(id owner) {
-    AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey);
-    BOOL restricted;@synchronized(binding) {restricted=binding.restricted && !binding.invalidated;}
-    return restricted && [AxsCacheKeeperQQImageSource owner:owner matchesBinding:binding.qqBinding];
-}
-static void AxsCacheKeeperQQForwardUnclassified(id owner,unsigned writer) {
-    AxsCacheKeeperImageBinding *binding=objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey);
-    AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
-    @synchronized(binding) {if (ledger) @synchronized(ledger) {
-        axs_cachekeeper_write_observe(&ledger->observation,binding.writeEpoch,writer,false);
-    }}
+static void AxsCacheKeeperQQForwardClassified(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {
+    // This call was already selected for forwarding; a policy race cannot revoke it.
+    (void)AxsCacheKeeperImageWriteClassified(owner,writer,(unsigned)payload,NO);
 }
 static void AxsCacheKeeperImageSetData(id disk,SEL selector,id data,id key) {
     IMP original;@synchronized(AxsCacheKeeperImageCache.class) {original=axs_cachekeeper_image_data_original;}
@@ -900,8 +895,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
                 if (objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey)) return AxsCacheKeeperQQObservationRegistered;
                 if (engine.capacityExceeded || object_getClass(owner)!=axs_cachekeeper_image_class) return AxsCacheKeeperQQObservationRejected;
                 return AxsCacheKeeperQQObservationRetry;
-            } restricted:^BOOL(id owner) {return AxsCacheKeeperQQRestrictionActive(owner);}
-              uncoveredWrite:^(id owner,unsigned writer) {AxsCacheKeeperQQForwardUnclassified(owner,writer);}
+            } forwardedWrite:^(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {AxsCacheKeeperQQForwardClassified(owner,writer,payload);}
               blockedWrite:^BOOL(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {return AxsCacheKeeperImageBlocksWriteClassified(owner,writer,(unsigned)payload);}
               beforeClear:^id(id owner) {
                 return AxsCacheKeeperQQBeforeNaturalClear(objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey),owner);

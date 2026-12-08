@@ -6,6 +6,7 @@ static NSString *axs_qq_fixture_home;
 static NSString *axs_qq_test_home(void) {return axs_qq_fixture_home;}
 static BOOL axs_qq_diagnostic_lookup;
 static Class axs_qq_diagnostic_owner;
+static BOOL axs_qq_test_restricted(id owner);
 static Class axs_qq_test_class(const char *name) {
  if (axs_qq_diagnostic_lookup && !strcmp(name,"SDImageCache")) return axs_qq_diagnostic_owner;
  return objc_getClass(name);
@@ -17,6 +18,9 @@ static Class axs_qq_test_class(const char *name) {
 #undef NSHomeDirectory
 #import "../AxsCacheKeeperImageDiscovery.h"
 #import "../AxsCacheKeeperImageCache.m"
+static BOOL axs_qq_test_restricted(id owner) {
+ return ((AxsCacheKeeperImageBinding *)objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey)).restricted;
+}
 
 static void ck(BOOL ok,const char *message) {if (!ok) {fprintf(stderr,"FAIL: qq-source: %s\n",message);exit(1);}}
 static void axs_qq_shape_evidence(id value,SEL first,SEL second,const char *label) {
@@ -31,8 +35,13 @@ static void axs_qq_shape_evidence(id value,SEL first,SEL second,const char *labe
 static id seenImage,seenKey;
 static NSUInteger writes,clears;
 static BOOL throwClear,failClear;
+static void (^afterWriteDecision)(void);
 static atomic_uint observedOwners;
 static AxsCacheKeeperImageCache *engine;
+@interface AxsCacheKeeperQQRefreshFixture : AxsCacheKeeperImageCache @end
+@implementation AxsCacheKeeperQQRefreshFixture
+- (void)startObserving {self.supported=YES;}
+@end
 @interface AxsCacheKeeperQQDiagnosticBundle : NSBundle
 @property(nonatomic,copy) NSString *version;
 @end
@@ -172,19 +181,32 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  axs_cachekeeper_qq_root_ivar=class_getInstanceVariable(cls,"root");axs_cachekeeper_qq_in_ivar=class_getInstanceVariable(cls,"input");axs_cachekeeper_qq_out_ivar=class_getInstanceVariable(cls,"output");
  NSFileManager *fm=NSFileManager.defaultManager;ck([fm createDirectoryAtPath:[cls imageCachePath] withIntermediateDirectories:YES attributes:nil error:NULL],"fixture root created");
  axs_cachekeeper_qq_root_paths=@[[cls imageCachePath]];
- engine=[[AxsCacheKeeperImageCache alloc] initWithContextProvider:nil observer:nil];
+ __block NSDictionary *policy=@{@"enabled":@YES,@"mode":@"prevent",@"autoDiscover":@YES};
+ __block NSUInteger contextReads=0;
+ engine=[[AxsCacheKeeperQQRefreshFixture alloc] initWithContextProvider:^NSDictionary *{
+  contextReads++;
+  BOOL enabled=[policy[@"enabled"] boolValue];
+  return @{@"valid":@YES,@"appState":policy,@"home":axs_qq_fixture_home,
+   @"bundle":@"com.tencent.mqq",@"version":@"9.3.90",@"selected":@[],
+   @"installation":enabled ? @"owned-qq-installation" : @"",
+   @"installationCheck":@{@"state":@"notRequested",@"errorCode":@0}};
+ } observer:nil];
  engine.context=@{@"home":axs_qq_fixture_home};
  dispatch_suspend(engine.work);
  [AxsCacheKeeperQQImageSource installWithObserver:^AxsCacheKeeperQQObservationResult(id owner) {
   [engine axs_cachekeeper_observe:owner sourceReason:nil attributes:nil contract:AxsCacheKeeperImageContractQQMusic];
   if (objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey)) {atomic_fetch_add(&observedOwners,1);return AxsCacheKeeperQQObservationRegistered;}
   return AxsCacheKeeperQQObservationRetry;
- } restricted:^BOOL(id owner) {return AxsCacheKeeperQQRestrictionActive(owner);}
- uncoveredWrite:^(id owner,unsigned writer) {AxsCacheKeeperQQForwardUnclassified(owner,writer);}
- blockedWrite:^BOOL(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {return AxsCacheKeeperImageBlocksWriteClassified(owner,writer,(unsigned)payload);}
+ } forwardedWrite:^(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {AxsCacheKeeperQQForwardClassified(owner,writer,payload);}
+ blockedWrite:^BOOL(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload) {
+  BOOL blocked=AxsCacheKeeperImageBlocksWriteClassified(owner,writer,(unsigned)payload);
+  void (^after)(void)=afterWriteDecision;afterWriteDecision=nil;if (after) after();return blocked;
+ }
  beforeClear:^id(id owner) {return AxsCacheKeeperQQBeforeNaturalClear(objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey),owner);}
  afterClear:^(id owner,id token,BOOL completed) {AxsCacheKeeperQQAfterNaturalClear(objc_getAssociatedObject(owner,AxsCacheKeeperImageBindingKey),owner,token,completed);}];
- AxsCacheKeeperQQFixture *one=[AxsCacheKeeperQQFixture new],*two=[AxsCacheKeeperQQFixture new];
+ __weak AxsCacheKeeperQQFixture *oldOwner=nil;
+ @autoreleasepool {
+ AxsCacheKeeperQQFixture *one=[AxsCacheKeeperQQFixture new],*two=[AxsCacheKeeperQQFixture new];oldOwner=one;
  NSDictionary *a=objc_getAssociatedObject(one,axs_cachekeeper_qq_binding_key),*b=objc_getAssociatedObject(two,axs_cachekeeper_qq_binding_key);
  ck(a[@"gate"]==b[@"gate"],"two owners of the same exact root share one gate");
  atomic_store(&axs_cachekeeper_qq_ready,false);
@@ -209,7 +231,13 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  ck(productionBinding.identity!=nil,"QQ root baseline is established before asynchronous refresh");
  atomic_store(&axs_cachekeeper_qq_ready,false);[one clearDisk];atomic_store(&axs_cachekeeper_qq_ready,true);
  ck(!productionBinding.invalidated && [productionBinding.identity isEqual:AxsCacheKeeperImagePathIdentity(productionBinding.home,productionBinding.relative,NULL)],"natural clear before refresh and during revalidation preserves verified ancestor transition");
- clears=0;productionBinding.restricted=YES;[one syncStoreImage:data forKey:key];ck(writes==0,"prevent blocks sync disk endpoint");
+ clears=0;productionBinding.restricted=YES;
+ AxsCacheKeeperWriteCounts syncPrior=engine.writeLedger->observation.unattributed[0];
+ [one syncStoreImage:(id)[NSObject new] forKey:key];
+ AxsCacheKeeperWriteCounts syncAfter=engine.writeLedger->observation.unattributed[0];
+ ck(writes==0 && syncAfter.blocked==syncPrior.blocked+1 && syncAfter.nonemptyBlocked==syncPrior.nonemptyBlocked &&
+    syncAfter.emptyBlocked==syncPrior.emptyBlocked,"sync image object cannot claim nonempty payload bytes");
+ [one syncStoreImage:data forKey:key];ck(writes==0,"prevent blocks sync disk endpoint");
  for (NSNumber *enabled in @[@NO,@YES]) for (NSNumber *throwFirst in @[@NO,@YES]) {
   productionBinding.restricted=enabled.boolValue;
   AxsCacheKeeperQQStatefulArray *original=[AxsCacheKeeperQQStatefulArray new],*hooked=[AxsCacheKeeperQQStatefulArray new];
@@ -278,5 +306,65 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  ck(![AxsCacheKeeperQQImageSource owner:fresh matchesBinding:freshBinding.qqBinding],"root replacement revokes existing owner");
  ck(AxsCacheKeeperQQBeforeNaturalClear(freshBinding,fresh)==nil && freshBinding.invalidated,"arbitrary root replacement invalidates a previously valid binding");
  dispatch_resume(engine.work);dispatch_sync(engine.work, ^{});
+ // Drain every owned operation and autoreleased target from the earlier negative cases.
+ [one->input waitUntilAllOperationsAreFinished];[two->input waitUntilAllOperationsAreFinished];
+ operation=nil;absent=nil;
+ }
+ dispatch_sync(engine.work,^{});
+ ck(oldOwner==nil,"prior negative owner is released before recovery begins");
+ AxsCacheKeeperQQFixture *one=[AxsCacheKeeperQQFixture new];
+ AxsCacheKeeperImageBinding *productionBinding=objc_getAssociatedObject(one,AxsCacheKeeperImageBindingKey);
+ dispatch_sync(engine.work,^{});
+ void (^refresh)(NSDictionary *)=^(NSDictionary *state) {
+  policy=state;NSUInteger before=contextReads;dispatch_semaphore_t complete=dispatch_semaphore_create(0);
+  [engine refreshWithCompletion:^{dispatch_semaphore_signal(complete);}];
+  ck(!dispatch_semaphore_wait(complete,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)),"QQ policy refresh completes");
+  dispatch_sync(engine.work,^{});ck(contextReads==before+1,"QQ refresh consumes its current provider context");
+ };
+ refresh(@{@"enabled":@YES,@"mode":@"prevent",@"autoDiscover":@YES});
+ ck(axs_qq_test_restricted(one) && productionBinding.traceWriteOwner,"current single owner receives prevent policy and attribution");
+ uint64_t prevented=productionBinding.writeEpoch,ownerNumber=productionBinding.operationOwner;
+ NSData *immutableData=[NSData dataWithBytes:(unsigned char[131072]){0x5a} length:131072];NSString *restoredKey=@"abcdefabcdefabcdefabcdefabcdefab";
+ [one storeImage:immutableData imageData:immutableData forKey:restoredKey toDisk:YES];[one->input waitUntilAllOperationsAreFinished];
+ ck(![fm fileExistsAtPath:[one cachePathForKey:restoredKey]],"real async prevent leaves nonempty payload absent");
+ refresh(@{@"enabled":@NO,@"mode":@"prevent",@"autoDiscover":@YES});
+ uint64_t disabled=productionBinding.writeEpoch;
+ ck(disabled>prevented && !productionBinding.restricted && productionBinding.traceWriteOwner,"disable retains same admitted owner in a new epoch");
+ [one storeImage:immutableData imageData:immutableData forKey:restoredKey toDisk:YES];[one->input waitUntilAllOperationsAreFinished];
+ ck([[NSData dataWithContentsOfFile:[one cachePathForKey:restoredKey]] isEqual:immutableData],"same-owner disabled async write persists exact nonempty bytes");
+ dispatch_sync(engine.work,^{[engine axs_cachekeeper_publish];});
+ NSDictionary *blockedEpoch=nil,*allowedEpoch=nil,*blockedOwners=nil,*allowedOwners=nil;
+ for (NSDictionary *row in engine.receipt[@"writeObservation"][@"epochs"]) {
+  if ([row[@"epoch"] unsignedLongLongValue]==prevented) blockedEpoch=row;
+  if ([row[@"epoch"] unsignedLongLongValue]==disabled) allowedEpoch=row;
+ }
+ for (NSDictionary *row in engine.receipt[@"ownerWriteEvidence"][@"epochs"]) {
+  if ([row[@"epoch"] unsignedLongLongValue]==prevented) blockedOwners=row;
+  if ([row[@"epoch"] unsignedLongLongValue]==disabled) allowedOwners=row;
+ }
+ ck([blockedEpoch[@"extended"][@"nonemptyBlocked"] isEqual:@1],"async prevent records nonempty entry bytes");
+ ck([allowedEpoch[@"extended"][@"nonemptyAllowed"] isEqual:@1] && [allowedEpoch[@"extended"][@"blocked"] isEqual:@0],
+    "disabled async known payload retains nonempty allowed evidence");
+ NSDictionary *blockedOwner=[blockedOwners[@"owners"] firstObject],*allowedOwner=[allowedOwners[@"owners"] firstObject];
+ ck([blockedOwners[@"owners"] count]==1 && [allowedOwners[@"owners"] count]==1 &&
+    [blockedOwner[@"owner"] unsignedLongLongValue]==ownerNumber && [allowedOwner[@"owner"] isEqual:blockedOwner[@"owner"]] &&
+    [blockedOwner[@"extendedBlocked"] isEqual:@1] && [allowedOwner[@"extendedForwarded"] isEqual:@1],
+    "async recovery receipt binds the same owner across real policy epochs");
+ ck([engine.receipt[@"writeObservation"][@"diskPersistence"] isEqual:@"notMeasured"],"forwarding evidence does not claim general persistence measurement");
+ NSUInteger beforeBlocked=productionBinding.blockedWrites;
+ NSString *raceKey=@"fedcbafedcbafedcbafedcbafedcbafedc";
+ afterWriteDecision=^{refresh(@{@"enabled":@YES,@"mode":@"prevent",@"autoDiscover":@YES});};
+ [one storeImage:immutableData imageData:immutableData forKey:raceKey toDisk:YES];[one->input waitUntilAllOperationsAreFinished];
+ ck([[NSData dataWithContentsOfFile:[one cachePathForKey:raceKey]] isEqual:immutableData] && productionBinding.blockedWrites==beforeBlocked,
+    "selected forwarding cannot become a blocked decision during a policy race");
+ uint64_t laterEpoch=productionBinding.writeEpoch;
+ ck(laterEpoch>disabled && productionBinding.restricted,"race performs a real refresh into a later restrictive epoch");
+ dispatch_sync(engine.work,^{[engine axs_cachekeeper_publish];});
+ for (NSDictionary *row in engine.receipt[@"writeObservation"][@"epochs"]) {
+  if ([row[@"epoch"] unsignedLongLongValue]==disabled)
+   ck([row[@"extended"][@"nonemptyAllowed"] isEqual:@2] && [row[@"extended"][@"blocked"] isEqual:@0],"forwarding race remains allowed in the decided epoch");
+  if ([row[@"epoch"] unsignedLongLongValue]==laterEpoch)
+   ck([row[@"extended"][@"attempts"] isEqual:@0],"later policy epoch cannot borrow an earlier forwarding decision");
+ }
  puts("PASS: qq-source real Foundation owner, shared gate, queued/sync writes, disable forwarding, clear and root drift");return 0;
 }}

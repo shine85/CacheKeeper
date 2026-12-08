@@ -20,13 +20,14 @@ typedef NS_ENUM(NSUInteger,AxsCacheKeeperQQWritePayload) {
 + (BOOL)methodsUnchanged;
 + (Class)ownerClass;
 + (void)installWithObserver:(AxsCacheKeeperQQObservationResult (^)(id owner))observer
-                restricted:(BOOL (^)(id owner))restricted
-            uncoveredWrite:(void (^)(id owner,unsigned writer))uncovered
+            forwardedWrite:(void (^)(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload))forwarded
               blockedWrite:(BOOL (^)(id owner,unsigned writer,AxsCacheKeeperQQWritePayload payload))blocked
                beforeClear:(id (^)(id owner))beforeClear
                 afterClear:(void (^)(id owner,id token,BOOL completed))afterClear;
 + (NSDictionary *)bindingForOwner:(id)owner reason:(NSString **)reason;
 + (BOOL)owner:(id)owner matchesBinding:(NSDictionary *)binding;
 + (BOOL)owner:(id)owner hasBindingStructure:(NSDictionary *)binding;
+// Forwarding evidence reads only runtime identity, never host-controlled path methods.
++ (BOOL)owner:(id)owner matchesForwardingBinding:(NSDictionary *)binding;
 + (void)clearOwner:(id)owner;
 @end
