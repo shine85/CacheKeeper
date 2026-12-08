@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import struct
 import sys
@@ -37,7 +38,8 @@ class ShellReaderTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module.build_script(profile)
 
-    def run_reader(self, data=None, *, profile='jd-r4', large=False):
+    def run_reader(self, data=None, *, profile='jd-r4', large=False, scan_failure=None,
+                   closed_stderr=False):
         script = self.script(profile)
         bash = shutil.which('bash')
         self.assertIsNotNone(bash, '行为测试需要真实 Bash')
@@ -52,12 +54,36 @@ class ShellReaderTests(unittest.TestCase):
         (work / 'collect.sh').write_text(script, encoding='utf-8', newline='\n')
         output = work / 'output'
         output.mkdir()
+        environment = shell_environment()
+        if scan_failure:
+            commands = work / 'bin'
+            commands.mkdir()
+            real_tool = (shutil.which(scan_failure, path=str(Path(bash).parent))
+                         if os.name == 'nt' else shutil.which(scan_failure))
+            self.assertIsNotNone(real_tool)
+            real_path = Path(real_tool).as_posix()
+            if os.name == 'nt':
+                real_path = '/' + real_path[0].lower() + real_path[2:]
+            injected = commands / scan_failure
+            condition = ('[[ $1 == 90 ]]' if scan_failure == 'timeout' else
+                         '[[ " $* " == *"/scan.awk "* ]]')
+            failure = 'exit 23' if scan_failure == 'timeout' else 'cat >/dev/null; exit 23'
+            injected.write_text('#!/usr/bin/env bash\nif ' + condition +
+                                '; then ' + failure + '; fi\nexec ' +
+                                shlex.quote(real_path) + ' "$@"\n', encoding='utf-8', newline='\n')
+            injected.chmod(0o755)
+            command_path = commands.as_posix()
+            if os.name == 'nt':
+                command_path = '/' + command_path[0].lower() + command_path[2:]
+            environment['CK_TEST_SCAN_BIN'] = command_path
         begin = time.monotonic()
         result = _run_process(
             [bash, '--noprofile', '--norc', '-c',
-             HOST_TOOLS_PREFIX + 'exec bash collect.sh image output "$1"',
+             HOST_TOOLS_PREFIX + 'export PATH="${CK_TEST_SCAN_BIN:+$CK_TEST_SCAN_BIN:}$PATH"; ' +
+             ('exec bash collect.sh image output "$1" 2>&-' if closed_stderr else
+              'exec bash collect.sh image output "$1"'),
              'shell-reader-test', profile],
-            cwd=work, env=shell_environment(), timeout=180)
+            cwd=work, env=environment, timeout=180)
         elapsed = time.monotonic() - begin
         receipt = output / 'receipt.txt'
         self.assertTrue(receipt.is_file(), result.stderr)
@@ -113,6 +139,27 @@ class ShellReaderTests(unittest.TestCase):
                 self.assertLessEqual(int(row[1]), 160 * 1024 * 1024)
                 self.assertEqual(int(row[2]), sum(len(payload) for _, payload in ranges))
         return result, records, ranges, owners, methods, metadata, elapsed
+
+    def test_scan_pipeline_failure_identifies_stage_and_each_exit(self):
+        image, _ = dynamic_fixture()
+        for tool, expected in (('timeout', r'timeout_dd=23 od=0 awk=2'),
+                               ('awk', r'timeout_dd=0 od=0 awk=23')):
+            with self.subTest(tool=tool):
+                result, records, _, _, methods, _, _ = self.run_reader(image, scan_failure=tool)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(['STATUS', 'scan-failed'], records)
+                self.assertEqual(methods, [])
+                self.assertRegex(result.stderr, 'SCAN_PIPELINE section=__objc_classname mode=names ' +
+                                 expected + r' elapsed=[0-9]+')
+
+    def test_closed_diagnostic_stream_preserves_scan_failure(self):
+        image, _ = dynamic_fixture()
+        result, records, _, _, methods, _, _ = self.run_reader(
+            image, scan_failure='timeout', closed_stderr=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(['STATUS', 'scan-failed'], records)
+        self.assertNotIn(['STATUS', 'interrupted-or-command-failed'], records)
+        self.assertEqual(methods, [])
 
     def assert_methods(self, actual, expected, ranges):
         keys = {(row[0], row[1], row[2]) for row in actual}

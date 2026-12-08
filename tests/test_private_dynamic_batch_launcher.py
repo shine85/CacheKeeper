@@ -276,8 +276,8 @@ class DynamicBatchLauncherTests(unittest.TestCase):
         marker = fixture.work / 'blocked-preflight'
         stopped = fixture.work / 'supervisor-stopped'
         rootfs = ('#!/usr/bin/env bash\nif [[ $1 == *gurd-current.app ]]; then\n'
-                  '  printf started > "$CK_TEST_BLOCKED"\n'
-                  '  trap "" INT TERM\n  sleep 10\nfi\nprintf "%s\\n" "$1"\n')
+                  '  trap "" INT TERM\n  printf started > "$CK_TEST_BLOCKED"\n'
+                  '  sleep 10\nfi\nprintf "%s\\n" "$1"\n')
         (fixture.bin / 'rootfs').write_text(rootfs, encoding='utf-8', newline='\n')
         wrapper = timeout_wrapper_prefix(timeout, target='gurd-current') + ['batch_pid=$CK_TEST_BATCH_PID']
         if signal:
@@ -286,22 +286,25 @@ class DynamicBatchLauncherTests(unittest.TestCase):
                         '    ((SECONDS-helper_start<8)) || exit 75',
                         '    kill -0 "$batch_pid" 2>/dev/null || exit 76',
                         '    sleep 0.02', '  done',
-                        f'  kill -{signal} "$batch_pid"', '  sleep 0.05',
-                        f'  kill -{signal} "$batch_pid" 2>/dev/null || :', ') &',
+                        f'  kill -{signal} "$batch_pid" || exit 76', '  sleep 0.05',
+                        f'  kill -{signal} "$batch_pid" 2>/dev/null || exit 76',
+                        '  printf sent > "$CK_TEST_BLOCKED.sent"', ') &',
                         'signal_helper=$!']
         # Trap defers until GNU timeout is reaped; marker reveals parent early finalization.
-        wrapper += ['child_pid= pending=no',
-                    'cancel() { pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
+        wrapper += ['child_pid= pending=no wait_epoch=0',
+                    'cancel() { wait_epoch=$((wait_epoch+1)); pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
                     'trap cancel INT TERM',
                     shlex.quote(legacy._shell_path(Path(timeout))) + ' "${foreground[@]}" -k 0.2 5 "${command[@]}" &',
                     'child_pid=$!', 'if [[ $pending == yes ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi',
-                    'wait "$child_pid"; code=$?',
-                    'if kill -0 "$child_pid" 2>/dev/null; then wait "$child_pid"; code=$?; fi',
-                    'if [[ -f $(dirname -- "$output")/exit-code.txt ]]; then printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
+                    'while :; do before=$wait_epoch; wait "$child_pid"; code=$?; '
+                    '((code>128 && wait_epoch!=before)) || break; done',
+                    'if kill -0 "$child_pid" 2>/dev/null; then printf live-child > "$CK_TEST_STOPPED"; exit 77; fi',
                     'if [[ -n ${signal_helper:-} ]]; then',
                     '  if [[ ! -f $CK_TEST_BLOCKED ]]; then kill "$signal_helper" 2>/dev/null || :; fi',
                     '  wait "$signal_helper" || { printf helper-failed > "$CK_TEST_STOPPED"; exit 75; }',
-                    'fi', 'exit "$code"']
+                    'fi',
+                    'if [[ -f $(dirname -- "$output")/exit-code.txt ]]; then printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
+                    'exit "$code"']
         (fixture.bin / 'timeout').write_text('\n'.join(wrapper) + '\n', encoding='utf-8', newline='\n')
         return {'CK_TEST_BLOCKED': legacy._shell_path(marker),
                 'CK_TEST_STOPPED': legacy._shell_path(stopped)}, stopped
@@ -317,19 +320,24 @@ class DynamicBatchLauncherTests(unittest.TestCase):
         self.assertFalse(json.loads((output / 'gurd-current/execution.json').read_text())['readerStarted'])
 
     def test_repeated_interrupt_signals_wait_for_supervisor_and_skip_later_targets(self):
+        runner = self.fixture.package / 'run.sh'
+        original = runner.read_bytes()
         for signal, expected in (('INT', 130), ('TERM', 143)):
             with self.subTest(signal=signal):
+                runner.write_bytes(original)
                 env, stopped = self.bounded_supervisor(signal=signal)
                 if stopped.exists():
                     stopped.unlink()
                 marker = self.fixture.work / 'blocked-preflight'
                 if marker.exists():
                     marker.unlink()
+                (self.fixture.work / 'blocked-preflight.sent').unlink(missing_ok=True)
                 self.calls.write_text('', encoding='utf-8')
                 result, output = self.invoke(env)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 self.assertTrue(stopped.is_file(), '终态发布前必须真正回收当前 supervisor')
                 self.assertEqual(stopped.read_text(), 'stopped', 'supervisor 存活期间父入口已提前发布终态')
+                self.assertTrue((self.fixture.work / 'blocked-preflight.sent').is_file(), '未完成两次信号注入')
                 replay = legacy.consumer.consume_batch(output)
                 self.assertEqual([row['state'] for row in replay['targets']],
                                  ['partial', 'notAttempted', 'notAttempted'], replay)

@@ -176,6 +176,9 @@ class SupervisorProtocolTests(unittest.TestCase):
             result.mkdir(parents=True)
             commands = work / 'bin'
             commands.mkdir()
+            real_mv = shutil.which('mv', path=str(Path(shell).parent)) if os.name == 'nt' else shutil.which('mv')
+            self.assertIsNotNone(real_mv)
+            move_command = shlex.quote(shell_path(Path(real_mv)))
             # 只替换原子发布边界：真实 owner 已写 ready，并保持组锚点。
             mv = commands / 'mv'
             mv.write_text('#!/usr/bin/env bash\ncase "$CK_PROTOCOL_MODE" in\n'
@@ -185,8 +188,8 @@ class SupervisorProtocolTests(unittest.TestCase):
                           'trailing) cat "$2" > "$3"; printf TRAILING >> "$3" ;;\n'
                           'ready-trailing) cat "$2" > "$3"; printf TRAILING >> "$(dirname -- "$3")/ready" ;;\n'
                           'publish-failure) exit 7 ;;\n'
-                          'clock-function-cancel) command sleep 0.2; exec /usr/bin/mv "$@" ;;\n'
-                          'kill-after|owner-killed|without-bashpid|clock-function*) exec /usr/bin/mv "$@" ;;\nesac\nexit 0\n',
+                          'clock-function-cancel) command sleep 0.2; exec ' + move_command + ' "$@" ;;\n'
+                          'kill-after|owner-killed|without-bashpid|clock-function*) exec ' + move_command + ' "$@" ;;\nesac\nexit 0\n',
                           encoding='utf-8', newline='\n')
             mv.chmod(0o755)
             source = (ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh').read_text(encoding='utf-8')
@@ -441,12 +444,47 @@ class ShellLauncherTests(unittest.TestCase):
             self.assertLessEqual(receipts[target]['scanBytes'], 128 * 1024 * 1024)
             self.assertLessEqual(receipts[target]['exportBytes'], 8 * 1024 * 1024)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
         self.assertEqual([len(receipts[target]['methods']) for target in BATCH_TARGETS], [42, 10, 29])
         index = [row.split('\t') for row in (output / 'index.tsv').read_text().splitlines()]
         self.assertEqual([row[0] for row in index], ['gurd-current', 'qq-current', 'jd-current'])
         self.assertEqual([row[2] for row in index], ['0', '0', '0'])
         self.assertEqual(self.calls.read_text().splitlines(),
                          ['com.ss.iphone.ugc.Aweme', 'com.tencent.mqq', 'com.360buy.jdmobile'])
+
+    def test_posix_bash_sh_entry_reexecutes_native_bash(self):
+        self.control_collectors()
+        # macOS /bin/sh 是 POSIX 模式 Bash；版本变量存在不代表入口已切换。
+        self.program('sh', '#!/usr/bin/env bash\nexec bash --posix "$@"\n')
+        self.program('bash', '#!/bin/sh\ncase "$1" in */run.sh) printf selected >> "$CK_TEST_SELECTED_BASH" ;; esac\nexec ' +
+                     shlex.quote(shell_path(Path(self.shell))) + ' "$@"\n')
+        selected = self.work / 'selected-bash'
+        result, _ = self.invoke({'CK_TEST_SELECTED_BASH': shell_path(selected)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(selected.is_file(), 'POSIX sh 入口未重新执行选定 Bash')
+        self.assertEqual(selected.read_text(), 'selected')
+
+    def test_exported_posix_options_do_not_repeat_launcher_exec(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='launcher-posix-') as temporary:
+            work = Path(temporary)
+            for name in ('private-shell-run.sh', 'private-dynamic-run.sh'):
+                source = (ROOT / 'scripts/device_collection_sources' / name).read_text(encoding='utf-8')
+                preamble = source[:source.index('set -euo pipefail')]
+                runner = work / 'run.sh'
+                # Bound re-entry in the runner itself; a sh wrapper would re-enable POSIX.
+                guard = ('count=${CK_TEST_EXEC_COUNT:-0}; count=$((count+1)); '
+                         'export CK_TEST_EXEC_COUNT=$count\n[ "$count" -le 2 ] || exit 77\n')
+                runner.write_text(guard + preamble + 'printf reached\n', encoding='utf-8', newline='\n')
+                for variable in ('POSIXLY_CORRECT', 'SHELLOPTS'):
+                    with self.subTest(launcher=name, inherited=variable):
+                        environment = shell_environment()
+                        environment[variable] = '1' if variable == 'POSIXLY_CORRECT' else 'posix'
+                        result = _run_process([self.shell, '--noprofile', '--norc', '-c',
+                                               HOST_TOOLS_PREFIX +
+                                               'exec bash --posix run.sh'],
+                                              cwd=work, env=environment, timeout=5)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(result.stdout, 'reached')
 
     def test_tampered_payload_stops_before_installation_queries(self):
         for name in ('run.sh', 'qq-current.sh'):
@@ -523,30 +561,33 @@ class ShellLauncherTests(unittest.TestCase):
         marker = self.work / 'blocked-preflight'
         stopped = self.work / 'supervisor-stopped'
         self.program('rootfs', '#!/usr/bin/env bash\nif [[ $1 == *gurd-current.app ]]; then\n'
-                     'printf started > "$CK_TEST_BLOCKED"\ntrap "" INT TERM\nsleep 10 &\n'
-                     'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\nwait "$sleeper"\n'
+                     'trap "" INT TERM\nsleep 10 &\n'
+                     'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\n'
+                     'printf started > "$CK_TEST_BLOCKED"\nwait "$sleeper"\n'
                      'printf late > "$CK_TEST_LATE"\nfi\nprintf "%s\\n" "$1"\n')
         wrapper = timeout_wrapper_prefix(executable, target='gurd-current') + ['batch_pid=$CK_TEST_BATCH_PID']
         if signal:
             signal_target = '-- -"$batch_pid"' if group_signal else '"$batch_pid"'
             ready = '$CK_TEST_POLL' if group_signal else '$CK_TEST_BLOCKED'
-            signal_failure = '{ printf failed > "$CK_TEST_POLL.signal-failed"; exit 76; }' if group_signal else ':'
+            signal_failure = '{ printf failed > "$CK_TEST_POLL.signal-failed"; exit 76; }'
             wrapper += ['(', 'helper_start=$SECONDS', 'until [[ -f ' + ready + ' ]]; do',
                         '((SECONDS-helper_start<8)) || exit 75', 'kill -0 "$batch_pid" 2>/dev/null || exit 76',
                         'sleep 0.02', 'done', 'sleep 0.1',
                         f'kill -{signal} {signal_target} || {signal_failure}', 'sleep 0.05',
                         f'kill -{signal} {signal_target} 2>/dev/null || {signal_failure}',
                         'printf sent > "$CK_TEST_POLL.sent"', ') &', 'signal_helper=$!']
-        wrapper += ['child_pid= pending=no',
-                    'cancel() { pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
+        wrapper += ['child_pid= pending=no wait_epoch=0',
+                    'cancel() { wait_epoch=$((wait_epoch+1)); pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
                     'trap cancel INT TERM',
                     shlex.quote(shell_path(Path(executable))) + ' "${foreground[@]}" -k 0.2 3 "${command[@]}" &',
                     'child_pid=$!', 'if [[ $pending == yes ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi',
-                    'wait "$child_pid"; code=$?',
-                    'if kill -0 "$child_pid" 2>/dev/null; then wait "$child_pid"; code=$?; fi',
+                    'while :; do before=$wait_epoch; wait "$child_pid"; code=$?; '
+                    '((code>128 && wait_epoch!=before)) || break; done',
+                    'if kill -0 "$child_pid" 2>/dev/null; then printf live-child > "$CK_TEST_STOPPED"; exit 77; fi',
+                    'if [[ -n ${signal_helper:-} ]]; then wait "$signal_helper" || exit 75; fi',
                     'if [[ -f $output/exit-code.txt || -f $(dirname -- "$output")/exit-code.txt ]]; then',
                     'printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
-                    'if [[ -n ${signal_helper:-} ]]; then wait "$signal_helper" || exit 75; fi', 'exit "$code"']
+                    'exit "$code"']
         self.program('timeout', '\n'.join(wrapper) + '\n')
         return {'CK_TEST_BLOCKED': shell_path(marker), 'CK_TEST_STOPPED': shell_path(stopped),
                 'CK_TEST_LATE': shell_path(self.work / 'late-background'),
@@ -675,12 +716,20 @@ class ShellLauncherTests(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
 
     def test_repeated_int_and_term_reap_before_final_state_and_skip_later_targets(self):
+        runner = self.package / 'run.sh'
+        original = runner.read_bytes()
         for signal, expected in (('INT', 130), ('TERM', 143)):
             with self.subTest(signal=signal):
+                runner.write_bytes(original)
+                for name in ('blocked-preflight', 'supervisor-stopped', 'late-background',
+                             'child-pids', 'poll-waiting.sent', 'poll-waiting.signal-failed'):
+                    (self.work / name).unlink(missing_ok=True)
                 env, stopped = self.bounded_supervisor(signal)
                 result, output = self.invoke(env)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 self.assertEqual(stopped.read_text(), 'stopped')
+                self.assertTrue((self.work / 'poll-waiting.sent').is_file(), '未完成两次信号注入')
+                self.assertFalse((self.work / 'poll-waiting.signal-failed').exists())
                 self.assertFalse((self.work / 'late-background').exists())
                 self.assert_no_background_children()
                 self.assertEqual(len((output / 'index.tsv').read_text().splitlines()), 1)

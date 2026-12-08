@@ -152,7 +152,8 @@ stringvm(){
  retain_hex "$off" "$length" "${rawhex:0:length*2}"
 }
 scan(){
- local name=$1 mode=$2 want=$3 mapfile=$4 delta=$5 extent=$6 mask=$7 off len vm count row so sn ps pf begin end
+ local name=$1 mode=$2 want=$3 mapfile=$4 delta=$5 extent=$6 mask=$7 off len vm count row so sn ps pf begin end scan_started
+ local -a pipeline_status
  [[ -n ${section_off[$name]+x} ]] || fail missing-section
  off=${section_off[$name]};len=${section_size[$name]};vm=${section_vm[$name]}
  if [[ $mode == pointers && -n ${chain_off:-} ]];then
@@ -162,10 +163,20 @@ scan(){
    if ((off>=so&&off+len<=so+sn));then begin=$((so+(off-so)/ps*ps));end=$((so+((off+len-so+ps-1)/ps)*ps));((end<=so+sn))||end=$((so+sn));break;fi
   done
   check "$begin" "$((end-begin))"
-  timeout 90 dd if="$binary" bs=65536 iflag=skip_bytes,count_bytes skip="$begin" count="$((end-begin))" status=none | od -An -v -tu4 | awk -v mode=scan -v plan="$scratch/chains" -v imagebase="$text_base" -v readbase="$begin" -v pagesize="$ps" -v total="$((end-begin))" -v sectionoff="$off" -v sectionlen="$len" -v mapfile="$mapfile" -v base="$vm" -v delta="$delta" -v extent="$extent" -v mask="$mask" -f "$scratch/chained.awk" > "$scratch/$name.matches" || fail chained-scan-failed
+  scan_started=$SECONDS
+  timeout 90 dd if="$binary" bs=65536 iflag=skip_bytes,count_bytes skip="$begin" count="$((end-begin))" status=none | od -An -v -tu4 | awk -v mode=scan -v plan="$scratch/chains" -v imagebase="$text_base" -v readbase="$begin" -v pagesize="$ps" -v total="$((end-begin))" -v sectionoff="$off" -v sectionlen="$len" -v mapfile="$mapfile" -v base="$vm" -v delta="$delta" -v extent="$extent" -v mask="$mask" -f "$scratch/chained.awk" > "$scratch/$name.matches" || {
+   pipeline_status=("${PIPESTATUS[@]}")
+   printf 'SCAN_PIPELINE section=%s mode=chained timeout_dd=%s od=%s awk=%s elapsed=%s\n' "$name" "${pipeline_status[0]}" "${pipeline_status[1]}" "${pipeline_status[2]}" "$((SECONDS-scan_started))" >&2 || :
+   fail chained-scan-failed
+  }
  else
   check "$off" "$len"
-  timeout 90 dd if="$binary" bs=65536 iflag=skip_bytes,count_bytes skip="$off" count="$len" status=none | od -An -v -tu4 | awk -v mode="$mode" -v want="$want" -v mapfile="$mapfile" -v base="$vm" -v total="$len" -v delta="$delta" -v extent="$extent" -v mask="$mask" -f "$scratch/scan.awk" > "$scratch/$name.matches" || fail scan-failed
+  scan_started=$SECONDS
+  timeout 90 dd if="$binary" bs=65536 iflag=skip_bytes,count_bytes skip="$off" count="$len" status=none | od -An -v -tu4 | awk -v mode="$mode" -v want="$want" -v mapfile="$mapfile" -v base="$vm" -v total="$len" -v delta="$delta" -v extent="$extent" -v mask="$mask" -f "$scratch/scan.awk" > "$scratch/$name.matches" || {
+   pipeline_status=("${PIPESTATUS[@]}")
+   printf 'SCAN_PIPELINE section=%s mode=%s timeout_dd=%s od=%s awk=%s elapsed=%s\n' "$name" "$mode" "${pipeline_status[0]}" "${pipeline_status[1]}" "${pipeline_status[2]}" "$((SECONDS-scan_started))" >&2 || :
+   fail scan-failed
+  }
  fi
  count=$(wc -l < "$scratch/$name.matches")
  record;printf 'SCAN|%s|%s|%s|-|%s\n' "$name" "$off" "$len" "$count" >> "$receipt"

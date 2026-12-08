@@ -1,6 +1,9 @@
 #!/bin/sh
 # 独立包一次入口；只读当前京东安装镜像，版本仅作报告身份。
-if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+if [ -z "${BASH_VERSION:-}" ] || shopt -oq posix; then
+ if [ -n "${BASH_VERSION:-}" ]; then set +o posix; fi
+ exec bash "$0" "$@"
+fi
 set -euo pipefail
 set +x
 set +v
