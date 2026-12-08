@@ -57,6 +57,11 @@ PR_GET_CHILD_SUBREAPER = 37
 
 
 class SupervisorProtocolTests(unittest.TestCase):
+    def test_timer_cleanup_cannot_leave_function_wrapper_children(self):
+        for mode in ('clock-function', 'clock-function-cancel'):
+            with self.subTest(mode=mode):
+                self.check_protocol_failure(mode, expected=0 if mode == 'clock-function' else 143)
+
     def test_command_status_does_not_require_bash4_pid_variable(self):
         self.check_protocol_failure('without-bashpid', expected=0)
 
@@ -167,7 +172,8 @@ class SupervisorProtocolTests(unittest.TestCase):
                           'trailing) cat "$2" > "$3"; printf TRAILING >> "$3" ;;\n'
                           'ready-trailing) cat "$2" > "$3"; printf TRAILING >> "$(dirname -- "$3")/ready" ;;\n'
                           'publish-failure) exit 7 ;;\n'
-                          'kill-after|owner-killed|without-bashpid) exec /usr/bin/mv "$@" ;;\nesac\nexit 0\n',
+                          'clock-function-cancel) command sleep 0.2; exec /usr/bin/mv "$@" ;;\n'
+                          'kill-after|owner-killed|without-bashpid|clock-function*) exec /usr/bin/mv "$@" ;;\nesac\nexit 0\n',
                           encoding='utf-8', newline='\n')
             mv.chmod(0o755)
             source = (ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh').read_text(encoding='utf-8')
@@ -175,6 +181,11 @@ class SupervisorProtocolTests(unittest.TestCase):
             runner.write_text('#!/bin/bash\nset -euo pipefail\n'
                               'if [[ $CK_PROTOCOL_MODE == without-bashpid ]]; then unset BASHPID; fi\n'
                               'work=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
+                              'if [[ $CK_PROTOCOL_MODE == clock-function* ]]; then\n'
+                              'sleep() { if [[ $1 == 2 || $1 == 3 ]]; then\n'
+                              'command sleep 20 >/dev/null 2>&1 & local child=$!; '
+                              'printf "%s\\n" "$child" >> "$work/clock-children"; wait "$child"; '
+                              'else command sleep "$@"; fi; }\nfi\n'
                               'if [[ $' + '{1:-} == --supervisor ]]; then\n'
                               'if [[ $CK_PROTOCOL_MODE == early ]]; then exit 73; fi\n'
                               'if [[ $CK_PROTOCOL_MODE == cancel ]]; then sleep 0.1; fi\nfi\n' + source +
@@ -182,11 +193,17 @@ class SupervisorProtocolTests(unittest.TestCase):
                               'printf "%s\\n" "$$" > "$work/root-pid"\n'
                               "trap 'interrupted=143; interrupt_epoch=$((interrupt_epoch+1)); if [[ -n $active_pid ]]; then kill -TERM $active_pid 2>/dev/null || :; fi' TERM\n"
                               'if [[ $CK_PROTOCOL_MODE == cancel ]]; then root=$$; (sleep 0.02; kill -TERM "$root") & fi\n'
+                              'if [[ $CK_PROTOCOL_MODE == clock-function-cancel ]]; then root=$$; '
+                              '(until [[ -s $work/worker-pid ]]; do command sleep 0.01; done; kill -TERM "$root") & fi\n'
                               'if [[ $CK_PROTOCOL_MODE == kill-after || $CK_PROTOCOL_MODE == owner-killed ]]; then\n'
                               'ck_start_supervisor "$result" 1 "$BASH" -c \'trap "" TERM; printf "%s\\n" "$$" > "$1"; while :; do :; done\' worker "$work/worker-pid" > /dev/null 2>&1\n'
+                              'elif [[ $CK_PROTOCOL_MODE == clock-function-cancel ]]; then\n'
+                              'ck_start_supervisor "$result" 1 "$BASH" -c \'trap "exit 143" TERM; '
+                              'printf "%s\\n" "$$" > "$1"; while :; do command sleep 0.05; done\' worker "$work/worker-pid" > /dev/null 2>&1\n'
                               'else ck_start_supervisor "$result" 1 "$BASH" -c "exit 0"; fi\n'
                               'if [[ $CK_PROTOCOL_MODE == owner-killed ]]; then until [[ -s $work/worker-pid ]]; do sleep 0.01; done; kill -KILL "$active_pid"; fi\n'
                               'wait_supervisor\nprintf "%s\\n" "$supervisor_code" > "$work/observed"\n'
+                              'if [[ $CK_PROTOCOL_MODE == clock-function-cancel && -n $cancel_clock && $interrupted == 143 ]]; then printf yes > "$work/cancel-observed"; fi\n'
                               'printf "%s\\n" "$supervisor_cleanup_confirmed" > "$work/cleanup-confirmed"\n',
                               encoding='utf-8', newline='\n')
             environment = dict(os.environ, CK_PROTOCOL_MODE=mode)
@@ -201,6 +218,12 @@ class SupervisorProtocolTests(unittest.TestCase):
             try:
                 process.communicate(timeout=6)
                 self.assertIsNone(sentinel.poll(), '监督收尾误杀无关进程组')
+                if (work / 'clock-children').exists():
+                    for pid in (work / 'clock-children').read_text().split():
+                        probe = _run_process([shell, '--noprofile', '--norc', '-c',
+                                              'kill -0 "$1" 2>/dev/null', 'clock-child', pid],
+                                             cwd=ROOT, env=os.environ.copy(), timeout=5)
+                        self.assertNotEqual(probe.returncode, 0, '计时器回收后仍有包装函数的活子进程')
             except subprocess.TimeoutExpired:
                 timed_out = True
             finally:
@@ -208,6 +231,8 @@ class SupervisorProtocolTests(unittest.TestCase):
                 for path, group in ((result / 'supervisor/ready', True), (work / 'root-pid', False), (work / 'worker-pid', False)):
                     if path.exists() and path.read_text().strip().isdigit():
                         identifiers.append(('-' if group else '') + path.read_text().strip())
+                if (work / 'clock-children').exists():
+                    identifiers.extend((work / 'clock-children').read_text().split())
                 subprocess.run([shell, '--noprofile', '--norc', '-c',
                                 'for pid; do kill -KILL -- "$pid" 2>/dev/null || :; done', 'cleanup', *identifiers],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
@@ -219,6 +244,8 @@ class SupervisorProtocolTests(unittest.TestCase):
             self.assertFalse(timed_out, '监督协议异常后无限等待 owner')
             self.assertEqual(process.returncode, 0)
             self.assertEqual((work / 'observed').read_text(), str(expected) + '\n')
+            if mode == 'clock-function-cancel':
+                self.assertEqual((work / 'cancel-observed').read_text(), 'yes')
             if expected == 125:
                 self.assertIn('failure\tsupervisor-', (result / 'installation.tsv').read_text())
             if mode == 'owner-killed':

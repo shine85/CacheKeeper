@@ -63,7 +63,8 @@ ck_start_supervisor() {
     set -m
     "$BASH" "$work/run.sh" --supervisor "$active_state" "$seconds" "$@" &
     active_pid=$!
-    sleep "$((seconds+2))" &
+    # 计时器必须是可直接回收的外部进程，不能落入同名函数的包装子 shell。
+    command sleep "$((seconds+2))" &
     active_clock=$!
     set +m
     cancel_clock=''
@@ -74,7 +75,7 @@ wait_supervisor() {
     local ready='' completion='' failure=supervisor-protocol clock poll_code poll_jobs
     supervisor_cleanup_confirmed=1
     while [[ ! -f $active_state/complete ]]; do
-        if ((interrupted!=0)) && [[ -z $cancel_clock ]]; then set -m; sleep 2 & cancel_clock=$!; set +m; fi
+        if ((interrupted!=0)) && [[ -z $cancel_clock ]]; then set -m; command sleep 2 & cancel_clock=$!; set +m; fi
         # 轮询共享一个快照；实际发信号仍通过 ck_job_is_active 即时核验。
         poll_jobs=$'\n'$(ck_active_jobs)$'\n'
         if [[ $poll_jobs != *$'\n'"$active_pid"$'\n'* ]]; then failure=supervisor-cleanup-unconfirmed; break; fi
