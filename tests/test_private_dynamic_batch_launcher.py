@@ -11,6 +11,7 @@ import unittest
 import zipfile
 
 import test_private_dynamic_launcher as legacy
+from test_private_shell_launcher import mark_batch_pid, timeout_wrapper_prefix
 from test_private_dynamic_targets import multi_owner_fixture
 import private_dynamic_profiles as profiles
 
@@ -133,15 +134,11 @@ class DynamicBatchLauncherTests(unittest.TestCase):
         real_timeout = shutil.which('timeout', path=str(Path(self.fixture.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
         self.assertIsNotNone(real_timeout)
         wrapper = self.fixture.bin / 'timeout'
-        wrapper.write_text(
-            '#!/bin/bash\n'
-            'if [[ ${6:-} == --subject && ${7:-} == gurd-current ]]; then\n'
-            f'  {shlex.quote(legacy._shell_path(Path(real_timeout)))} "$@"\n'
+        wrapper.write_text('\n'.join(timeout_wrapper_prefix(real_timeout, target='gurd-current')) + '\n' +
+            f'  {shlex.quote(legacy._shell_path(Path(real_timeout)))} "${{original[@]}}"\n'
             '  code=$?\n'
             f'  printf changed >> {shlex.quote(legacy._shell_path(package_reader))}\n'
-            '  exit "$code"\n'
-            'fi\n'
-            f'exec {shlex.quote(legacy._shell_path(Path(real_timeout)))} "$@"\n',
+            '  exit "$code"\n',
             encoding='utf-8', newline='\n')
 
         result, output = self.invoke()
@@ -243,12 +240,13 @@ class DynamicBatchLauncherTests(unittest.TestCase):
 
     def test_interrupt_during_self_check_reaps_before_final_batch_status(self):
         fixture = self.fixture
+        mark_batch_pid(fixture.package / 'run.sh')
+        fixture.write_hashes()
         real_timeout = shutil.which('timeout', path=str(Path(fixture.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
         stopped = fixture.work / 'startup-reaped'
-        wrapper = ('#!/bin/bash\nif [[ ${5:-} != --self-check ]]; then exec ' +
-                   shlex.quote(legacy._shell_path(Path(real_timeout))) + ' "$@"; fi\n'
-                   'trap ":" TERM\nsleep 0.1\nkill -TERM "$PPID"\nsleep 0.15\n'
-                   'if [[ -e $(dirname -- "$(dirname -- "$4")")/exit-code.txt ]]; then '
+        wrapper = ('\n'.join(timeout_wrapper_prefix(real_timeout, self_check=True)) + '\n'
+                   'trap ":" TERM\nsleep 0.1\nkill -TERM "$CK_TEST_BATCH_PID"\nsleep 0.15\n'
+                   'if [[ -e $(dirname -- "$output")/exit-code.txt ]]; then '
                    'printf premature > "$CK_STARTUP_REAPED"; else printf stopped > "$CK_STARTUP_REAPED"; fi\n'
                    'exit 73\n')
         (fixture.bin / 'timeout').write_text(wrapper, encoding='ascii', newline='\n')
@@ -271,6 +269,8 @@ class DynamicBatchLauncherTests(unittest.TestCase):
     def bounded_supervisor(self, *, signal=None):
         """只缩短测试的真实 GNU timeout；生产入口与监督分支不替换。"""
         fixture = self.fixture
+        mark_batch_pid(fixture.package / 'run.sh')
+        fixture.write_hashes()
         timeout = shutil.which('timeout', path=str(Path(fixture.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
         self.assertIsNotNone(timeout)
         marker = fixture.work / 'blocked-preflight'
@@ -279,9 +279,7 @@ class DynamicBatchLauncherTests(unittest.TestCase):
                   '  printf started > "$CK_TEST_BLOCKED"\n'
                   '  trap "" INT TERM\n  sleep 10\nfi\nprintf "%s\\n" "$1"\n')
         (fixture.bin / 'rootfs').write_text(rootfs, encoding='utf-8', newline='\n')
-        wrapper = ['#!/bin/bash', 'if [[ ${6:-} != --subject || ${7:-} != gurd-current ]]; then exec ' +
-                   shlex.quote(legacy._shell_path(Path(timeout))) + ' "$@"; fi',
-                   'batch_pid=$PPID']
+        wrapper = timeout_wrapper_prefix(timeout, target='gurd-current') + ['batch_pid=$CK_TEST_BATCH_PID']
         if signal:
             wrapper += ['(', '  helper_start=$SECONDS',
                         '  until [[ -f $CK_TEST_BLOCKED ]]; do',
@@ -292,10 +290,14 @@ class DynamicBatchLauncherTests(unittest.TestCase):
                         f'  kill -{signal} "$batch_pid" 2>/dev/null || :', ') &',
                         'signal_helper=$!']
         # Trap defers until GNU timeout is reaped; marker reveals parent early finalization.
-        wrapper += ["trap ':' INT TERM", 'shift 3',
-                    shlex.quote(legacy._shell_path(Path(timeout))) + ' -k 0.2 5 "$@"',
-                    'code=$?',
-                    'if [[ -f $(dirname -- "$5")/exit-code.txt ]]; then printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
+        wrapper += ['child_pid= pending=no',
+                    'cancel() { pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
+                    'trap cancel INT TERM',
+                    shlex.quote(legacy._shell_path(Path(timeout))) + ' "${foreground[@]}" -k 0.2 5 "${command[@]}" &',
+                    'child_pid=$!', 'if [[ $pending == yes ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi',
+                    'wait "$child_pid"; code=$?',
+                    'if kill -0 "$child_pid" 2>/dev/null; then wait "$child_pid"; code=$?; fi',
+                    'if [[ -f $(dirname -- "$output")/exit-code.txt ]]; then printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
                     'if [[ -n ${signal_helper:-} ]]; then',
                     '  if [[ ! -f $CK_TEST_BLOCKED ]]; then kill "$signal_helper" 2>/dev/null || :; fi',
                     '  wait "$signal_helper" || { printf helper-failed > "$CK_TEST_STOPPED"; exit 75; }',
@@ -361,18 +363,19 @@ class DynamicBatchLauncherTests(unittest.TestCase):
     def test_interrupt_wait_race_records_reaped_supervisor_exit(self):
         fixture = self.fixture
         timeout = shutil.which('timeout', path=str(Path(fixture.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
-        wrapper = ('#!/bin/bash\nif [[ ${6:-} != --subject ]]; then exec ' +
-                   shlex.quote(legacy._shell_path(Path(timeout))) + ' "$@"; fi\n'
-                   'trap ":" TERM\nsleep 0.2\nkill -TERM "$PPID"\nsleep 0.05\nexit 73\n')
+        wrapper = ('\n'.join(timeout_wrapper_prefix(timeout)) + '\n'
+                   'trap ":" TERM\nsleep 0.2\nkill -TERM "$CK_TEST_BATCH_PID"\nsleep 0.05\nexit 73\n')
         (fixture.bin / 'timeout').write_text(wrapper, encoding='utf-8', newline='\n')
         # Deterministic boundary adapter: a real terminated child remains waitable,
         # while the first wait reports the trap's interrupted status.
         runner = fixture.package / 'run.sh'
         runner.write_text(runner.read_text(encoding='utf-8').replace('set +v\n',
-                          'set +v\nwait() { builtin wait "$@"; local code=$?; '
-                          'if [[ $result != "$batch_result" && ${CK_TEST_WAITED:-} != yes ]]; then CK_TEST_WAITED=yes; '
-                          'sleep 0.3; return 143; fi; return "$code"; }\n', 1),
+                          'set +v\nwait() { '
+                          'if [[ $active_state == */gurd-current/supervisor && ${CK_TEST_WAITED:-} != yes ]]; then CK_TEST_WAITED=yes; '
+                          'kill -TERM "$$"; return 143; fi; builtin wait "$@"; }\n', 1),
                           encoding='utf-8', newline='\n')
+        fixture.write_hashes()
+        mark_batch_pid(runner)
         fixture.write_hashes()
         result, output = self.invoke()
         self.assertEqual(result.returncode, 143)

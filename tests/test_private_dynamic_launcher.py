@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import private_dynamic_receipt as consumer
 import prepare_private_dynamic_reader as packager
+from private_process_supervisor import embed_supervisor
 import test_private_dynamic_reader as native_tests
 from test_private_reader_signature import signed_fixture
 
@@ -56,7 +57,7 @@ class DynamicLauncherTests(unittest.TestCase):
         self.image, self.metadata = dynamic_fixture()
         (self.app / 'Main').write_bytes(self.image)
         (self.app / 'Info.plist').write_text('public-installation-fixture\n', encoding='utf-8')
-        (self.package / 'run.sh').write_bytes(RUNNER.read_bytes().replace(b'\r\n', b'\n'))
+        (self.package / 'run.sh').write_bytes(embed_supervisor(RUNNER.read_text(encoding='utf-8')).encode('utf-8'))
         shutil.copyfile(native_tests.DynamicNativeReaderTests.executable(), self.package / 'ck-private-reader')
         self.write_hashes()
         programs = {

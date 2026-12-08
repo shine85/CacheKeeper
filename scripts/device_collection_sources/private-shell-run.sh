@@ -7,6 +7,7 @@ set +v
 export LC_ALL=C
 work=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 cd -- "$work"
+# PRIVATE_PROCESS_SUPERVISOR
 batch_targets=(@TARGETS@)
 target_id='' target_bundle='' target_image='' target_digest=''
 select_target() {
@@ -17,7 +18,7 @@ select_target() {
 }
 result=''
 fail() { printf 'failure\t%s\n' "$1" >> "$result/installation.tsv"; exit 1; }
-required_tools=(bash cat mktemp mkdir dirname rm od awk dd base64 sha256sum stat timeout tr wc cp cmp realpath uicache rootfs plutil head)
+required_tools=(bash cat mktemp mkdir dirname rm od awk dd base64 sha256sum stat timeout tr wc cp cmp realpath uicache rootfs plutil head mv sleep)
 tools_available() {
     local tool
     for tool in "${required_tools[@]}"; do
@@ -113,22 +114,10 @@ finish_batch() {
 stop_batch() {
     interrupted=$1
     interrupt_epoch=$((interrupt_epoch+1))
-    if [[ -n $active_pid ]]; then kill -"$2" "$active_pid" 2>/dev/null || :; fi
-}
-wait_supervisor() {
-    local wait_epoch
-    while :; do
-        wait_epoch=$interrupt_epoch
-        if wait "$active_pid"; then supervisor_code=0; else supervisor_code=$?; fi
-        ((interrupt_epoch!=wait_epoch)) || break
-        if ! kill -0 "$active_pid" 2>/dev/null; then
-            if wait "$active_pid"; then supervisor_code=0; else supervisor_code=$?; fi
-            break
-        fi
-    done
-    active_pid=''
+    ck_signal_owned_job "$2" "$active_pid"
 }
 trap finish_batch EXIT
+trap 'stop_batch 129 HUP' HUP
 trap 'stop_batch 130 INT' INT
 trap 'stop_batch 143 TERM' TERM
 : > "$result/index.tsv"
@@ -147,16 +136,16 @@ for target in "${batch_targets[@]}"; do
     supervisor_timeout_seconds=190
     ((remaining>=192)) || supervisor_timeout_seconds=$((remaining-2))
     printf '开始 %s；包含安装预检最多 %s 秒。\n' "$target_id" "$supervisor_timeout_seconds"
-    timeout -k 2 "$supervisor_timeout_seconds" "$BASH" "$work/run.sh" --subject "$target_id" "$result" "$supervisor_timeout_seconds" \
-        > "$result/stdout.txt" 2> "$result/stderr.txt" &
-    active_pid=$!
+    ck_start_supervisor "$result" "$supervisor_timeout_seconds" "$BASH" "$work/run.sh" --subject "$target_id" "$result" "$supervisor_timeout_seconds" \
+        > "$result/stdout.txt" 2> "$result/stderr.txt"
     # 重复信号会打断 wait；真正回收监督器后才能发布目标终态和 index。
     wait_supervisor
     code=$supervisor_code
     printf '%s\n' "$code" > "$result/exit-code.txt"
     printf '%s\t%s\t%s\n' "$target_id" "$target_digest" "$code" >> "$batch_result/index.tsv"
-    printf '结束 %s，退出码 %s。\n' "$target_id" "$code"
     ((interrupted==0)) || exit "$interrupted"
+    ((supervisor_cleanup_confirmed==1)) || exit 1
+    printf '结束 %s，退出码 %s。\n' "$target_id" "$code"
     if ((code!=0)); then batch_status=1; fi
 done
 exit "$batch_status"

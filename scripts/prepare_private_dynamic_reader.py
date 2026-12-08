@@ -8,6 +8,7 @@ import shlex
 
 from private_dynamic_profiles import BATCH_TARGETS, get_profile, profile_digest
 from private_reader_signature import inspect_reader_signature
+from private_process_supervisor import embed_supervisor
 
 SOURCE = Path(__file__).parent / 'device_collection_sources'
 
@@ -19,7 +20,7 @@ def prepare(binary, output, *, batch=False, self_check_only=False):
     signature = inspect_reader_signature(raw)
     output.mkdir(parents=True, exist_ok=False)
     (output / 'ck-private-reader').write_bytes(raw)
-    runner = (SOURCE / 'private-dynamic-run.sh').read_text(encoding='utf-8')
+    runner = embed_supervisor((SOURCE / 'private-dynamic-run.sh').read_text(encoding='utf-8'))
     if batch or self_check_only:
         runner = runner.replace('batch_mode=false', 'batch_mode=true', 1)
     if self_check_only:

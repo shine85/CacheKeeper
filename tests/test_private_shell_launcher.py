@@ -32,8 +32,198 @@ def shell_path(path):
     return '/' + value[0].lower() + value[2:] if len(value) > 1 and value[1] == ':' else value
 
 
+def timeout_wrapper_prefix(executable, *, target=None, self_check=False):
+    """按 timeout 选项和被执行命令解析，不依赖监督进程的参数层级。"""
+    test = '[[ $self_check == yes ]]' if self_check else '[[ $target == ' + shlex.quote(target or '*') + ' ]]'
+    if target is None and not self_check:
+        test = '[[ -n $target ]]'
+    return ['#!/bin/bash', 'original=("$@")', 'foreground=()',
+            'if [[ $1 == --foreground ]]; then foreground=(--foreground); shift; fi',
+            'if [[ $1 == -k ]]; then shift 2; fi', 'shift', 'command=("$@")',
+            "target='' output='' self_check=no", 'for ((i=0;i<$#;i++)); do',
+            'if [[ ${command[i]} == --subject ]]; then target=${command[i+1]}; output=${command[i+2]}; fi',
+            'if [[ ${command[i]} == --self-check ]]; then self_check=yes; output=$(dirname -- "${command[0]}"); fi',
+            'done', 'if ! ' + test + '; then exec ' + shlex.quote(shell_path(Path(executable))) + ' "${original[@]}"; fi']
+
+
+def mark_batch_pid(runner):
+    text = runner.read_text(encoding='utf-8').replace('set +v\n',
+           'set +v\nif [[ ${1:-} != --supervisor && ${1:-} != --subject ]]; then export CK_TEST_BATCH_PID=$$; fi\n', 1)
+    runner.write_bytes(text.encode('utf-8'))
+
+
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
+
+
+class SupervisorProtocolTests(unittest.TestCase):
+    def test_command_status_does_not_require_bash4_pid_variable(self):
+        self.check_protocol_failure('without-bashpid', expected=0)
+
+    def test_terminal_signal_during_job_query_keeps_live_owner(self):
+        shell = shutil.which('bash')
+        self.assertIsNotNone(shell)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='supervisor-job-query-') as temporary:
+            runner = Path(temporary) / 'query.sh'
+            source = ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh'
+            runner.write_text('#!/bin/bash\nset -euo pipefail\nsource ' + shlex.quote(shell_path(source)) + '\n'
+                              'trap ":" INT TERM HUP\nset -m\nsleep 10 & owner=$!\n'
+                              'bash -c \'sleep 0.1; kill -"$1" -- -"$2"\' signal "$1" "$$" & notifier=$!\n'
+                              'set +m\njobs() { command sleep 0.5; builtin jobs "$@"; }\n'
+                              'if ck_job_is_active "$owner"; then printf owned; else printf lost; fi\n'
+                              'kill -KILL "$owner"; wait "$owner" || :; wait "$notifier" || :\n',
+                              encoding='utf-8', newline='\n')
+            for signal in ('INT', 'TERM', 'HUP'):
+                with self.subTest(signal=signal):
+                    result = _run_process([shell, '--noprofile', '--norc', '-c',
+                                           'set -m; bash "$1" "$2" & root=$!; set +m; wait "$root"',
+                                           'owner-query', shell_path(runner), signal],
+                                          cwd=ROOT, env=os.environ.copy(), timeout=6)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, 'owned', result.stderr)
+
+    def test_lost_owner_identity_does_not_signal_unrelated_process(self):
+        shell = shutil.which('bash')
+        self.assertIsNotNone(shell)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='supervisor-stale-owner-') as temporary:
+            work = Path(temporary)
+            sentinel = subprocess.Popen([shell, '--noprofile', '--norc', '-c',
+                                         'printf "%s\\n" "$$" > "$1"; exec sleep 20',
+                                         'unrelated', shell_path(work / 'sentinel-pid')],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not (work / 'sentinel-pid').exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                pid = (work / 'sentinel-pid').read_text().strip()
+                source = ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh'
+                result = _run_process([shell, '--noprofile', '--norc', '-c',
+                                       'set -euo pipefail; source "$1"; result=$2; active_pid=$3; '
+                                       'active_state=$2/missing; active_clock= cancel_clock= interrupted=0 interrupt_epoch=0; '
+                                       'wait_supervisor; printf "%s %s\\n" "$supervisor_code" "$supervisor_cleanup_confirmed"',
+                                       'stale-owner', shell_path(source), shell_path(work), pid],
+                                      cwd=ROOT, env=os.environ.copy(), timeout=6)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), '125 0')
+                self.assertIsNone(sentinel.poll(), '丢失进程归属后仍向复用的 PID 发信号')
+            finally:
+                sentinel.terminate()
+                sentinel.wait(timeout=5)
+
+    def test_missing_completion_is_bounded_and_failed(self):
+        self.check_protocol_failure('missing')
+
+    def test_malformed_completion_is_bounded_and_failed(self):
+        self.check_protocol_failure('malformed')
+
+    def test_early_owner_exit_cannot_become_success(self):
+        self.check_protocol_failure('early')
+
+    def test_truncated_completion_cannot_become_success(self):
+        self.check_protocol_failure('truncated')
+
+    def test_multiple_completion_rows_cannot_become_success(self):
+        self.check_protocol_failure('multiple')
+
+    def test_completion_trailing_bytes_cannot_become_success(self):
+        self.check_protocol_failure('trailing')
+
+    def test_ready_trailing_bytes_cannot_become_success(self):
+        self.check_protocol_failure('ready-trailing')
+
+    def test_parent_cancel_during_owner_startup_is_bounded(self):
+        self.check_protocol_failure('cancel')
+
+    def test_atomic_publication_failure_keeps_cleanup_anchor(self):
+        self.check_protocol_failure('publish-failure')
+
+    def test_real_timeout_kill_after_preserves_command_status(self):
+        shell = shutil.which('bash')
+        direct = _run_process([shell, '--noprofile', '--norc', '-c',
+                               'export PATH="/usr/bin:/bin:$PATH"; timeout --foreground -k 1.5 1 bash -c \'trap "" TERM; while :; do :; done\''],
+                              cwd=ROOT, env=os.environ.copy(), timeout=6)
+        self.assertIn(direct.returncode, (124, 137), direct.stdout + direct.stderr)
+        self.check_protocol_failure('kill-after', expected=direct.returncode)
+
+    def test_owner_killed_after_start_is_explicitly_unconfirmed(self):
+        self.check_protocol_failure('owner-killed')
+
+    def check_protocol_failure(self, mode, expected=125):
+        shell = shutil.which('bash')
+        self.assertIsNotNone(shell)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='supervisor-protocol-') as temporary:
+            work = Path(temporary)
+            result = work / 'result-12345678' / 'probe'
+            result.mkdir(parents=True)
+            commands = work / 'bin'
+            commands.mkdir()
+            # 只替换原子发布边界：真实 owner 已写 ready，并保持组锚点。
+            mv = commands / 'mv'
+            mv.write_text('#!/bin/bash\ncase "$CK_PROTOCOL_MODE" in\n'
+                          'malformed) printf "CK_SUPERVISOR_V1 broken 0\\n" > "$3" ;;\n'
+                          'truncated) printf "CK_SUPERVISOR_V1 %s 0" "$PPID" > "$3" ;;\n'
+                          'multiple) cat "$2" "$2" > "$3" ;;\n'
+                          'trailing) cat "$2" > "$3"; printf TRAILING >> "$3" ;;\n'
+                          'ready-trailing) cat "$2" > "$3"; printf TRAILING >> "$(dirname -- "$3")/ready" ;;\n'
+                          'publish-failure) exit 7 ;;\n'
+                          'kill-after|owner-killed|without-bashpid) exec /usr/bin/mv "$@" ;;\nesac\nexit 0\n',
+                          encoding='utf-8', newline='\n')
+            mv.chmod(0o755)
+            source = (ROOT / 'scripts/device_collection_sources/private-process-supervisor.sh').read_text(encoding='utf-8')
+            runner = work / 'run.sh'
+            runner.write_text('#!/bin/bash\nset -euo pipefail\n'
+                              'if [[ $CK_PROTOCOL_MODE == without-bashpid ]]; then unset BASHPID; fi\n'
+                              'work=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
+                              'if [[ $' + '{1:-} == --supervisor ]]; then\n'
+                              'if [[ $CK_PROTOCOL_MODE == early ]]; then exit 73; fi\n'
+                              'if [[ $CK_PROTOCOL_MODE == cancel ]]; then sleep 0.1; fi\nfi\n' + source +
+                              '\nresult="$work/result-12345678/probe"\ninterrupted=0 interrupt_epoch=0 active_pid=\n'
+                              'printf "%s\\n" "$$" > "$work/root-pid"\n'
+                              "trap 'interrupted=143; interrupt_epoch=$((interrupt_epoch+1)); if [[ -n $active_pid ]]; then kill -TERM $active_pid 2>/dev/null || :; fi' TERM\n"
+                              'if [[ $CK_PROTOCOL_MODE == cancel ]]; then root=$$; (sleep 0.02; kill -TERM "$root") & fi\n'
+                              'if [[ $CK_PROTOCOL_MODE == kill-after || $CK_PROTOCOL_MODE == owner-killed ]]; then\n'
+                              'ck_start_supervisor "$result" 1 "$BASH" -c \'trap "" TERM; printf "%s\\n" "$$" > "$1"; while :; do :; done\' worker "$work/worker-pid" > /dev/null 2>&1\n'
+                              'else ck_start_supervisor "$result" 1 "$BASH" -c "exit 0"; fi\n'
+                              'if [[ $CK_PROTOCOL_MODE == owner-killed ]]; then until [[ -s $work/worker-pid ]]; do sleep 0.01; done; kill -KILL "$active_pid"; fi\n'
+                              'wait_supervisor\nprintf "%s\\n" "$supervisor_code" > "$work/observed"\n'
+                              'printf "%s\\n" "$supervisor_cleanup_confirmed" > "$work/cleanup-confirmed"\n',
+                              encoding='utf-8', newline='\n')
+            environment = dict(os.environ, CK_PROTOCOL_MODE=mode)
+            environment['CK_PROTOCOL_BIN'] = shell_path(commands)
+            process = subprocess.Popen([shell, '--noprofile', '--norc', '-c',
+                                        'export PATH="$CK_PROTOCOL_BIN:/usr/bin:/bin:$PATH"; exec bash "$1"',
+                                        'protocol-test', shell_path(runner)],
+                                       env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            sentinel = subprocess.Popen([shell, '--noprofile', '--norc', '-c', 'sleep 20'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            timed_out = False
+            try:
+                process.communicate(timeout=6)
+                self.assertIsNone(sentinel.poll(), '监督收尾误杀无关进程组')
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            finally:
+                identifiers = []
+                for path, group in ((result / 'supervisor/ready', True), (work / 'root-pid', False), (work / 'worker-pid', False)):
+                    if path.exists() and path.read_text().strip().isdigit():
+                        identifiers.append(('-' if group else '') + path.read_text().strip())
+                subprocess.run([shell, '--noprofile', '--norc', '-c',
+                                'for pid; do kill -KILL -- "$pid" 2>/dev/null || :; done', 'cleanup', *identifiers],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
+                sentinel.terminate()
+                sentinel.wait(timeout=5)
+            self.assertFalse(timed_out, '监督协议异常后无限等待 owner')
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual((work / 'observed').read_text(), str(expected) + '\n')
+            if expected == 125:
+                self.assertIn('failure\tsupervisor-', (result / 'installation.tsv').read_text())
+            if mode == 'owner-killed':
+                self.assertEqual((work / 'cleanup-confirmed').read_text(), '0\n')
+                self.assertIn('supervisor-cleanup-unconfirmed', (result / 'installation.tsv').read_text())
 
 
 class ShellLauncherTests(unittest.TestCase):
@@ -130,11 +320,16 @@ class ShellLauncherTests(unittest.TestCase):
     def invoke(self, env=None):
         before = set(self.package.glob('result-*'))
         variables = dict(os.environ, CK_TEST_BIN=shell_path(self.bin), CK_TEST_CALLS=shell_path(self.calls),
-                         CK_TEST_RUN=shell_path(self.package / 'run.sh'))
+                         CK_TEST_RUN=shell_path(self.package / 'run.sh'),
+                         CK_TEST_ROOT_LOG=shell_path(self.work / 'group-root.log'))
         variables.update(env or {})
+        launch = ('set -m; bash "$CK_TEST_RUN" > "$CK_TEST_ROOT_LOG" 2>&1 & batch=$!; '
+                  'set +m; wait "$batch"; code=$?; cat "$CK_TEST_ROOT_LOG"; exit "$code"'
+                  if variables.get('CK_TEST_GROUP_SIGNAL') == 'yes' else 'exec sh "$CK_TEST_RUN"')
         result = _run_process([self.shell, '--noprofile', '--norc', '-c',
-                               'chmod +x "$CK_TEST_BIN"/*; export PATH="$CK_TEST_BIN:/usr/bin:/bin:$PATH"; exec sh "$CK_TEST_RUN"'],
-                              cwd=self.work, env=variables, timeout=120)
+                               'chmod +x "$CK_TEST_BIN"/*; export PATH="$CK_TEST_BIN:/usr/bin:/bin:$PATH"; ' + launch],
+                              cwd=self.work, env=variables,
+                              timeout=20 if variables.get('CK_TEST_GROUP_SIGNAL') == 'yes' else 120)
         created = set(self.package.glob('result-*')) - before
         self.assertEqual(len(created), 1, result.stdout + result.stderr)
         output = created.pop()
@@ -243,8 +438,26 @@ class ShellLauncherTests(unittest.TestCase):
         self.assertIn('failure\texecutable-path', (output / 'qq-current/installation.tsv').read_text())
         self.assertEqual((output / 'jd-current/exit-code.txt').read_text(), '0\n')
 
-    def bounded_supervisor(self, signal=None):
+    def bounded_supervisor(self, signal=None, group_signal=False):
         self.control_collectors()
+        mark_batch_pid(self.package / 'run.sh')
+        if group_signal:
+            runner = self.package / 'run.sh'
+            # 只阻塞一次目标快照；后续查询不能累加假延迟并耗尽子进程寿命。
+            boundary = ('jobs() { '
+                        'if [[ $$ == ${CK_TEST_BATCH_PID:-} && -s $CK_TEST_PIDS ]] && '
+                        'mkdir "$CK_TEST_POLL.claim" 2>/dev/null; then '
+                        'printf waiting > "$CK_TEST_POLL"; local started=$SECONDS; '
+                        'until [[ -f $CK_TEST_POLL.sent ]]; do '
+                        'if ((SECONDS-started>=3)); then printf timeout > "$CK_TEST_POLL.timeout"; return 75; fi; '
+                        'command sleep 0.01; done; '
+                        'fi; builtin jobs "$@"; }\n'
+                        if group_signal == 'jobs' else 'sleep() { '
+                   'if [[ $1 == 0.02 && $$ == ${CK_TEST_BATCH_PID:-} && -s $CK_TEST_PIDS ]]; then '
+                   'printf waiting > "$CK_TEST_POLL"; command sleep 1; else command sleep "$@"; fi; }\n')
+            text = runner.read_text(encoding='utf-8').replace('set +v\n', 'set +v\n' + boundary, 1)
+            runner.write_bytes(text.encode('utf-8'))
+        self.reseal()
         executable = shutil.which('timeout', path=str(Path(self.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
         self.assertIsNotNone(executable)
         marker = self.work / 'blocked-preflight'
@@ -253,21 +466,32 @@ class ShellLauncherTests(unittest.TestCase):
                      'printf started > "$CK_TEST_BLOCKED"\ntrap "" INT TERM\nsleep 10 &\n'
                      'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\nwait "$sleeper"\n'
                      'printf late > "$CK_TEST_LATE"\nfi\nprintf "%s\\n" "$1"\n')
-        wrapper = ['#!/bin/bash', 'if [[ ${6:-} != --subject || ${7:-} != gurd-current ]]; then exec ' +
-                   shlex.quote(shell_path(Path(executable))) + ' "$@"; fi', 'batch_pid=$PPID']
+        wrapper = timeout_wrapper_prefix(executable, target='gurd-current') + ['batch_pid=$CK_TEST_BATCH_PID']
         if signal:
-            wrapper += ['(', 'helper_start=$SECONDS', 'until [[ -f $CK_TEST_BLOCKED ]]; do',
+            signal_target = '-- -"$batch_pid"' if group_signal else '"$batch_pid"'
+            ready = '$CK_TEST_POLL' if group_signal else '$CK_TEST_BLOCKED'
+            signal_failure = '{ printf failed > "$CK_TEST_POLL.signal-failed"; exit 76; }' if group_signal else ':'
+            wrapper += ['(', 'helper_start=$SECONDS', 'until [[ -f ' + ready + ' ]]; do',
                         '((SECONDS-helper_start<8)) || exit 75', 'kill -0 "$batch_pid" 2>/dev/null || exit 76',
-                        'sleep 0.02', 'done', f'kill -{signal} "$batch_pid"', 'sleep 0.05',
-                        f'kill -{signal} "$batch_pid" 2>/dev/null || :', ') &', 'signal_helper=$!']
-        wrapper += ['trap ":" INT TERM', 'shift 3',
-                    shlex.quote(shell_path(Path(executable))) + ' -k 0.2 3 "$@"', 'code=$?',
-                    'if [[ -f $5/exit-code.txt || -f $(dirname -- "$5")/exit-code.txt ]]; then',
+                        'sleep 0.02', 'done', 'sleep 0.1',
+                        f'kill -{signal} {signal_target} || {signal_failure}', 'sleep 0.05',
+                        f'kill -{signal} {signal_target} 2>/dev/null || {signal_failure}',
+                        'printf sent > "$CK_TEST_POLL.sent"', ') &', 'signal_helper=$!']
+        wrapper += ['child_pid= pending=no',
+                    'cancel() { pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
+                    'trap cancel INT TERM',
+                    shlex.quote(shell_path(Path(executable))) + ' "${foreground[@]}" -k 0.2 3 "${command[@]}" &',
+                    'child_pid=$!', 'if [[ $pending == yes ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi',
+                    'wait "$child_pid"; code=$?',
+                    'if kill -0 "$child_pid" 2>/dev/null; then wait "$child_pid"; code=$?; fi',
+                    'if [[ -f $output/exit-code.txt || -f $(dirname -- "$output")/exit-code.txt ]]; then',
                     'printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
                     'if [[ -n ${signal_helper:-} ]]; then wait "$signal_helper" || exit 75; fi', 'exit "$code"']
         self.program('timeout', '\n'.join(wrapper) + '\n')
         return {'CK_TEST_BLOCKED': shell_path(marker), 'CK_TEST_STOPPED': shell_path(stopped),
                 'CK_TEST_LATE': shell_path(self.work / 'late-background'),
+                'CK_TEST_GROUP_SIGNAL': 'yes' if group_signal else 'no',
+                'CK_TEST_POLL': shell_path(self.work / 'poll-waiting'),
                 'CK_TEST_PIDS': shell_path(self.work / 'child-pids')}, stopped
 
     def assert_no_background_children(self):
@@ -362,6 +586,34 @@ class ShellLauncherTests(unittest.TestCase):
         self.assertNotEqual(codes[0], '0')
         self.assertEqual(codes[1:], ['0', '0'])
 
+    def test_returned_collector_cannot_leave_live_descendants(self):
+        self.control_collectors()
+        helper = self.work / 'lingering-helper.sh'
+        helper.write_text('#!/bin/bash\ntrap "" INT TERM\nsleep 10 &\n'
+                          'sleeper=$!\nprintf "%s %s\\n" "$$" "$sleeper" > "$CK_TEST_PIDS"\n'
+                          'wait "$sleeper"\nprintf late > "$CK_TEST_LATE"\n',
+                          encoding='utf-8', newline='\n')
+        collector = self.package / (BATCH_TARGETS[0] + '.sh')
+        collector.write_text('#!/bin/bash\nbash "$CK_TEST_HELPER" > /dev/null 2>&1 &\n'
+                             'until [[ -s $CK_TEST_PIDS ]]; do sleep 0.01; done\nexit 7\n',
+                             encoding='utf-8', newline='\n')
+        self.reseal()
+        env = {'CK_TEST_HELPER': shell_path(helper),
+               'CK_TEST_PIDS': shell_path(self.work / 'child-pids'),
+               'CK_TEST_LATE': shell_path(self.work / 'late-background')}
+        try:
+            result, output = self.invoke(env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual([row.split('\t')[-1] for row in (output / 'index.tsv').read_text().splitlines()],
+                             ['7', '0', '0'])
+            self.assert_no_background_children()
+            self.assertFalse((self.work / 'late-background').exists())
+        finally:
+            pids = (self.work / 'child-pids').read_text().split()
+            subprocess.run([self.shell, '--noprofile', '--norc', '-c',
+                            'for pid; do kill -KILL "$pid" 2>/dev/null || :; done', 'cleanup', *pids],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+
     def test_repeated_int_and_term_reap_before_final_state_and_skip_later_targets(self):
         for signal, expected in (('INT', 130), ('TERM', 143)):
             with self.subTest(signal=signal):
@@ -374,6 +626,48 @@ class ShellLauncherTests(unittest.TestCase):
                 self.assertEqual(len((output / 'index.tsv').read_text().splitlines()), 1)
                 self.assertFalse((output / 'qq-current').exists())
                 (self.work / 'blocked-preflight').unlink()
+
+    def test_terminal_group_signals_reap_children_before_final_state(self):
+        self.check_terminal_group_signals('sleep')
+
+    def test_terminal_group_signals_cannot_destroy_owner_identity_snapshot(self):
+        self.check_terminal_group_signals('jobs')
+
+    def check_terminal_group_signals(self, boundary):
+        runner = self.package / 'run.sh'
+        original = runner.read_bytes()
+        for signal, expected in (('INT', 130), ('TERM', 143), ('HUP', 129)):
+            with self.subTest(signal=signal):
+                runner.write_bytes(original)
+                before = set(self.package.glob('result-*'))
+                env, stopped = self.bounded_supervisor(signal, group_signal=boundary)
+                try:
+                    result, output = self.invoke(env)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    self.assertTrue(stopped.is_file(), '终态前未确认受控命令已停止')
+                    self.assertEqual(stopped.read_text(), 'stopped')
+                    self.assertTrue((self.work / 'poll-waiting.sent').is_file(), '未完成目标边界信号注入')
+                    self.assertFalse((self.work / 'poll-waiting.timeout').exists(), '信号屏障超时后继续执行')
+                    self.assertFalse((self.work / 'poll-waiting.signal-failed').exists(), '目标边界信号发送失败')
+                    self.assert_no_background_children()
+                    self.assertFalse((self.work / 'late-background').exists())
+                    self.assertEqual(len((output / 'index.tsv').read_text().splitlines()), 1)
+                    self.assertFalse((output / 'qq-current').exists())
+                finally:
+                    paths = [path / 'gurd-current/supervisor/ready'
+                             for path in set(self.package.glob('result-*')) - before
+                             if (path / 'gurd-current/supervisor/ready').is_file()]
+                    pids = [path.read_text().strip() for path in paths if path.read_text().strip().isdigit()]
+                    subprocess.run([self.shell, '--noprofile', '--norc', '-c',
+                                    'for pid; do kill -KILL -- -"$pid" 2>/dev/null || :; done', 'cleanup', *pids],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                    for name in ('blocked-preflight', 'poll-waiting', 'poll-waiting.sent', 'child-pids',
+                                 'poll-waiting.timeout', 'poll-waiting.signal-failed',
+                                 'supervisor-stopped', 'late-background'):
+                        (self.work / name).unlink(missing_ok=True)
+                    claim = self.work / 'poll-waiting.claim'
+                    if claim.exists():
+                        claim.rmdir()
 
     def test_expired_batch_budget_performs_no_installation_read(self):
         runner = self.package / 'run.sh'
@@ -388,16 +682,16 @@ class ShellLauncherTests(unittest.TestCase):
 
     def test_interrupt_wait_race_retains_real_reaped_exit(self):
         executable = shutil.which('timeout', path=str(Path(self.shell).parent)) if os.name == 'nt' else shutil.which('timeout')
-        self.program('timeout', '#!/bin/bash\nif [[ ${6:-} != --subject ]]; then exec ' +
-                     shlex.quote(shell_path(Path(executable))) + ' "$@"; fi\n'
-                     'trap ":" TERM\nsleep 0.2\nkill -TERM "$PPID"\nsleep 0.05\nexit 73\n')
+        self.program('timeout', '\n'.join(timeout_wrapper_prefix(executable)) + '\n'
+                     'trap ":" TERM\nsleep 0.2\nkill -TERM "$CK_TEST_BATCH_PID"\nsleep 0.05\nexit 73\n')
         # 在真实 wait/真实终止子进程边界制造已知竞争；不改变生产监督分支。
         runner = self.package / 'run.sh'
         text = runner.read_text(encoding='utf-8').replace('set +v\n',
-                    'set +v\nwait() { builtin wait "$@"; local code=$?; '
+                    'set +v\nwait() { '
                     'if [[ ${CK_TEST_WAITED:-} != yes ]]; then CK_TEST_WAITED=yes; '
-                    'sleep 0.3; return 143; fi; return "$code"; }\n', 1)
+                    'kill -TERM "$$"; return 143; fi; builtin wait "$@"; }\n', 1)
         runner.write_bytes(text.encode('utf-8'))
+        mark_batch_pid(runner)
         self.reseal()
         result, output = self.invoke()
         self.assertEqual(result.returncode, 143)

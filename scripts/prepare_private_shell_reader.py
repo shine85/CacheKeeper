@@ -12,6 +12,7 @@ import zipfile
 from private_dynamic_profiles import BATCH_TARGETS, get_profile, profile_digest
 from private_shell_reader import build_script, SCAN_LIMIT
 from private_shell_resume import build_script as build_resume_script
+from private_process_supervisor import embed_supervisor
 
 SOURCE = Path(__file__).parent / 'device_collection_sources/private-shell-run.sh'
 
@@ -33,7 +34,7 @@ def prepare(output, *, targets=BATCH_TARGETS, resume_recipe=None):
                   'target_image': profile['image'], 'target_digest': profile_digest(profile)}
         assignments = '; '.join(key + '=' + shlex.quote(value) for key, value in values.items())
         cases.append('        ' + shlex.quote(profile['id']) + ') ' + assignments + ' ;;')
-    runner = SOURCE.read_text(encoding='utf-8').replace('@TARGETS@', shlex.join(targets))
+    runner = embed_supervisor(SOURCE.read_text(encoding='utf-8')).replace('@TARGETS@', shlex.join(targets))
     runner = runner.replace('        # TARGET_CASES', '\n'.join(cases))
     files = {'run.sh': runner}
     files.update({target + '.sh': build_resume_script(resume_recipe)

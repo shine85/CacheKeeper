@@ -7,6 +7,7 @@ set +v
 export LC_ALL=C
 work=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 cd -- "$work"
+# PRIVATE_PROCESS_SUPERVISOR
 batch_mode=false
 sealed_self_check_only=false
 if [[ $sealed_self_check_only == true && $# != 0 ]]; then exit 2; fi
@@ -106,8 +107,7 @@ reader_self_check() {
     mkdir -- "$startup" || fail reader-self-check-directory
     prepare_execution_copy "$startup"
     printf '先检查工具自身能否启动；此阶段不查询 APP。\n'
-    timeout -k 2 10 "$execution_reader" --self-check > "$startup/stdout.txt" 2> "$startup/stderr.txt" &
-    active_pid=$!
+    ck_start_supervisor "$startup" 10 "$execution_reader" --self-check > "$startup/stdout.txt" 2> "$startup/stderr.txt"
     wait_supervisor
     code=$supervisor_code
     printf '%s\n' "$code" > "$startup/exit-code.txt"
@@ -116,19 +116,6 @@ reader_self_check() {
     ((code==0)) || fail reader-self-check
     marker=$(base64 < "$startup/stdout.txt" | tr -d '\r\n') || fail reader-self-check-output
     [[ $marker == Q0tfUFJJVkFURV9SRUFERVJfU0VMRl9DSEVDS19WMQo= && ! -s $startup/stderr.txt ]] || fail reader-self-check-output
-}
-wait_supervisor() {
-    local wait_epoch
-    while :; do
-        wait_epoch=$interrupt_epoch
-        if wait "$active_pid"; then supervisor_code=0; else supervisor_code=$?; fi
-        ((interrupt_epoch!=wait_epoch)) || break
-        if ! kill -0 "$active_pid" 2>/dev/null; then
-            if wait "$active_pid"; then supervisor_code=0; else supervisor_code=$?; fi
-            break
-        fi
-    done
-    active_pid=''
 }
 field() {
     local key=$1 pattern=$2 encoded value normalized
@@ -241,9 +228,10 @@ else
     stop_batch() {
         interrupted=$1
         interrupt_epoch=$((interrupt_epoch+1))
-        if [[ -n $active_pid ]]; then kill -"$2" "$active_pid" 2>/dev/null || :; fi
+        ck_signal_owned_job "$2" "$active_pid"
     }
     trap finish_batch EXIT
+    trap 'stop_batch 129 HUP' HUP
     trap 'stop_batch 130 INT' INT
     trap 'stop_batch 143 TERM' TERM
     : > "$result/index.tsv"
@@ -251,7 +239,7 @@ fi
 : > "$result/stderr.txt"
 if [[ $self_check_only == true ]]; then printf 'self-check-only-v1\n' > "$result/mode.txt"; fi
 if ! verify_with_evidence "$result/payload-verification.txt"; then fail payload-verification; fi
-required_tools=(timeout stat base64 tr awk sha256sum chmod cp)
+required_tools=(timeout stat base64 tr awk sha256sum chmod cp bash mkdir realpath mv sleep)
 if [[ $self_check_only == false ]]; then required_tools+=(uicache rootfs jbroot realpath plutil head); fi
 for tool in "${required_tools[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing-tool-$tool"
@@ -274,8 +262,7 @@ for target in "${batch_targets[@]}"; do
     supervisor_timeout_seconds=190
     ((remaining>=192)) || supervisor_timeout_seconds=$((remaining-2))
     printf '开始 %s；当前项目含预检最多 %s 秒。\n' "$target_id" "$supervisor_timeout_seconds"
-    timeout -k 2 "$supervisor_timeout_seconds" "$BASH" "$work/run.sh" --subject "$target_id" "$result" "$supervisor_timeout_seconds" &
-    active_pid=$!
+    ck_start_supervisor "$result" "$supervisor_timeout_seconds" "$BASH" "$work/run.sh" --subject "$target_id" "$result" "$supervisor_timeout_seconds"
     # wait 可被重复的 INT/TERM 打断；必须持续等待同一个 supervisor 真正退出后，
     # 才能写入该目标终态和根 index。否则 timeout/subject 仍可能在后台改写结果。
     wait_supervisor
@@ -291,8 +278,9 @@ for target in "${batch_targets[@]}"; do
     printf '%s\n' "$code" > "$result/exit-code.txt"
     write_execution "$code"
     printf '%s\t%s\t%s\n' "$target_id" "$target_digest" "$code" >> "$batch_result/index.tsv"
-    printf '结束 %s，退出码 %s；已保留本项结果。\n' "$target_id" "$code"
     ((interrupted==0)) || exit "$interrupted"
+    ((supervisor_cleanup_confirmed==1)) || exit 1
+    printf '结束 %s，退出码 %s；已保留本项结果。\n' "$target_id" "$code"
     if ((code!=0)); then batch_status=1; fi
 done
 exit "$batch_status"
