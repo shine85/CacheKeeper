@@ -10,8 +10,8 @@ def main():
         out=Path(folder)
         current=(ROOT/'AxsCacheKeeperQQImageSource.m').read_text(encoding='utf-8')
         regressions=(
-            ('large-immutable-missing', 'NSArray *datas=@[data,[data mutableCopy],NSData.data,large,largeImmutable];',
-             'NSArray *datas=@[data,[data mutableCopy],NSData.data,large]; (void)largeImmutable;',
+            ('dispatch-origin-missing', 'axs_cachekeeper_qq_shape(datas[n],@selector(length),NULL,axs_cachekeeper_qq_dispatch_base)',
+             'axs_cachekeeper_qq_shape(datas[n],@selector(length),NULL,NULL)',
              'large immutable Foundation payload has a recorded shape'),
             ('sync-unproven', 'axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadUnknown)',
              'axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadNonempty)',

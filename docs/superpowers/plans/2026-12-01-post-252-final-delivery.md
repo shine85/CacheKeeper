@@ -12,6 +12,12 @@
 
 ## 当前执行顺序：2026-12-07 整组落地
 
+**2026-12-09 开发验证恢复。** 同验证分支已完成 #268（`ae4c8f4`）与 #269（`05505c9`）完整构建：六个真实图片 SDK、Theos 产品及独立工具构建/验包均成功；Apple 69 组各有 68 组通过，唯一 QQ 来源行为失败使 UIKit 跳过。这两次不是整体成功包，不交手机验收。ARC 异常释放、逐 writer 回执、QQ 同 owner 恢复分析、多目标就绪增补/撤回及窗口结束通知已有实际对应证据；百度普通图片同 owner 恢复消费已补齐并通过离线正负例，宿主效果仍待证。
+
+#269 的当前实现首先运行，明确输出大块不可变 `NSData` 的实际类为 `OS_dispatch_data`，class 和 length IMP 均不属于原 Foundation/CoreFoundation 两镜像，导致已知字节被当成未知而放行；仅增加长度样本不足以修复。固定官方依据为 [Apple libdispatch 1173.0.3 data.m](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.m#L23-L34) 的 NSData 桥接，以及同文件第 128 行和 [data.c 第 311 行](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.c#L311-L314) 的长度语义；该公开版本不冒称当前系统版本。修正只为自造 NSData 工厂样本增加 `dispatch_data_get_size` 符号确定的 libdispatch 镜像，继续 exact class/length IMP 校验，数组和字符串不扩大来源。自定义 NSData 与被替换 length 必须零调用拒绝；当前完整行为先运行，再执行撤销 dispatch 来源及原三个精确反例。下一次同 SHA Apple 行为与完整 UIKit 尚待，不能提前标修复完成。
+
+产品剩余保持明确：QQ 仅 QMusic/ImageCache，重叠 owner 会阻止清理和限写；百度仅普通图片，网盘主体事务未实现。Gurd 当前 41.4.0 的保留判定、删除、完成关联事务未证，源码仍保留旧身份及 scopeUnproven；Swiftgram 缺活账号桥接与索引/文件事务；京东既往被拒路线继续停止。普通图片就绪提示、报告判读和官方 SDK 通过均不代替这些能力。
+
 **2026-12-08 验证续行状态（覆盖下文旧的未上传表述）。** 首次上传后，用户在追加验证确认中明确要求“找方法，继续进行”，随后持续要求完成，因此同一 `codex/apple-native-validation-20261207` 分支已继续修复和验证；授权仍不含 main 合并、发布或手机安装。当前远端 `5d1bd65/#258` 的 Linux 回归证明终态后仍有 S 状态活后代，Apple 未执行。当前候选集中修复两种入口的共享监督：保留独立组 owner，内层 timeout 留在同组，根在真实终态前回收全组；保留实际命令退出码、限定期限与未知状态失败。同步修复 Bash 3.2 变量兼容、前台组取消、旧 PID 归属以及轮询重复查询开销。Windows 当前完整动态 148 项（268.701 秒）和 Shell 94 项（598.824 秒）均在原 300/660 秒预算内通过，零跳过；当前代码同 SHA Linux/Apple 尚待上传后验证。此为采集工具与开发验证修复，不新增五主体生产适配结论。最终以候选项目 memory 和同 SHA Actions 结果记录后续终态，未通过前不交付手机包。
 
 **2026-12-07 一次验证上传授权。** 用户明确同意“允许一次仅验证上传，不发布”：当前候选集中整理、复核后，一次性提交到独立 `codex/` 验证分支，运行现有 `workflow_dispatch` 的 `native_only=true`。这只调整开发侧 Apple 验证的上传先后，不代表五主体已完成，不合并 main、不创建 Release、不让手机安装。先核本轮相关文件和依赖闭包，排除本地进度、原始采集、BK/tmp/memory 及无关改动；测试必须绑定实际上传 SHA。UIKit、图片框架矩阵、Theos、deb 和集中手机验收仍按完整功能包交付流程执行。若这一次云验证失败，先完整定位和集中本地修复，后续上传不视为本次一次授权的自动延伸。

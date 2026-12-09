@@ -77,39 +77,41 @@ static const void *axs_cachekeeper_qq_gate_key=&axs_cachekeeper_qq_gate_key;
 static NSArray<NSString *> *axs_cachekeeper_qq_root_paths;
 typedef struct {Class cls;IMP first,second;} AxsCacheKeeperQQPayloadShape;
 static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_array_shapes[2],axs_cachekeeper_qq_string_shapes[5],axs_cachekeeper_qq_data_shapes[5];
-static const void *axs_cachekeeper_qq_foundation_base,*axs_cachekeeper_qq_corefoundation_base;
+static const void *axs_cachekeeper_qq_foundation_base,*axs_cachekeeper_qq_corefoundation_base,*axs_cachekeeper_qq_dispatch_base;
 
-static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_shape(id sample,SEL first,SEL second) {
+static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_shape(id sample,SEL first,SEL second,const void *additionalBase) {
  Class cls=object_getClass(sample);const char *image=class_getImageName(cls);
  Dl_info owner={0},one={0},two={0};IMP a=class_getMethodImplementation(cls,first),b=second ? class_getMethodImplementation(cls,second) : NULL;
  if (!image || !dladdr((__bridge const void *)cls,&owner) ||
-     (owner.dli_fbase!=axs_cachekeeper_qq_foundation_base && owner.dli_fbase!=axs_cachekeeper_qq_corefoundation_base) ||
+     (owner.dli_fbase!=axs_cachekeeper_qq_foundation_base && owner.dli_fbase!=axs_cachekeeper_qq_corefoundation_base && owner.dli_fbase!=additionalBase) ||
      !a || !dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)a),&one) ||
-     (one.dli_fbase!=axs_cachekeeper_qq_foundation_base && one.dli_fbase!=axs_cachekeeper_qq_corefoundation_base) ||
+     (one.dli_fbase!=axs_cachekeeper_qq_foundation_base && one.dli_fbase!=axs_cachekeeper_qq_corefoundation_base && one.dli_fbase!=additionalBase) ||
      (second && (!b || !dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)b),&two) ||
-       (two.dli_fbase!=axs_cachekeeper_qq_foundation_base && two.dli_fbase!=axs_cachekeeper_qq_corefoundation_base))))
+       (two.dli_fbase!=axs_cachekeeper_qq_foundation_base && two.dli_fbase!=axs_cachekeeper_qq_corefoundation_base && two.dli_fbase!=additionalBase))))
   return (AxsCacheKeeperQQPayloadShape){0};
  return (AxsCacheKeeperQQPayloadShape){cls,a,b};
 }
 static void axs_cachekeeper_qq_prepare_payload_shapes(void) {
  static dispatch_once_t once;dispatch_once(&once,^{
-  Dl_info foundation={0},core={0};
+  Dl_info foundation={0},core={0},dispatch={0};
   // 用框架导出符号确定归属；桥接集合类不承诺定义在 Foundation 镜像中。
   if (!dladdr((const void *)&NSFoundationVersionNumber,&foundation) || !dladdr((const void *)CFArrayGetCount,&core)) return;
   axs_cachekeeper_qq_foundation_base=foundation.dli_fbase;axs_cachekeeper_qq_corefoundation_base=core.dli_fbase;
+  // NSData 工厂可返回 libdispatch 的 OS_dispatch_data；只为自造 data 样本登记该系统来源。
+  if (dladdr((const void *)dispatch_data_get_size,&dispatch)) axs_cachekeeper_qq_dispatch_base=dispatch.dli_fbase;
   // Mirror both fixed upstream immutable array factories. Samples
   // belong to us; no payload object is asked to describe or classify itself.
-  axs_cachekeeper_qq_array_shapes[0]=axs_cachekeeper_qq_shape([NSArray arrayWithObjects:@"key",nil],@selector(count),@selector(objectAtIndex:));
-  axs_cachekeeper_qq_array_shapes[1]=axs_cachekeeper_qq_shape([NSArray arrayWithObjects:@"key",NSData.data,nil],@selector(count),@selector(objectAtIndex:));
+  axs_cachekeeper_qq_array_shapes[0]=axs_cachekeeper_qq_shape([NSArray arrayWithObjects:@"key",nil],@selector(count),@selector(objectAtIndex:),NULL);
+  axs_cachekeeper_qq_array_shapes[1]=axs_cachekeeper_qq_shape([NSArray arrayWithObjects:@"key",NSData.data,nil],@selector(count),@selector(objectAtIndex:),NULL);
   NSString *shortString=[[NSString alloc] initWithBytes:"key" length:3 encoding:NSUTF8StringEncoding];
   NSString *longString=[[NSString alloc] initWithBytes:"0123456789abcdef0123456789abcdef" length:32 encoding:NSUTF8StringEncoding];
   NSArray *strings=@[@"literal",shortString,longString,[longString mutableCopy],[[NSString alloc] initWithFormat:@"%@-%@",longString,longString]];
-  for (NSUInteger n=0;n<strings.count;n++) axs_cachekeeper_qq_string_shapes[n]=axs_cachekeeper_qq_shape(strings[n],@selector(length),NULL);
+  for (NSUInteger n=0;n<strings.count;n++) axs_cachekeeper_qq_string_shapes[n]=axs_cachekeeper_qq_shape(strings[n],@selector(length),NULL,NULL);
   unsigned char bytes[32]={0};NSData *data=[NSData dataWithBytes:bytes length:sizeof(bytes)];
   NSMutableData *large=[NSMutableData dataWithLength:131072];
   NSData *largeImmutable=[NSData dataWithBytes:large.bytes length:large.length];
   NSArray *datas=@[data,[data mutableCopy],NSData.data,large,largeImmutable];
-  for (NSUInteger n=0;n<datas.count;n++) axs_cachekeeper_qq_data_shapes[n]=axs_cachekeeper_qq_shape(datas[n],@selector(length),NULL);
+  for (NSUInteger n=0;n<datas.count;n++) axs_cachekeeper_qq_data_shapes[n]=axs_cachekeeper_qq_shape(datas[n],@selector(length),NULL,axs_cachekeeper_qq_dispatch_base);
  });
 }
 static BOOL axs_cachekeeper_qq_shape_matches(id value,const AxsCacheKeeperQQPayloadShape *shape,SEL first,SEL second) {

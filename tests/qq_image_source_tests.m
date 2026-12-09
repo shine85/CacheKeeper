@@ -23,6 +23,13 @@ static BOOL axs_qq_test_restricted(id owner) {
 }
 
 static void ck(BOOL ok,const char *message) {if (!ok) {fprintf(stderr,"FAIL: qq-source: %s\n",message);exit(1);}}
+static NSUInteger axs_qq_foreign_length_calls;
+static NSUInteger axs_qq_foreign_length(id object,SEL selector) {(void)object;(void)selector;axs_qq_foreign_length_calls++;return 131072;}
+@interface AxsCacheKeeperQQForeignData : NSData @end
+@implementation AxsCacheKeeperQQForeignData
+- (NSUInteger)length {axs_qq_foreign_length_calls++;return 131072;}
+- (const void *)bytes {return NULL;}
+@end
 static void axs_qq_shape_evidence(id value,SEL first,SEL second,const char *label) {
  Class cls=object_getClass(value);Dl_info owner={0},one={0},two={0};
  dladdr((__bridge const void *)cls,&owner);
@@ -331,9 +338,10 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  Dl_info recoveryClass={0},recoveryLength={0};Class recoveryType=object_getClass(immutableData);
  dladdr((__bridge const void *)recoveryType,&recoveryClass);
  dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)class_getMethodImplementation(recoveryType,@selector(length))),&recoveryLength);
- printf("QQ_PAYLOAD largeImmutable class=%s classSystem=%d lengthSystem=%d accepted=%d classification=%u\n",
+ printf("QQ_PAYLOAD largeImmutable class=%s classSystem=%d lengthSystem=%d classDispatch=%d lengthDispatch=%d accepted=%d classification=%u\n",
   class_getName(recoveryType),recoveryClass.dli_fbase==axs_cachekeeper_qq_foundation_base || recoveryClass.dli_fbase==axs_cachekeeper_qq_corefoundation_base,
   recoveryLength.dli_fbase==axs_cachekeeper_qq_foundation_base || recoveryLength.dli_fbase==axs_cachekeeper_qq_corefoundation_base,
+  recoveryClass.dli_fbase==axs_cachekeeper_qq_dispatch_base,recoveryLength.dli_fbase==axs_cachekeeper_qq_dispatch_base,
   recoverySupported,(unsigned)recoveryClassification);
  ck(recoverySupported && recoveryClassification==AxsCacheKeeperQQWritePayloadNonempty,"large immutable Foundation payload has a recorded shape");
  for (NSNumber *length in @[@1,@32,@4096,@131072]) {
@@ -344,6 +352,16 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
       classification==AxsCacheKeeperQQWritePayloadNonempty,"owned Foundation data sizes and mutability preserve nonempty classification");
   }
  }
+ AxsCacheKeeperQQForeignData *foreign=[AxsCacheKeeperQQForeignData new];
+ AxsCacheKeeperQQWritePayload foreignClassification=AxsCacheKeeperQQWritePayloadUnknown;
+ ck(!axs_cachekeeper_qq_async_payload([NSArray arrayWithObjects:restoredKey,foreign,nil],&foreignClassification) &&
+    axs_qq_foreign_length_calls==0,"custom data subclass is rejected without calling length");
+ Method lengthMethod=class_getInstanceMethod(recoveryType,@selector(length));
+ IMP originalLength=method_setImplementation(lengthMethod,(IMP)axs_qq_foreign_length);
+ BOOL replacedAccepted=NO;
+ @try {replacedAccepted=axs_cachekeeper_qq_async_payload(recoveryPayload,&foreignClassification);}
+ @finally {method_setImplementation(lengthMethod,originalLength);}
+ ck(!replacedAccepted && axs_qq_foreign_length_calls==0,"changed system data length implementation is rejected without invocation");
  [one storeImage:immutableData imageData:immutableData forKey:restoredKey toDisk:YES];[one->input waitUntilAllOperationsAreFinished];
  ck(![fm fileExistsAtPath:[one cachePathForKey:restoredKey]],"real async prevent leaves nonempty payload absent");
  refresh(@{@"enabled":@NO,@"mode":@"prevent",@"autoDiscover":@YES});
