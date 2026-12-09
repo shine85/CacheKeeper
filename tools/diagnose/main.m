@@ -25,11 +25,13 @@ static void AxsCacheKeeperDiagnoseShowNotice(int descriptor,char *buffer,size_t 
         if(end){
             NSData *line=[NSData dataWithBytes:buffer length:(size_t)(end-buffer)];
             id notice=[NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-            if([notice isKindOfClass:NSDictionary.class] &&
-               ([@[@"targetReady",@"windowClosed"] containsObject:notice[@"state"] ?: @""]) &&
-               [notice[@"message"] isKindOfClass:NSString.class])
-                fprintf(stderr,"%s\n",[notice[@"message"] UTF8String]);
-            return;
+            if(![notice isKindOfClass:NSDictionary.class] ||
+               ![@[@"targetReady",@"targetReadinessChanged",@"windowClosed"] containsObject:notice[@"state"] ?: @""] ||
+               ![notice[@"message"] isKindOfClass:NSString.class]) return;
+            fprintf(stderr,"%s\n",[notice[@"message"] UTF8String]);
+            if ([notice[@"state"] isEqual:@"windowClosed"]) return;
+            size_t consumed=(size_t)(end-buffer)+1;used-=consumed;memmove(buffer,buffer+consumed,used);
+            continue;
         }
         double remaining=deadline-NSProcessInfo.processInfo.systemUptime;
         if(remaining<=0)return;
@@ -91,7 +93,7 @@ static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[],BOOL verifying
                     fwrite(response,1,length,stdout);fflush(stdout);
                     if(verifying && [message[@"message"] isKindOfClass:NSString.class])fprintf(stderr,"%s\n",[message[@"message"] UTF8String]);
                     if(isStarted && verifying && [message[@"observationTargets"] isKindOfClass:NSArray.class])
-                        watchNotice=[message[@"observationTargets"] count]>0;
+                        watchNotice=[message[@"observationTargets"] count]>0 || [message[@"readyTargets"] count]>0;
                     preparing|=isPreparing;complete=isStarted;
                 }
                 used-=length;memmove(response,response+length,used);if(complete)break;

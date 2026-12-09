@@ -101,6 +101,36 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(baidu['disabled']['outcome'],'insufficientEvidence')
         self.assertEqual(result['apps'][0]['stages']['prevent']['outcome'],'notObserved')
         self.assertNotIn('SECRET_NAME',json.dumps(result))
+    def test_async_writer_evidence_is_retained_without_claiming_full_writer_coverage(self):
+        for stage,mode,blocked,allowed in [('prevent','prevent',1,0),('clean','clean',0,1)]:
+            with self.subTest(stage=stage):
+                report=make_report('com.tencent.mqq',mode,0,0,0)
+                epoch=report['apps'][0]['imageDiskCache']['data']['writeObservation']['epochs'][0]
+                epoch['extended']=dict(attempts=1,blocked=blocked,allowed=allowed,nonemptyAttempts=1,
+                    nonemptyBlocked=blocked,nonemptyAllowed=allowed,overflow=False)
+                # A synchronous image object has no known byte length, but its call is recorded.
+                epoch['data'].update(attempts=1,blocked=blocked,allowed=allowed)
+                path=self.write(stage,report)
+                row=next(x for x in phase.analyze_phase_reports([(stage,path)])['apps'] if x['bundle']=='com.tencent.mqq')['stages'][stage]
+                self.assertEqual(row['writer']['writers']['data']['status'],'notTriggered')
+                self.assertEqual(row['writer']['writers']['extended']['status'],'observed')
+                self.assertEqual(row['writer']['writers']['extended']['nonempty'],dict(attempts=1,blocked=blocked,allowed=allowed))
+                self.assertEqual(row['writer']['coverage'],'partialWriterEvidence')
+                self.assertEqual(row['outcome'],'insufficientEvidence')
+                self.assertEqual(row['writerOutcomes']['extended'],'passed')
+    def test_async_writer_invalid_counts_cannot_hide_behind_valid_sync_counts(self):
+        report=make_report('com.tencent.mqq','prevent',1,1,0)
+        report['apps'][0]['imageDiskCache']['data']['writeObservation']['epochs'][0]['extended']=dict(
+            attempts=1,blocked=1,allowed=1,nonemptyAttempts=1,nonemptyBlocked=1,nonemptyAllowed=0,overflow=False)
+        path=self.write('invalid-extended',report)
+        row=next(x for x in phase.analyze_phase_reports([('prevent',path)])['apps'] if x['bundle']=='com.tencent.mqq')['stages']['prevent']
+        self.assertEqual(row['writer']['writers']['extended']['status'],'insufficientEvidence')
+        self.assertEqual(row['outcome'],'insufficientEvidence')
+        report['apps'][0]['imageDiskCache']['data']['writeObservation']['epochs'][0].pop('data')
+        report['apps'][0]['imageDiskCache']['data']['writeObservation']['epochs'][0]['extended']['allowed']=0
+        path=self.write('missing-sync',report)
+        row=next(x for x in phase.analyze_phase_reports([('prevent',path)])['apps'] if x['bundle']=='com.tencent.mqq')['stages']['prevent']
+        self.assertEqual(row['outcome'],'insufficientEvidence')
     def test_portable_phase_fixtures_have_pinned_hashes_and_reproduce_counts(self):
         base=ROOT/'tests/fixtures/collection-phases'
         manifest=json.loads((base/'manifest.json').read_text(encoding='utf-8'))
@@ -199,6 +229,8 @@ class PhaseTests(unittest.TestCase):
                 row=next(x for x in result['apps'] if x['bundle']=='com.baidu.netdisk')['stages'][stage]
                 self.assertEqual(row['writer']['status'],expected)
                 if enabled: self.assertEqual(row['writer']['nonempty'],dict(attempts=attempts,blocked=blocked,allowed=allowed))
-                self.assertEqual(row['outcome'],'passed' if enabled else 'insufficientEvidence')
+                self.assertEqual(row['outcome'],'insufficientEvidence')
+                self.assertEqual(row['writerOutcomes']['data'],'passed' if enabled else 'insufficientEvidence')
+                self.assertEqual(row['writerOutcomes']['extended'],'notTriggered' if enabled else 'insufficientEvidence')
                 self.assertEqual(result['effectVerification'],'notPerformed')
 if __name__=='__main__':unittest.main()

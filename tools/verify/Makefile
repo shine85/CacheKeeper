@@ -9,7 +9,7 @@ TOOL_NAME = ckverify
 CK_VERIFY_VERSION ?= unrecorded
 CK_VERIFY_SOURCE ?= unrecorded
 ckverify_FILES = main.m AxsCacheKeeperNetworkVerification.m ../../AxsCacheKeeperNetworkCache.m
-ckverify_CFLAGS = -fobjc-arc -fblocks -I../..
+ckverify_CFLAGS = @$(THEOS_PROJECT_DIR)/../../CacheKeeperARCFlags.rsp -fblocks -I../..
 ckverify_CFLAGS += -DAXS_CACHEKEEPER_VERIFY_VERSION=\"$(CK_VERIFY_VERSION)\"
 ckverify_CFLAGS += -DAXS_CACHEKEEPER_VERIFY_SOURCE=\"$(CK_VERIFY_SOURCE)\"
 ckverify_FRAMEWORKS = Foundation

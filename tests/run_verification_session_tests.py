@@ -73,7 +73,7 @@ def observe_candidate(green, base, detach):
     plugin = base / 'plugin'
     status = plugin / 'Status'
     status.mkdir(parents=True)
-    mi = 'com.xiaomi.mihome'
+    mi,qq = 'com.xiaomi.mihome','com.tencent.mqq'
 
     def save(file, value):
         temporary = file.with_suffix('.pending')
@@ -81,12 +81,14 @@ def observe_candidate(green, base, detach):
         temporary.replace(file)
 
     config = plugin / 'appEnabled.plist'
-    save(config, {mi: {'enabled': False}})
+    save(config, {mi: {'enabled': False},qq:{'enabled':False}})
     name = 'ck' + uuid.uuid4().hex[:9]
     host_binary = base / name
     # 只需自有可执行副本，不能复制 macOS 系统文件的受保护 flags。
     shutil.copy('/bin/sleep', host_binary)
-    host = subprocess.Popen([str(host_binary), '22'])
+    host = subprocess.Popen([str(host_binary), '40'])
+    qq_binary=base/(name+'q');shutil.copy('/bin/sleep',qq_binary)
+    qq_host=subprocess.Popen([str(qq_binary),'40'])
     reader, writer = os.pipe()
     child = None
     pending = bytearray()
@@ -109,7 +111,7 @@ def observe_candidate(green, base, detach):
         writer = None
         assert message(12)['state'] == 'preparing'
         started = message(12)
-        assert started['state'] == 'started' and started['readyTargets'] == [] and started['observationTargets'] == [mi], started
+        assert started['state'] == 'started' and started['readyTargets'] == [] and started['observationTargets'] == [mi,qq], started
         report = Path(started['report'])
         initial = json.loads(report.read_bytes())
         assert initial['phase'] == 'observing' and initial['targetReadiness']['readyTargets'] == [], initial
@@ -127,23 +129,40 @@ def observe_candidate(green, base, detach):
              runtimeInfo=runtime, installationCheck={'state': 'verified', 'errorCode': 0}, observed=1, eligible=1,
              restricted=0, writesBlocked=0, queued=0, submitted=0, apiCompleted=0, skipped=0, pending=0,
              updated=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).replace(tzinfo=None), bytesState='notMeasured'))
-        save(config, {mi: {'enabled': True, 'mode': 'prevent'}})
+        save(config, {mi: {'enabled': True, 'mode': 'prevent'},qq:{'enabled':False}})
         if not detach:
             ready = message(12)
             assert ready['state'] == 'targetReady' and ready['phase'] == 'observing' and ready['readyTargets'] == [mi], ready
             during = json.loads(report.read_bytes())
             assert during['phase'] == 'observing' and during['targetReadinessLatest']['readyTargets'] == [mi], during
-        assert child.wait(timeout=18) == 2
+            host_data=plistlib.loads((status/(mi+'.host.plist')).read_bytes())
+            image_data=plistlib.loads((status/(mi+'.imagecache.plist')).read_bytes())
+            image_data['discoveryCheck']=dict(schemaVersion=1,classMask=1,methodIndex=0,stage='complete',imageKind='main',source='qqImageFingerprint',failure='none')
+            zero=dict(attempts=0,allowed=0,blocked=0,nonemptyAttempts=0,nonemptyAllowed=0,nonemptyBlocked=0,emptyAttempts=0,emptyAllowed=0,emptyBlocked=0,overflow=False)
+            epoch=dict(epoch=1,configuration=1,installation=1,enabled=True,mode='prevent',identityState='verified',data=zero,extended=zero)
+            image_data['writeObservation']=dict(schemaVersion=3,scope='boundWriterDecisions',attemptBasis='dataAndKeyNonNil',allowedMeaning='originalCallForwarded',payloadBasis='lengthAtHookEntry',unclassifiedMeaning='totalMinusEmptyAndNonempty',diskPersistence='notMeasured',lastEpoch=1,droppedEpochs=0,truncated=False,overflow=False,epochs=[epoch],unattributed=dict(data=zero,extended=zero))
+            image_data['ownerWriteEvidence']=dict(schemaVersion=1,scope='singleImageCacheEngine',epochs=[dict(epoch=1,owners=[],omitted=False)])
+            save(status/(qq+'.host.plist'),host_data);save(status/(qq+'.imagecache.plist'),image_data)
+            save(config,{mi:{'enabled':True,'mode':'prevent'},qq:{'enabled':True,'mode':'prevent'}})
+            promoted=message(12)
+            assert promoted['state']=='targetReady' and promoted['readyTargets']==[mi,qq],promoted
+            image_data['discoveryCheck']['source']='testPinned'
+            save(status/(qq+'.imagecache.plist'),image_data)
+            revoked=message(12)
+            assert revoked['readyTargets']==[mi] and all(x['bundle']!=qq for x in revoked['readyCapabilities']),revoked
+            closed=message(12)
+            assert closed['state']=='windowClosed' and closed['functionalAcceptanceAllowed'] is False,closed
+        assert child.wait(timeout=35) == 2
         final = json.loads(report.read_bytes())
         assert final['phase'] == 'finished' and final['functionalAcceptanceAllowed'] is False
         assert final['targetReadiness']['readyTargets'] == [] and final['targetReadinessAtEnd']['readyTargets'] == [mi]
-        assert 0 < final['targetFirstReadyElapsed'] < 9 and Path(started['completionMarker']).is_file(), final
+        assert 0 < final['targetFirstReadyElapsed'] < 24 and Path(started['completionMarker']).is_file(), final
     finally:
         if reader is not None:
             os.close(reader)
         if writer is not None:
             os.close(writer)
-        for process in (child, host):
+        for process in (child, host,qq_host):
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
@@ -161,7 +180,7 @@ def main():
     (root / 'tmp').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='verification-session-', dir=root / 'tmp') as workspace:
         output = Path(workspace)
-        flags = ['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-Wall', '-Wextra',
+        flags = ['xcrun', 'clang', '@' + str(source / 'CacheKeeperARCFlags.rsp'), '-fblocks', '-Wall', '-Wextra',
                  '-Werror=format', '-Werror=implicit-function-declaration',
                  '-DAXS_CACHEKEEPER_HOST_CLIENT_ONLY=1', '-DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1',
                  '-I' + str(root), '-I' + str(root / 'tests'), '-I' + str(root / 'tests/include'),

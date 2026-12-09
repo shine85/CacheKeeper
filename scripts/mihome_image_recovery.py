@@ -37,14 +37,14 @@ def timestamp(value):
     return value
 
 
-def target(entries):
-    matches = [row for row in rows(entries) if row.get("bundle") == MI]
+def target(entries, bundle=MI):
+    matches = [row for row in rows(entries) if row.get("bundle") == bundle]
     require(len(matches) == 1, "targetNotUnique")
     return matches[0]
 
 
-def result(state, reason):
-    return {"scope": "miHomeImageSDKSameOwner", "state": state, "reason": reason, "diskPersistence": "notMeasured"}
+def result(state, reason, scope="miHomeImageSDKSameOwner"):
+    return {"scope": scope, "state": state, "reason": reason, "diskPersistence": "notMeasured"}
 
 
 @dataclass
@@ -145,15 +145,15 @@ def preceding_prevent_epochs(policies, disabled_epoch):
         index -= 1
 
 
-def process_identity(sample, first):
+def process_identity(sample, first, bundle=MI):
     obs = sample["observation"]
     require(obs.get("enumerationState") == "available" and obs.get("state") in ("available", "partial")
             and not obs.get("omittedProcesses"), "processCoverageMissing")
-    entry = target(obs["targets"])
+    entry = target(obs["targets"],bundle)
     require(entry.get("state") == "nameMatched" and entry.get("nameSource") == "verifiedInstallationMetadata"
             and number(entry.get("matches"), 1) and entry["matches"] == 1, "processAmbiguous")
-    records = [r for r in rows(obs["records"]) if isinstance(r.get("candidateBundles"), list) and MI in r["candidateBundles"]]
-    require(len(records) == 1 and records[0]["candidateBundles"] == [MI] and
+    records = [r for r in rows(obs["records"]) if isinstance(r.get("candidateBundles"), list) and bundle in r["candidateBundles"]]
+    require(len(records) == 1 and records[0]["candidateBundles"] == [bundle] and
             records[0].get("association") == "executableName", "processAmbiguous")
     pid, seconds, micros = (records[0][k] for k in ("pid", "startedSeconds", "startedMicroseconds"))
     require(number(pid, 1) and number(seconds, 1) and number(micros) and micros < 1000000 and
@@ -161,7 +161,7 @@ def process_identity(sample, first):
     return pid, seconds, micros
 
 
-def verify_process(window, begin, end, producer_start, fresh):
+def verify_process(window, begin, end, producer_start, fresh, bundle=MI):
     samples = rows(window["samples"])
     times = [window["startedAt"] + timestamp(row["elapsed"]) for row in samples]
     require(all(x < y for x, y in zip(times, times[1:])), "processCoverageMissing")
@@ -174,23 +174,24 @@ def verify_process(window, begin, end, producer_start, fresh):
         left += 1
         require(left <= right and times[left]-begin <= 3, "processCoverageMissing")
     require(all(b-a <= 3 for a, b in zip(times[left:right], times[left+1:right+1])), "processCoverageMissing")
-    identities = {process_identity(row, producer_start) for row in samples[left:right+1]}
+    identities = {process_identity(row, producer_start,bundle) for row in samples[left:right+1]}
     require(len(identities) == 1, "processChanged")
     if fresh:
         _, seconds, micros = identities.pop()
         require(seconds + micros / 1000000 >= window["startedAt"], "processChanged")
 
 
-def _analyze(report):
+def _analyze(report, *, bundle=MI, installation=("11.10.201","11.10.201.367"),
+             scope="miHomeImageSDKSameOwner", writer_positions=(0,2), qq_source=False):
     require(isinstance(report, dict) and number(report.get("schemaVersion"), 1) and report["schemaVersion"] == 2,
             "reportShape")
     require(report.get("phase") == "finished" and report.get("state") in ("complete", "partial"), "unfinishedReport")
     version = report.get("toolVersion")
     require(isinstance(version, str) and len(version) <= 48 and
             re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+\.[0-9]+)?", version), "producerUnknown")
-    metadata = target(report["capacity"]["applicationMetadata"])
+    metadata = target(report["capacity"]["applicationMetadata"],bundle)
     require((metadata.get("installationState"), metadata.get("version"), metadata.get("build")) ==
-            ("verified", "11.10.201", "11.10.201.367"), "installationNotReviewed")
+            ("verified", *installation), "installationNotReviewed")
     tl, window = report["stateTimeline"], report["processWindow"]
     require(number(tl.get("schemaVersion"), 1) and tl["schemaVersion"] == 1 and
             not report.get("outputDetailLimit") and tl.get("state") == "complete" and tl.get("readBudgetExceeded") is False
@@ -201,7 +202,7 @@ def _analyze(report):
     saved = report["savedBefore"]
     captured = timestamp(saved["capturedAt"])
     require(captured <= start, "reportTime")
-    before = target(saved["apps"])["image"]
+    before = target(saved["apps"],bundle)["image"]
     require(before.get("state") in ("available", "missing"), "baselineUnavailable")
     previous = None
     if before.get("state") == "available" and before.get("detailScope") != "budgetSummary" and "ownerWriteEvidence" in before["data"]:
@@ -211,7 +212,7 @@ def _analyze(report):
     blocked = set()
     matches = []
     for event in rows(tl["samples"]):
-        if (event.get("bundle"), event.get("component")) != (MI, "image"):
+        if (event.get("bundle"), event.get("component")) != (bundle, "image"):
             continue
         observed = timestamp(event["observedAt"])
         require(observed >= last_observed, "reportTime")
@@ -224,6 +225,12 @@ def _analyze(report):
             require(anchor is None, "producerChanged")
             continue
         current = owner_frame(data, observed)
+        if qq_source:
+            discovery=data.get("discoveryCheck")
+            require(isinstance(discovery,dict) and all(type(discovery.get(k)) is int for k in ("schemaVersion","classMask","methodIndex")) and
+                    discovery==dict(schemaVersion=1,classMask=1,methodIndex=0,
+                    stage="complete",imageKind="main",source="qqImageFingerprint",failure="none"),
+                    "imageSourceNotReviewed")
         require(timestamp(event.get("sourceUpdated")) == current.updated, "receiptTimeConflict")
         if anchor is None:
             require(event.get("observation") in ("initialSavedObservation", "publishedChangeObserved"), "reportShape")
@@ -252,9 +259,9 @@ def _analyze(report):
                 if epoch < len(previous.policies) or count <= previous.counters.get(key, 0):
                     continue
                 _, _, enabled, mode, _ = current.policies[epoch-1]
-                if enabled and mode == "prevent" and pos in (0, 2):
+                if enabled and mode == "prevent" and pos in writer_positions:
                     blocked.add((epoch, owner, pos))
-                if not enabled and pos in (1, 3):
+                if not enabled and pos-1 in writer_positions:
                     if any((earlier, owner, pos-1) in blocked and
                            current.policies[earlier-1][0] < current.policies[epoch-1][0]
                            for earlier in preceding_prevent_epochs(current.policies, epoch)):
@@ -262,18 +269,28 @@ def _analyze(report):
         previous = current
     require(anchor is not None, "ownerEvidenceUnavailable")
     require(matches, "noNewSameOwnerPair")
-    verify_process(window, anchor, matches[-1], previous.producer[1], fresh)
-    return result("observed", "sameOwnerNonemptyBlockedThenForwarded")
+    verify_process(window, anchor, matches[-1], previous.producer[1], fresh,bundle)
+    return result("observed", "sameOwnerNonemptyBlockedThenForwarded",scope)
 
 
 def analyze(report):
+    return _decision(report)
+
+
+def analyze_qq(report):
+    return _decision(report,bundle="com.tencent.mqq",installation=("9.3.90","9.3.90.610"),
+                     scope="qqQMusicImageAsyncSameOwner",writer_positions=(2,),qq_source=True)
+
+
+def _decision(report,**profile):
+    scope=profile.get("scope","miHomeImageSDKSameOwner")
     try:
-        return _analyze(report)
+        return _analyze(report,**profile)
     except MissingEvidence as error:
         code = error.args[0]
-        return result("invalidReport" if code in ("reportShape", "reportTime") else "insufficient", code)
+        return result("invalidReport" if code in ("reportShape", "reportTime") else "insufficient", code,scope)
     except (KeyError, TypeError, AttributeError, IndexError):
-        return result("invalidReport", "reportShape")
+        return result("invalidReport", "reportShape",scope)
 
 
 def unique(pairs):

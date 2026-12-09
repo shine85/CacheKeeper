@@ -54,6 +54,7 @@ def project_spec(root, framework, candidate, version, output):
              root/'AxsCacheKeeperImageCoordinator.m',root/'AxsCacheKeeperCleanupRules.m',root/'AxsCacheKeeperOperationInfo.m',
              root/'AxsCacheKeeperInstallation.m']
     common={'CODE_SIGNING_ALLOWED':'YES','CODE_SIGN_IDENTITY':'-','CLANG_ENABLE_OBJC_ARC':'YES',
+            'OTHER_CFLAGS':['$(inherited)','@'+str(root/'CacheKeeperARCFlags.rsp')],
             'GENERATE_INFOPLIST_FILE':'YES','TARGETED_DEVICE_FAMILY':'1,2','WARNING_CFLAGS':'$(inherited) -Werror=format'}
     return dict(name='CacheKeeperImageFrameworkTests',options=dict(bundleIdPrefix='dev.local.cachekeeper.tests',deploymentTarget={'iOS':'16.0'}),
         settings={'base':common},targets={

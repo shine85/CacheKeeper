@@ -74,7 +74,7 @@ def _events(app):
     return dict(state='truncated' if history.get('historyTruncated') is True else 'available',events=out)
 
 
-def _writer(app,stage):
+def _writer_channel(app,stage,channel):
     state,data=_wrapped(app,'imageDiskCache')
     if state!='available' or data is None: return dict(status='notObserved' if state in ('missing','notObserved','unavailable') else 'insufficientEvidence',reason=state)
     observation=data.get('writeObservation')
@@ -82,7 +82,7 @@ def _writer(app,stage):
     target_mode='prevent' if stage=='prevent' else 'clean' if stage=='clean' else None
     candidates=[e for e in observation['epochs'] if type(e) is dict and e.get('mode') in ('prevent','clean','auto') and (target_mode is None or e.get('mode')==target_mode)]
     if not candidates: return dict(status='notObserved',reason='noMatchingModeEpoch')
-    epoch=candidates[-1]; counts=epoch.get('data')
+    epoch=candidates[-1]; counts=epoch.get(channel)
     enabled=epoch.get('enabled')
     if type(enabled) is not bool: return dict(status='insufficientEvidence',reason='writerEpochMetadataInvalid')
     if type(counts) is not dict: return dict(status='insufficientEvidence',reason='writerCountsMissing')
@@ -113,6 +113,23 @@ def _writer(app,stage):
     if not enabled: return dict(status='insufficientEvidence',reason='identityUnverifiedOrTruncated',nonempty=values)
     if values['attempts']==0: return dict(status='notTriggered',reason='noNonemptyAttempts',mode=epoch.get('mode'),epoch=epoch.get('epoch'))
     return dict(status='observed',mode=epoch.get('mode'),epoch=epoch.get('epoch'),configuration=epoch.get('configuration'),installation=epoch.get('installation'),nonempty=values)
+
+
+def _writer(app,stage):
+    # Keep the historical data-channel fields, but never discard the second writer.
+    writers={name:_writer_channel(app,stage,name) for name in ('data','extended')}
+    result=dict(writers['data'],writers=writers)
+    state,data=_wrapped(app,'imageDiskCache')
+    observation=data.get('writeObservation') if state=='available' and data else None
+    epochs=observation.get('epochs') if isinstance(observation,dict) else None
+    represented=[name for name in writers if isinstance(epochs,list) and any(isinstance(e,dict) and name in e for e in epochs)]
+    if (isinstance(observation,dict) and observation.get('schemaVersion')==3) or (app and app.get('bundle')=='com.tencent.mqq'):
+        represented=['data','extended']
+    observed=[name for name in represented if writers[name]['status']=='observed']
+    result['coverage']=('allRepresentedWritersObserved' if represented and len(observed)==len(represented) else
+                        'partialWriterEvidence' if observed else 'noPositiveWriterEvidence')
+    result['representedWriters']=represented
+    return result
 
 
 def _actions(app):
@@ -242,10 +259,10 @@ def gurd_from_phone_report(report):
 def _phone_summary(report, digest, *, gurd_only):
     if __package__:
         from .gurd_operation_pair import analyze as analyze_gurd_pair
-        from .mihome_image_recovery import analyze as analyze_mihome
+        from .mihome_image_recovery import analyze as analyze_mihome, analyze_qq
     else:
         from gurd_operation_pair import analyze as analyze_gurd_pair
-        from mihome_image_recovery import analyze as analyze_mihome
+        from mihome_image_recovery import analyze as analyze_mihome, analyze_qq
     try:
         history=gurd_from_phone_report(report)
     except ValueError as error:
@@ -257,6 +274,7 @@ def _phone_summary(report, digest, *, gurd_only):
                 effectVerification='notPerformed',sourceSHA256=digest,gurd=history,newOperationPair=analyze_gurd_pair(report))
     if not gurd_only:
         result['miHomeImageRecovery']=analyze_mihome(report)
+        result['qqQMusicImageRecovery']=analyze_qq(report)
     return result
 
 
@@ -274,6 +292,18 @@ def _outcome(stage,writer,capacity,present):
     if stage=='prevent' and writer['status']=='observed': return 'passed' if writer['nonempty']['blocked']>0 else 'failed'
     if stage=='clean' and writer['status']=='observed': return 'passed' if writer['nonempty']['allowed']>0 else 'failed'
     return writer['status']
+
+
+def _writer_outcomes(stage,writer,capacity,present):
+    channels=writer['writers']
+    outcomes={name:_outcome(stage,row,capacity,present) for name,row in channels.items()}
+    represented=writer['representedWriters']
+    if stage=='disabled' or not represented: return _outcome(stage,writer,capacity,present),outcomes
+    values=[outcomes[name] for name in represented]
+    if all(value=='passed' for value in values): return 'passed',outcomes
+    if all(value==values[0] for value in values): return values[0],outcomes
+    # One writer's successful signal does not prove another writer was exercised.
+    return 'insufficientEvidence',outcomes
 
 
 def analyze_phase_reports(sources,*,bundles=None):
@@ -298,7 +328,8 @@ def analyze_phase_reports(sources,*,bundles=None):
         stage_rows={}
         for stage,source in loaded.items():
             app=source['apps'].get(bundle); writer=_writer(app,stage); present=app is not None
-            stage_rows[stage]=dict(outcome=_outcome(stage,writer,source['capacityState'],present),observation=source['observation'],rescanned=source['rescanned'],
+            outcome,writer_outcomes=_writer_outcomes(stage,writer,source['capacityState'],present)
+            stage_rows[stage]=dict(outcome=outcome,writerOutcomes=writer_outcomes,observation=source['observation'],rescanned=source['rescanned'],
                 capacityState=source['capacityState'],freshness=source['freshness'],installationMatch=source['installationMatch'],writer=writer,
                 events=_events(app),actions=_actions(app),cleanup=_cleanup(app),gurd=_gurd(app),hostObserved=_host(app))
         result.append(dict(name=name,bundle=bundle,stages=stage_rows))

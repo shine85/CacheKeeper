@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.mihome_image_recovery import analyze
+from scripts.mihome_image_recovery import analyze, analyze_qq
 
 
 MI = "com.xiaomi.mihome"
@@ -79,6 +79,43 @@ def report():
 
 
 class MiHomeImageRecoveryTests(unittest.TestCase):
+    def test_qq_requires_reviewed_source_and_same_extended_writer(self):
+        raw=report()
+        def replace(value):
+            if isinstance(value,dict): return {key:replace(item) for key,item in value.items()}
+            if isinstance(value,list): return [replace(item) for item in value]
+            return 'com.tencent.mqq' if value==MI else value
+        raw=replace(raw)
+        raw['capacity']['applicationMetadata'][0].update(version='9.3.90',build='9.3.90.610')
+        frames=[row['data'] for row in raw['stateTimeline']['samples']]
+        frames += [raw[stage]['apps'][0]['image']['data'] for stage in ('savedBefore','savedAfter')]
+        for data in frames:
+            data['discoveryCheck']=dict(schemaVersion=1,classMask=1,methodIndex=0,stage='complete',imageKind='main',source='qqImageFingerprint',failure='none')
+            for epoch in data['writeObservation']['epochs']:
+                epoch['data'],epoch['extended']=epoch['extended'],epoch['data']
+            for epoch in data['ownerWriteEvidence']['epochs']:
+                for owner in epoch['owners']:
+                    owner['extendedBlocked'],owner['dataBlocked']=owner['dataBlocked'],0
+                    owner['extendedForwarded'],owner['dataForwarded']=owner['dataForwarded'],0
+        verdict=analyze_qq(raw)
+        self.assertEqual(verdict,dict(scope='qqQMusicImageAsyncSameOwner',state='observed',reason='sameOwnerNonemptyBlockedThenForwarded',diskPersistence='notMeasured'))
+        self.assertNotEqual(analyze(raw)['state'],'observed')
+        for key,value in [('schemaVersion',True),('classMask',True),('methodIndex',False)]:
+            changed=copy.deepcopy(raw);changed['stateTimeline']['samples'][-1]['data']['discoveryCheck'][key]=value
+            self.assertNotEqual(analyze_qq(changed)['state'],'observed',key)
+        for failure in ('source','version','owner','writer','producer'):
+            changed=copy.deepcopy(raw)
+            last=changed['stateTimeline']['samples'][-1]['data']
+            if failure=='source': last['discoveryCheck']['source']='imageFingerprint'
+            elif failure=='version': changed['capacity']['applicationMetadata'][0]['version']='9.3.91'
+            elif failure=='owner': last['ownerWriteEvidence']['epochs'][-1]['owners'][0]['owner']=8
+            elif failure=='producer': last['runtimeInfo']['firstObserved']=959
+            else:
+                owner=last['ownerWriteEvidence']['epochs'][-1]['owners'][0]
+                owner['dataForwarded'],owner['extendedForwarded']=owner['extendedForwarded'],0
+                epoch=last['writeObservation']['epochs'][-1]
+                epoch['data'],epoch['extended']=epoch['extended'],epoch['data']
+            self.assertNotEqual(analyze_qq(changed)['state'],'observed',failure)
     def test_same_object_nonempty_block_then_forward(self):
         result = analyze(report())
         self.assertEqual(result["state"], "observed", result)

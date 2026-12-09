@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "AxsCacheKeeperVerificationSession.h"
 #import "AxsCacheKeeperStandaloneDiagnostics.h"
+#import "AxsCacheKeeperImageWriteObservation.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -178,11 +179,13 @@ static void axs_cachekeeper_session_initial_disconnect(NSString *base) {
     puts("PASS: disconnected initial handshake is exit23 rather than SIGPIPE or false completion");
 }
 static int axs_cachekeeper_session_observe_candidate(NSString *base,int fd,NSString *executable) {
-    NSString *mi=@"com.xiaomi.mihome";
-    NSDictionary *plan=@{@"applicationMetadata":@[@{@"bundle":mi,@"version":@"11.10.201",@"build":@"11.10.201.367",@"installationState":@"verified"}],
-        @"processTargets":@[@{@"bundle":mi,@"source":@"verifiedInstallationMetadata",@"executable":executable}]};
+    NSString *mi=@"com.xiaomi.mihome",*qq=@"com.tencent.mqq";
+    NSDictionary *plan=@{@"applicationMetadata":@[@{@"bundle":mi,@"version":@"11.10.201",@"build":@"11.10.201.367",@"installationState":@"verified"},
+        @{@"bundle":qq,@"version":@"9.3.90",@"build":@"9.3.90.610",@"installationState":@"verified"}],
+        @"processTargets":@[@{@"bundle":mi,@"source":@"verifiedInstallationMetadata",@"executable":executable},
+        @{@"bundle":qq,@"source":@"verifiedInstallationMetadata",@"executable":[executable stringByAppendingString:@"q"]}]};
     return axs_cachekeeper_diagnose_collect_with_preparation([base stringByAppendingPathComponent:@"reports"],
-        [base stringByAppendingPathComponent:@"plugin"],@[],9,.1,^NSDictionary *(NSError **error){(void)error;return plan;},
+        [base stringByAppendingPathComponent:@"plugin"],@[],24,.1,^NSDictionary *(NSError **error){(void)error;return plan;},
         ^NSDictionary *(NSString *directory){(void)directory;return @{@"state":@"passed"};},fd);
 }
 static void axs_cachekeeper_session_target_readiness(NSString *base) {
@@ -280,6 +283,44 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
     NSDictionary *actual=axs_cachekeeper_diagnose_target_readiness(plan,saved,
         @{@"records":@[process],@"state":@"available",@"targets":@[target]},version,YES);
     axs_cachekeeper_session_require([actual[@"readyTargets"] isEqual:@[mi]],"actual saved projection retains the fields needed to admit MiHome");
+    for (NSArray *spec in @[@[@"com.tencent.mqq",@"9.3.90",@"9.3.90.610",@"qqImageFingerprint",@1,@"qqQMusicImageAsyncCloseRecovery"],
+                           @[@"com.baidu.netdisk",@"13.37.5",@"13.37.5.10",@"imageFingerprint",@15,@"baiduOrdinaryImageCloseRecovery"]]) {
+        NSString *bundle=spec[0];
+        NSDictionary *discovery=@{@"schemaVersion":@1,@"classMask":spec[4],@"methodIndex":@0,@"stage":@"complete",@"imageKind":@"main",@"source":spec[3],@"failure":@"none"};
+        NSMutableDictionary *narrow=[imageFile mutableCopy];narrow[@"discoveryCheck"]=discovery;
+        AxsCacheKeeperWriteObservation observation={0};axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
+        narrow[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
+        narrow[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observation);
+        NSDictionary *metadata=@{@"bundle":bundle,@"version":spec[1],@"build":spec[2],@"installationState":@"verified"};
+        NSDictionary *narrowPlan=@{@"applicationMetadata":@[metadata]};
+        NSDictionary *narrowProcess=edit(process,@"candidateBundles",@[bundle]),*narrowTarget=edit(target,@"bundle",bundle);
+        NSDictionary *narrowProcesses=@{@"state":@"available",@"records":@[narrowProcess],@"targets":@[narrowTarget]};
+        NSDictionary *narrowConfig=@{bundle:@{@"enabled":@YES,@"mode":@"prevent"}};
+        axs_cachekeeper_session_require([narrowConfig writeToFile:[base stringByAppendingPathComponent:@"appEnabled.plist"] atomically:YES] &&
+            [hostFile writeToFile:[status stringByAppendingPathComponent:[bundle stringByAppendingString:@".host.plist"]] atomically:YES] &&
+            [narrow writeToFile:[status stringByAppendingPathComponent:[bundle stringByAppendingString:@".imagecache.plist"]] atomically:YES],"write narrow acceptance fixture");
+        NSDictionary *narrowSaved=axs_cachekeeper_diagnose_saved(base,@[bundle]);
+        NSDictionary *narrowApp=[narrowSaved[@"apps"] firstObject];
+        axs_cachekeeper_session_require([narrowApp[@"image"][@"data"][@"discoveryCheck"] isEqual:discovery],"saved image summary preserves exact reviewed source");
+        NSDictionary *narrowReady=axs_cachekeeper_diagnose_target_readiness(narrowPlan,narrowSaved,narrowProcesses,version,YES);
+        NSDictionary *capability=[narrowReady[@"targets"][bundle][@"capabilities"] firstObject];
+        axs_cachekeeper_session_require([narrowReady[@"targets"][bundle][@"state"] isEqual:@"notImplemented"] &&
+            [capability[@"scope"] isEqual:spec[5]] && [capability[@"state"] isEqual:@"readyToTest"] &&
+            [narrowReady[@"readyCapabilities"] isEqual:@[@{@"bundle":bundle,@"scope":spec[5]}]],"only proven ordinary image capability is ready, never the private-cache parent");
+        for (NSString *fault in @[@"version",@"source",@"owner",@"omittedOwner",@"producer",@"duplicate",@"selftest"]) {
+            NSMutableDictionary *badPlan=[narrowPlan mutableCopy],*badSaved=[narrowSaved mutableCopy];
+            NSMutableDictionary *badApp=[narrowApp mutableCopy],*badEnvelope=[badApp[@"image"] mutableCopy],*badImage=[badEnvelope[@"data"] mutableCopy];
+            if ([fault isEqual:@"version"]) badPlan[@"applicationMetadata"]=@[edit(metadata,@"build",@"unknown")];
+            if ([fault isEqual:@"source"]) badImage[@"discoveryCheck"]=edit(discovery,@"source",@"testPinned");
+            if ([fault isEqual:@"owner"]) [badImage removeObjectForKey:@"ownerWriteEvidence"];
+            if ([fault isEqual:@"omittedOwner"]) badImage[@"ownerWriteEvidence"]=@{@"schemaVersion":@1,@"scope":@"singleImageCacheEngine",@"epochs":@[@{@"epoch":@1,@"owners":@[],@"omitted":@YES}]};
+            if ([fault isEqual:@"producer"]) badImage[@"runtimeInfo"]=edit(runtime,@"firstObserved",@109);
+            badEnvelope[@"data"]=badImage;badApp[@"image"]=badEnvelope;badSaved[@"apps"]=@[badApp];
+            if ([fault isEqual:@"duplicate"]) badPlan[@"applicationMetadata"]=@[metadata,metadata];
+            NSDictionary *bad=axs_cachekeeper_diagnose_target_readiness(badPlan,badSaved,narrowProcesses,version,![fault isEqual:@"selftest"]);
+            axs_cachekeeper_session_require(![bad[@"readyTargets"] containsObject:bundle],"wrong identity, source, owner, producer or self-test cannot admit narrow image scope");
+        }
+    }
 }
 #endif
 static void axs_cachekeeper_session_collection(NSString *base,BOOL failure) {

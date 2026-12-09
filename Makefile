@@ -17,7 +17,7 @@ CacheKeeperPrefs_FILES += AxsCacheKeeperOperationInfo.m
 CacheKeeperPrefs_FILES += AxsCacheKeeperInjectionConditions.m
 CacheKeeperPrefs_FILES += Prefs/SearchHitRouting.m
 CacheKeeperPrefs_INSTALL_PATH = /Library/PreferenceBundles
-CacheKeeperPrefs_CFLAGS = -fobjc-arc -DAXS_CACHEKEEPER_HOST_CLIENT_ONLY=1 -DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1
+CacheKeeperPrefs_CFLAGS = @$(THEOS_PROJECT_DIR)/CacheKeeperARCFlags.rsp -DAXS_CACHEKEEPER_HOST_CLIENT_ONLY=1 -DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1
 CacheKeeperPrefs_FRAMEWORKS = UIKit Foundation
 CacheKeeperPrefs_PRIVATE_FRAMEWORKS = Preferences
 CacheKeeperPrefs_LIBRARIES = roothide
@@ -26,7 +26,7 @@ CacheKeeperPrefs_CODESIGN_FLAGS = -S -Idev.local.cachekeeper.preferences
 include $(THEOS_MAKE_PATH)/bundle.mk
 TWEAK_NAME = CacheKeeper
 CacheKeeper_FILES = Cleaner.m Desktop.xm Permissions.m Scanner.m Baseline.m AxsCacheKeeperNetworkCache.m AxsCacheKeeperDirectories.m AxsCacheKeeperInspection.m AxsCacheKeeperProcessObservation.m AxsCacheKeeperCleanupJob.m AxsCacheKeeperCleanupRules.m AxsCacheKeeperReceipts.m AxsCacheKeeperCleanupSchedule.m
-CacheKeeper_CFLAGS = -fobjc-arc -IVendor -DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1
+CacheKeeper_CFLAGS = @$(THEOS_PROJECT_DIR)/CacheKeeperARCFlags.rsp -IVendor -DAXS_CACHEKEEPER_HOST_SERVER_ONLY=1
 CacheKeeper_CFLAGS += -DAXS_CACHEKEEPER_PACKAGE_VERSION=\"$(AXS_CACHEKEEPER_PACKAGE_VERSION)\"
 CacheKeeper_FILES += AxsCacheKeeperDependencySnapshot.m AxsCacheKeeperInstallation.m
 CacheKeeper_FILES += AxsCacheKeeperWebKitCache.m AxsCacheKeeperWebKitObservation.m AxsCacheKeeperWebKitRuntime.xm
@@ -45,7 +45,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 
 TOOL_NAME = ckrestore
 ckrestore_FILES = Restore.m Permissions.m
-ckrestore_CFLAGS = -fobjc-arc -DCK_STANDALONE_RESTORE=1
+ckrestore_CFLAGS = @$(THEOS_PROJECT_DIR)/CacheKeeperARCFlags.rsp -DCK_STANDALONE_RESTORE=1
 ckrestore_FRAMEWORKS = Foundation
 ckrestore_LIBRARIES =
 ckrestore_INSTALL_PATH = /usr/bin

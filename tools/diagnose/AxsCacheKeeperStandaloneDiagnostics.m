@@ -30,6 +30,11 @@ static const NSUInteger AxsCacheKeeperDiagnoseCleanupLimit=16*1024*1024;
 #endif
 static NSArray *AxsCacheKeeperDiagnoseTargets(void) {return @[@"com.baidu.netdisk",@"com.tencent.mqq",@"com.ss.iphone.ugc.Aweme",@"com.360buy.jdmobile",@"app.swiftgram.ios"];}
 static NSString *const AxsCacheKeeperMiHome=@"com.xiaomi.mihome";
+static NSArray<NSDictionary *> *AxsCacheKeeperImageAcceptanceProfiles(void) {
+    return @[@{@"bundle":AxsCacheKeeperMiHome,@"version":@"11.10.201",@"build":@"11.10.201.367",@"scope":@"imageSDKCloseRecovery",@"name":@"米家普通图片"},
+        @{@"bundle":@"com.tencent.mqq",@"version":@"9.3.90",@"build":@"9.3.90.610",@"scope":@"qqQMusicImageAsyncCloseRecovery",@"name":@"QQ QMusic 图片",@"source":@"qqImageFingerprint",@"classMask":@1},
+        @{@"bundle":@"com.baidu.netdisk",@"version":@"13.37.5",@"build":@"13.37.5.10",@"scope":@"baiduOrdinaryImageCloseRecovery",@"name":@"百度网盘普通图片",@"source":@"imageFingerprint",@"classMask":@15}];
+}
 static NSArray *AxsCacheKeeperDiagnoseProcessTargets(void) {
     return [AxsCacheKeeperDiagnoseTargets() arrayByAddingObject:AxsCacheKeeperMiHome];
 }
@@ -123,7 +128,7 @@ static void AxsCacheKeeperDiagnoseCopyRecentGurdOperations(NSDictionary *data,NS
 }
 static NSDictionary *AxsCacheKeeperDiagnoseSummary(NSDictionary *projection) {
     NSMutableDictionary *out=[NSMutableDictionary new];
-    for(NSString *key in @[@"schemaVersion",@"state",@"reason",@"updated",@"runtimeInfo",@"prevent",@"applied",@"policyObservation",@"effectVerification",@"source",@"transportTrust",@"configurationReadState",@"existingContainerGatePassed",@"sharedAccessGranted",@"sdk",@"installationCheck",@"authorizationCode",@"observed",@"eligible",@"restricted",@"pending",@"submitted",@"apiCompleted",@"completed",@"queued",@"skipped",@"bytesState",@"removed",@"bytes",@"confirmedRemoved",@"confirmedBytes",@"lastRemoved",@"lastBytes",@"failed",@"phase",@"cleanupContext",@"lastEffectiveCleanup"])
+    for(NSString *key in @[@"schemaVersion",@"state",@"reason",@"updated",@"runtimeInfo",@"discoveryCheck",@"prevent",@"applied",@"policyObservation",@"effectVerification",@"source",@"transportTrust",@"configurationReadState",@"existingContainerGatePassed",@"sharedAccessGranted",@"sdk",@"installationCheck",@"authorizationCode",@"observed",@"eligible",@"restricted",@"pending",@"submitted",@"apiCompleted",@"completed",@"queued",@"skipped",@"bytesState",@"removed",@"bytes",@"confirmedRemoved",@"confirmedBytes",@"lastRemoved",@"lastBytes",@"failed",@"phase",@"cleanupContext",@"lastEffectiveCleanup"])
         if(projection[key])out[key]=projection[key];
     AxsCacheKeeperDiagnoseCopyImageEvidence(projection,out);
     AxsCacheKeeperDiagnoseCopyRecentGurdOperations(projection,out);
@@ -220,7 +225,7 @@ static NSArray *AxsCacheKeeperTimelineSignature(NSString *folder,NSString *name)
 @property(nonatomic) NSTimeInterval started,lastSample,maximumGap;
 @property(nonatomic) BOOL sampled,partial,readBudgetExceeded;
 - (void)sampleAtUptime:(NSTimeInterval)uptime force:(BOOL)force;
-- (NSDictionary *)miHomeSnapshotAtUptime:(NSTimeInterval)uptime;
+- (NSDictionary *)imageReadinessSnapshotAtUptime:(NSTimeInterval)uptime;
 @end
 @implementation AxsCacheKeeperStandaloneTimeline
 - (instancetype)initWithFolder:(NSString *)folder bundles:(NSArray<NSString *> *)bundles uptime:(NSTimeInterval)uptime {
@@ -313,23 +318,28 @@ static NSArray *AxsCacheKeeperTimelineSignature(NSString *folder,NSString *name)
         }
     }
     source[@"state"]=value[@"state"];
-    if ([source[@"bundle"] isEqual:AxsCacheKeeperMiHome] && ![source[@"component"] isEqual:@"network"])
-        source[@"readinessEnvelope"]=[value copy];
+    if (![source[@"component"] isEqual:@"network"])
+        for (NSDictionary *profile in AxsCacheKeeperImageAcceptanceProfiles())
+            if ([source[@"bundle"] isEqual:profile[@"bundle"]]) source[@"readinessEnvelope"]=[value copy];
     [self append:value source:source uptime:uptime];
 }
-- (NSDictionary *)miHomeSnapshotAtUptime:(NSTimeInterval)uptime {
+- (NSDictionary *)imageReadinessSnapshotAtUptime:(NSTimeInterval)uptime {
     @synchronized(self) {
         BOOL (^recent)(NSDictionary *)=^BOOL(NSDictionary *source) {
             return [source[@"currentCheck"] boolValue] && source[@"lastChecked"] && uptime-[source[@"lastChecked"] doubleValue]<=3;
         };
         NSString *configuration=recent(self.configurationSource) ? self.configurationSource[@"state"] : @"unavailable";
-        NSMutableDictionary *row=[@{@"bundle":AxsCacheKeeperMiHome,
-            @"configuration":self.desired[AxsCacheKeeperMiHome] ?: @{@"state":@"missing"}} mutableCopy];
-        for (NSDictionary *source in self.bundleSources[AxsCacheKeeperMiHome]) {
-            if ([source[@"component"] isEqual:@"network"]) continue;
-            row[source[@"component"]]=recent(source) && source[@"readinessEnvelope"] ? source[@"readinessEnvelope"] : @{@"state":@"readError"};
+        NSMutableArray *apps=[NSMutableArray new];
+        for (NSDictionary *profile in AxsCacheKeeperImageAcceptanceProfiles()) {
+            NSString *bundle=profile[@"bundle"];
+            NSMutableDictionary *row=[@{@"bundle":bundle,@"configuration":self.desired[bundle] ?: @{@"state":@"missing"}} mutableCopy];
+            for (NSDictionary *source in self.bundleSources[bundle]) {
+                if ([source[@"component"] isEqual:@"network"]) continue;
+                row[source[@"component"]]=recent(source) && source[@"readinessEnvelope"] ? source[@"readinessEnvelope"] : @{@"state":@"readError"};
+            }
+            [apps addObject:row];
         }
-        return @{@"configurationSource":configuration ?: @"unavailable", @"apps":@[row], @"capturedAt":@(NSDate.date.timeIntervalSince1970)};
+        return @{@"configurationSource":configuration ?: @"unavailable", @"apps":apps, @"capturedAt":@(NSDate.date.timeIntervalSince1970)};
     }
 }
 - (void)sampleAtUptime:(NSTimeInterval)uptime {
@@ -647,23 +657,24 @@ static BOOL AxsCacheKeeperDiagnoseCompleteMarker(NSString *output,NSString *stat
     if(ok && linkat(directory,".completion-pending",directory,"完成.txt",0)){ok=NO;code=errno;}
     unlinkat(directory,".completion-pending",0);close(directory);return ok ?: AxsCacheKeeperDiagnoseFail(error,code);
 }
-static NSDictionary *AxsCacheKeeperMiHomeRow(NSArray *rows) {
+static NSDictionary *AxsCacheKeeperAcceptanceRow(NSArray *rows,NSString *bundle) {
     NSDictionary *match=nil;
     for(NSDictionary *row in rows){
-        if(![row[@"bundle"] isEqual:AxsCacheKeeperMiHome])continue;
+        if(![row[@"bundle"] isEqual:bundle])continue;
         if(match)return nil;
         match=row;
     }
     return match;
 }
 
-static NSString *AxsCacheKeeperMiHomeMissingEvidence(NSDictionary *installation,NSDictionary *saved,
+static NSString *AxsCacheKeeperImageMissingEvidence(NSDictionary *profile,NSDictionary *installation,NSDictionary *saved,
     NSDictionary *processes,NSString *version,BOOL verifierPassed) {
+    NSString *bundle=profile[@"bundle"];
     if(!verifierPassed)return @"toolVerificationFailed";
     if(![installation[@"installationState"] isEqual:@"verified"] ||
        ![installation[@"version"] length] || ![installation[@"build"] length])return @"installationUnverified";
-    if(![installation[@"version"] isEqual:@"11.10.201"] || ![installation[@"build"] isEqual:@"11.10.201.367"])return @"installationVersionNotReviewed";
-    NSDictionary *app=AxsCacheKeeperMiHomeRow(saved[@"apps"]);
+    if(![installation[@"version"] isEqual:profile[@"version"]] || ![installation[@"build"] isEqual:profile[@"build"]])return @"installationVersionNotReviewed";
+    NSDictionary *app=AxsCacheKeeperAcceptanceRow(saved[@"apps"],bundle);
     BOOL configurationMissing=[saved[@"configurationSource"] isEqual:@"missing"] ||
         [app[@"configuration"][@"state"] isEqual:@"missing"];
     if((![saved[@"configurationSource"] isEqual:@"available"] && ![saved[@"configurationSource"] isEqual:@"missing"]) ||
@@ -690,15 +701,33 @@ static NSString *AxsCacheKeeperMiHomeMissingEvidence(NSDictionary *installation,
        ![image[@"eligible"] unsignedIntegerValue] || ![image[@"reason"] isEqual:@"none"] ||
        ![@[@"ready",@"restricting",@"queued",@"apiCompleted"] containsObject:image[@"state"] ?: @""])return @"imageSDKNotReady";
 
+    if (profile[@"source"]) {
+        NSDictionary *discovery=axs_cachekeeper_image_discovery_projection(image[@"discoveryCheck"]);
+        if (![discovery[@"stage"] isEqual:@"complete"] || ![discovery[@"failure"] isEqual:@"none"] ||
+            ![discovery[@"imageKind"] isEqual:@"main"] || ![discovery[@"source"] isEqual:profile[@"source"]] ||
+            ![discovery[@"classMask"] isEqual:profile[@"classMask"]]) return @"imageSourceNotReviewed";
+        NSDictionary *writer=image[@"writeObservation"] ?: image[@"writerSummary"];
+        NSArray *ownerEpochs=image[@"ownerWriteEvidence"][@"epochs"];
+        if (![image[@"ownerWriteEvidence"][@"scope"] isEqual:@"singleImageCacheEngine"] ||
+            ![image[@"ownerWriteEvidence"][@"epochs"] isKindOfClass:NSArray.class] ||
+            ![writer[@"payloadBasis"] isEqual:@"lengthAtHookEntry"] ||
+            ![writer[@"allowedMeaning"] isEqual:@"originalCallForwarded"] ||
+            ![writer[@"lastEpoch"] unsignedIntegerValue] || [writer[@"truncated"] boolValue] || [writer[@"overflow"] boolValue])
+            return @"ownerEvidenceUnavailable";
+        if (ownerEpochs.count!=[writer[@"lastEpoch"] unsignedIntegerValue]) return @"ownerEvidenceUnavailable";
+        for (NSDictionary *epoch in ownerEpochs)
+            if (!axs_cachekeeper_write_boolean(epoch[@"omitted"]) || [epoch[@"omitted"] boolValue]) return @"ownerEvidenceUnavailable";
+    }
+
     // Process names are only a correlation. Reject ambiguous/reused names and records predating this process.
-    NSDictionary *target=AxsCacheKeeperMiHomeRow(processes[@"targets"]), *match=nil;
+    NSDictionary *target=AxsCacheKeeperAcceptanceRow(processes[@"targets"],bundle), *match=nil;
     if(![target[@"nameSource"] isEqual:@"verifiedInstallationMetadata"])return @"processMetadataUnavailable";
     if([target[@"state"] isEqual:@"notObserved"] && [target[@"matches"] isEqual:@0])return @"processNotObserved";
     if(![target[@"state"] isEqual:@"nameMatched"] || ![target[@"matches"] isEqual:@1])return @"processAmbiguous";
     for(NSDictionary *record in processes[@"records"]){
-        if(![record[@"candidateBundles"] containsObject:AxsCacheKeeperMiHome])continue;
+        if(![record[@"candidateBundles"] containsObject:bundle])continue;
         if(match || ![record[@"association"] isEqual:@"executableName"] ||
-           ![record[@"candidateBundles"] isEqual:@[AxsCacheKeeperMiHome]] || [record[@"pid"] integerValue]<=0)return @"processAmbiguous";
+           ![record[@"candidateBundles"] isEqual:@[bundle]] || [record[@"pid"] integerValue]<=0)return @"processAmbiguous";
         match=record;
     }
     NSNumber *seconds=match[@"startedSeconds"], *microseconds=match[@"startedMicroseconds"];
@@ -714,23 +743,31 @@ static NSString *AxsCacheKeeperMiHomeMissingEvidence(NSDictionary *installation,
 
 NSDictionary *axs_cachekeeper_diagnose_target_readiness(NSDictionary *plan,NSDictionary *saved,
     NSDictionary *processes,NSString *packageVersion,BOOL verifierPassed) {
-    NSDictionary *installation=AxsCacheKeeperMiHomeRow(plan[@"applicationMetadata"]);
-    NSString *reason=AxsCacheKeeperMiHomeMissingEvidence(installation,saved,processes,packageVersion,verifierPassed);
-    BOOL observationCandidate=[@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved"] containsObject:reason ?: @""];
-    NSString *state=!reason ? @"readyToTest" : observationCandidate ? @"observationCandidate" : @"waitingForEvidence";
-    NSMutableDictionary *mi=[@{@"scope":@"imageSDKCloseRecovery",@"state":state,
-        @"reason":reason ?: @"eligibleImageReceiptAndProcessObservation",@"processIdentityVerified":@NO} mutableCopy];
-    for(NSString *key in @[@"version",@"build"])if(installation[key])mi[key]=installation[key];
     NSMutableDictionary *targets=[NSMutableDictionary new];
+    NSMutableArray *ready=[NSMutableArray new],*observe=[NSMutableArray new],*readyNames=[NSMutableArray new],*observeNames=[NSMutableArray new],*capabilities=[NSMutableArray new];
     for(NSString *bundle in AxsCacheKeeperDiagnoseTargets())
         targets[bundle]=@{@"scope":@"privateCache",@"state":@"notImplemented",@"reason":@"privateAdapterUnavailable"};
-    targets[AxsCacheKeeperMiHome]=mi;
-    NSString *message=!verifierPassed ? @"自动验证失败，请勿做功能验收。工具会继续采集并保存报告。" :
-        observationCandidate ? @"本轮可以正常打开米家，按交付步骤启用图片限写、加载新图片，再切到设置关闭限写、返回米家加载另一张新图片。切换时保留米家进程。工具会在后台记录，不必切回终端，无需重新运行。" :
-        reason ? @"米家图片缓存的本轮记录尚不足，请勿做功能验收。工具会继续观察，无需重新运行。" :
-        @"可以开始操作。本轮只测米家普通图片在关闭限制后的恢复，请按交付步骤操作并保持米家进程。";
-    return @{@"schemaVersion":@1,@"readyTargets":reason ? @[] : @[AxsCacheKeeperMiHome],@"observationTargets":observationCandidate ? @[AxsCacheKeeperMiHome] : @[],@"targets":targets,@"message":message};
+    for (NSDictionary *profile in AxsCacheKeeperImageAcceptanceProfiles()) {
+        NSString *bundle=profile[@"bundle"];
+        NSDictionary *installation=AxsCacheKeeperAcceptanceRow(plan[@"applicationMetadata"],bundle);
+        NSString *reason=AxsCacheKeeperImageMissingEvidence(profile,installation,saved,processes,packageVersion,verifierPassed);
+        BOOL candidate=[@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved"] containsObject:reason ?: @""];
+        NSMutableDictionary *capability=[@{@"scope":profile[@"scope"],@"state":!reason ? @"readyToTest" : candidate ? @"observationCandidate" : @"waitingForEvidence",
+            @"reason":reason ?: @"eligibleImageReceiptAndProcessObservation",@"processIdentityVerified":@NO} mutableCopy];
+        for(NSString *key in @[@"version",@"build"])if(installation[key])capability[key]=installation[key];
+        if ([bundle isEqual:AxsCacheKeeperMiHome]) targets[bundle]=capability;
+        else {NSMutableDictionary *target=[targets[bundle] mutableCopy];target[@"capabilities"]=@[capability];targets[bundle]=target;}
+        if (!reason) {[ready addObject:bundle];[readyNames addObject:profile[@"name"]];[capabilities addObject:@{@"bundle":bundle,@"scope":profile[@"scope"]}];}
+        if (candidate) {[observe addObject:bundle];[observeNames addObject:profile[@"name"]];}
+    }
+    NSString *message;
+    if (!verifierPassed) message=@"自动验证失败，请勿做功能验收。工具会继续采集并保存报告。";
+    else if (readyNames.count) message=[NSString stringWithFormat:@"可以开始操作：%@。本轮只验上述普通图片范围；按交付步骤启用限写、加载新图片，再关闭限制并加载另一张新图片，保持同一进程。其他主体资源未获验收就绪。",[readyNames componentsJoinedByString:@"、"]];
+    else if (observeNames.count) message=[NSString stringWithFormat:@"本轮可以正常打开%@，按交付步骤加载图片并保留进程，等待当前来源与对象证据；此提示仅允许普通观察。工具会在后台记录，无需重新运行。",[observeNames componentsJoinedByString:@"、"]];
+    else message=@"当前图片能力记录尚不足，请勿做功能验收。工具会继续观察，无需重新运行。";
+    return @{@"schemaVersion":@1,@"readyTargets":ready,@"observationTargets":observe,@"readyCapabilities":capabilities,@"targets":targets,@"message":message};
 }
+
 static BOOL AxsCacheKeeperDiagnoseReady(int descriptor,NSString *output,NSString *state,NSDictionary *readiness,BOOL prepared) {
     if(descriptor<0)return YES;
     NSMutableDictionary *message=[@{@"state":state,@"pid":@(getpid()),@"report":[output stringByAppendingPathComponent:@"report.json"],
@@ -739,6 +776,7 @@ static BOOL AxsCacheKeeperDiagnoseReady(int descriptor,NSString *output,NSString
         NSArray *eligible=readiness[@"readyTargets"] ?: @[];
         message[@"functionalAcceptanceAllowed"]=[NSNumber numberWithBool:eligible.count>0];
         message[@"readyTargets"]=eligible;
+        message[@"readyCapabilities"]=readiness[@"readyCapabilities"] ?: @[];
         message[@"observationTargets"]=readiness[@"observationTargets"] ?: @[];
         message[@"message"]=readiness ? readiness[@"message"] : @"正在自动验证，请等待操作提示。";}
     NSData *ready=[NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
@@ -760,9 +798,9 @@ static BOOL AxsCacheKeeperDiagnosePersistedNotice(int *descriptor,NSString *outp
 }
 static void AxsCacheKeeperDiagnoseOptionalNotice(int *descriptor,NSString *output,NSString *state,NSDictionary *readiness) {
     if (*descriptor<0) return;
-    (void)AxsCacheKeeperDiagnoseReady(*descriptor,output,state,readiness,YES);
-    close(*descriptor);
-    *descriptor=-1;
+    if (!AxsCacheKeeperDiagnoseReady(*descriptor,output,state,readiness,YES) || [state isEqual:@"windowClosed"]) {
+        close(*descriptor);*descriptor=-1;
+    }
 }
 int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSString *pluginFolder,NSArray<NSString *> *faultFolders,
     NSTimeInterval duration,NSTimeInterval capacitySeconds,NSDictionary *(^planProvider)(NSError **),
@@ -835,7 +873,7 @@ int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSStr
         if(!AxsCacheKeeperDiagnosePersistedNotice(&readyDescriptor,output,@"started",readiness))return 23;
         if(readyDescriptor>=0){
             int flags=fcntl(readyDescriptor,F_GETFL);
-            if(![readiness[@"observationTargets"] count] || flags<0 ||
+            if((![readiness[@"observationTargets"] count] && ![readiness[@"readyTargets"] count]) || flags<0 ||
                fcntl(readyDescriptor,F_SETFL,flags|O_NONBLOCK)<0){
                 close(readyDescriptor);readyDescriptor=-1;
             }
@@ -847,11 +885,12 @@ int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSStr
         if(now>=next){[samples addObject:@{@"elapsed":@(now-begin),@"observation":axs_cachekeeper_diagnose_processes_for_targets(processTargets)}];next=now+1;}
         if(now-published>=5){report[@"processWindow"]=@{@"state":@"running",@"startedAt":@(windowStarted),@"samples":[samples copy]};
             report[@"stateTimeline"]=[timeline snapshot];
-            BOOL firstReady=NO;
-            if([report[@"targetReadiness"][@"observationTargets"] count] || [report[@"targetReadiness"][@"readyTargets"] count]){
-                NSDictionary *current=axs_cachekeeper_diagnose_target_readiness(plan,[timeline miHomeSnapshotAtUptime:now],
+            BOOL firstReady=NO,readinessChanged=NO;
+            if(preparation){
+                NSDictionary *current=axs_cachekeeper_diagnose_target_readiness(plan,[timeline imageReadinessSnapshotAtUptime:now],
                     samples.lastObject[@"observation"],@AXS_CACHEKEEPER_DIAGNOSE_VERSION,verifierPassed);
                 BOOL eligible=[current[@"readyTargets"] count]>0;
+                readinessChanged=![current[@"readyCapabilities"] isEqual:report[@"targetReadinessLatest"][@"readyCapabilities"]];
                 firstReady=eligible && !report[@"targetFirstReadyElapsed"];
                 if(firstReady)report[@"targetFirstReadyElapsed"]=@(now-begin);
                 report[@"targetReadinessLatest"]=current;
@@ -862,7 +901,8 @@ int axs_cachekeeper_diagnose_collect_with_preparation(NSString *outputBase,NSStr
                 publicationStage=@"observationProgress";
                 break;
             }
-            if(firstReady)AxsCacheKeeperDiagnoseOptionalNotice(&readyDescriptor,output,@"targetReady",report[@"targetReadinessLatest"]);
+            if(readinessChanged)AxsCacheKeeperDiagnoseOptionalNotice(&readyDescriptor,output,
+                [report[@"targetReadinessLatest"][@"readyTargets"] count] ? @"targetReady" : @"targetReadinessChanged",report[@"targetReadinessLatest"]);
             published=now;}
         usleep(50000);
     }}

@@ -23,6 +23,8 @@ def main():
             source=out/(name+'.m');source.write_text(current.replace(before,after),encoding='utf-8')
             variants.append((name,source,expected))
         variants.append(('current',ROOT/'AxsCacheKeeperQQImageSource.m',None))
+        variants.insert(0,('arc-unwind',ROOT/'AxsCacheKeeperQQImageSource.m',
+                           'prior negative owner is released before recovery begins'))
         fixture_text=(ROOT/'tests/qq_image_source_tests.m').read_text(encoding='utf-8')
         for name,source,expected in variants:
             home=out/(name+'-home');home.mkdir();binary=out/name
@@ -30,7 +32,9 @@ def main():
             fixture.write_text(fixture_text.replace('../AxsCacheKeeperQQImageSource.m',source.as_posix())
                                .replace('../AxsCacheKeeperImageDiscovery.h',(ROOT/'AxsCacheKeeperImageDiscovery.h').as_posix())
                                .replace('../AxsCacheKeeperImageCache.m',(ROOT/'AxsCacheKeeperImageCache.m').as_posix()),encoding='utf-8')
-            subprocess.run([compiler,'clang','-fobjc-arc','-fblocks','-Wall','-Wextra','-Werror=format','-I'+str(ROOT),'-framework','Foundation',str(fixture),str(ROOT/'AxsCacheKeeperCleanupRules.m'),str(ROOT/'AxsCacheKeeperOperationInfo.m'),'-o',str(binary)],check=True,timeout=60)
+            flags=['@'+str(ROOT/'CacheKeeperARCFlags.rsp')]
+            if name=='arc-unwind':flags.append('-fno-objc-arc-exceptions')
+            subprocess.run([compiler,'clang',*flags,'-fblocks','-Wall','-Wextra','-Werror=format','-I'+str(ROOT),'-framework','Foundation',str(fixture),str(ROOT/'AxsCacheKeeperCleanupRules.m'),str(ROOT/'AxsCacheKeeperOperationInfo.m'),'-o',str(binary)],check=True,timeout=60)
             result=subprocess.run([str(binary),str(home)],capture_output=True,text=True,timeout=30)
             if expected:
                 if result.returncode!=1 or result.stderr.strip()!='FAIL: qq-source: '+expected:
