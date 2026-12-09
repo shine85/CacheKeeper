@@ -10,6 +10,9 @@ def main():
         out=Path(folder)
         current=(ROOT/'AxsCacheKeeperQQImageSource.m').read_text(encoding='utf-8')
         regressions=(
+            ('large-immutable-missing', 'NSArray *datas=@[data,[data mutableCopy],NSData.data,large,largeImmutable];',
+             'NSArray *datas=@[data,[data mutableCopy],NSData.data,large]; (void)largeImmutable;',
+             'large immutable Foundation payload has a recorded shape'),
             ('sync-unproven', 'axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadUnknown)',
              'axs_cachekeeper_qq_blocked(owner,0,AxsCacheKeeperQQWritePayloadNonempty)',
              'sync image object cannot claim nonempty payload bytes'),
@@ -17,14 +20,13 @@ def main():
              'if (axs_qq_test_restricted(owner)) { if (axs_cachekeeper_qq_blocked(owner,1,payload)) return; } else { axs_cachekeeper_qq_forwarded(owner,1,AxsCacheKeeperQQWritePayloadUnknown); }',
              'disabled async known payload retains nonempty allowed evidence'),
         )
-        variants=[]
+        variants=[('current',ROOT/'AxsCacheKeeperQQImageSource.m',None)]
         for name,before,after,expected in regressions:
             if current.count(before)!=1:raise RuntimeError('QQ regression boundary changed: '+name)
             source=out/(name+'.m');source.write_text(current.replace(before,after),encoding='utf-8')
             variants.append((name,source,expected))
-        variants.append(('current',ROOT/'AxsCacheKeeperQQImageSource.m',None))
-        variants.insert(0,('arc-unwind',ROOT/'AxsCacheKeeperQQImageSource.m',
-                           'prior negative owner is released before recovery begins'))
+        variants.append(('arc-unwind',ROOT/'AxsCacheKeeperQQImageSource.m',
+                         'prior negative owner is released before recovery begins'))
         fixture_text=(ROOT/'tests/qq_image_source_tests.m').read_text(encoding='utf-8')
         for name,source,expected in variants:
             home=out/(name+'-home');home.mkdir();binary=out/name
@@ -39,6 +41,7 @@ def main():
             if expected:
                 if result.returncode!=1 or result.stderr.strip()!='FAIL: qq-source: '+expected:
                     raise RuntimeError(name+' did not fail at its exact assertion: '+result.stdout+result.stderr)
+                print(result.stdout,end='',flush=True)
                 print('RED: '+name+' rejected at '+expected,flush=True)
             else:
                 print(result.stdout,end='',flush=True)

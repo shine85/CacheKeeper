@@ -259,10 +259,10 @@ def gurd_from_phone_report(report):
 def _phone_summary(report, digest, *, gurd_only):
     if __package__:
         from .gurd_operation_pair import analyze as analyze_gurd_pair
-        from .mihome_image_recovery import analyze as analyze_mihome, analyze_qq
+        from .mihome_image_recovery import analyze as analyze_mihome, analyze_qq, analyze_baidu
     else:
         from gurd_operation_pair import analyze as analyze_gurd_pair
-        from mihome_image_recovery import analyze as analyze_mihome, analyze_qq
+        from mihome_image_recovery import analyze as analyze_mihome, analyze_qq, analyze_baidu
     try:
         history=gurd_from_phone_report(report)
     except ValueError as error:
@@ -275,6 +275,7 @@ def _phone_summary(report, digest, *, gurd_only):
     if not gurd_only:
         result['miHomeImageRecovery']=analyze_mihome(report)
         result['qqQMusicImageRecovery']=analyze_qq(report)
+        result['baiduOrdinaryImageRecovery']=analyze_baidu(report)
     return result
 
 

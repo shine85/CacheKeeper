@@ -181,8 +181,42 @@ def verify_process(window, begin, end, producer_start, fresh, bundle=MI):
         require(seconds + micros / 1000000 >= window["startedAt"], "processChanged")
 
 
+def reviewed_discovery(discovery, source):
+    schema,mask=(1,1) if source=="qqImageFingerprint" else (2,15)
+    expected=dict(schemaVersion=schema,classMask=mask,methodIndex=0,stage="complete",
+                  imageKind="main",source=source,failure="none")
+    require(isinstance(discovery,dict) and all(type(discovery.get(k)) is int for k in ("schemaVersion","classMask","methodIndex"))
+            and all(discovery.get(k)==v for k,v in expected.items()),"imageSourceNotReviewed")
+    if schema==1:
+        require(discovery==expected,"imageSourceNotReviewed")
+        return
+    check=discovery.get("sourceCheck");relation=discovery.get("loadedRelation")
+    require(isinstance(check,dict) and check==dict(schemaVersion=1,accepted=True,stage="complete",reason="none",methodIndex=0,helperIndex=0)
+            and check.get("accepted") is True and all(type(check.get(k)) is int for k in ("schemaVersion","methodIndex","helperIndex")),"imageSourceNotReviewed")
+    masks={name:limit for names,limit in (("classPresentMask classNameKnownMask classNameEqualsMainMask classResolvedMask classLoadedMainMask classUUIDMatchesMainMask",31),
+        ("originalResolvedMask originalBaseIsMainMask originalUUIDMatchesMainMask",15),
+        ("helperResolvedMask helperBaseIsMainMask helperUUIDMatchesMainMask",3)) for name in names.split()}
+    flags="initializerUsesSavedOriginal initializerResolved initializerBaseIsMain initializerUUIDMatchesMain mainUUIDResolved mainUUIDMatchesContract mainLayoutChecked".split()
+    require(isinstance(relation,dict) and set(relation)=={"schemaVersion",*masks,*flags} and
+            type(relation.get("schemaVersion")) is int and relation["schemaVersion"]==1 and
+            all(number(relation.get(k)) and relation[k]<=limit for k,limit in masks.items()) and
+            all(type(relation.get(k)) is bool for k in flags) and
+            relation["classPresentMask"]&15==15 and all(relation[k] for k in ("mainUUIDResolved","mainUUIDMatchesContract","mainLayoutChecked")),
+            "imageSourceNotReviewed")
+    for child,parent in (("classNameKnownMask","classPresentMask"),("classNameEqualsMainMask","classNameKnownMask"),
+        ("classResolvedMask","classPresentMask"),("classLoadedMainMask","classResolvedMask"),("classUUIDMatchesMainMask","classResolvedMask"),
+        ("originalBaseIsMainMask","originalResolvedMask"),("originalUUIDMatchesMainMask","originalResolvedMask"),
+        ("helperBaseIsMainMask","helperResolvedMask"),("helperUUIDMatchesMainMask","helperResolvedMask")):
+        require(not relation[child]&~relation[parent],"imageSourceNotReviewed")
+    require(relation["initializerResolved"] or not (relation["initializerBaseIsMain"] or relation["initializerUUIDMatchesMain"]),"imageSourceNotReviewed")
+    if relation["initializerUsesSavedOriginal"]:
+        for key,mask_key in (("initializerResolved","originalResolvedMask"),("initializerBaseIsMain","originalBaseIsMainMask"),("initializerUUIDMatchesMain","originalUUIDMatchesMainMask")):
+            require(relation[key]==bool(relation[mask_key]&1),"imageSourceNotReviewed")
+    require(set(discovery)=={*expected,"sourceCheck","loadedRelation"},"imageSourceNotReviewed")
+
+
 def _analyze(report, *, bundle=MI, installation=("11.10.201","11.10.201.367"),
-             scope="miHomeImageSDKSameOwner", writer_positions=(0,2), qq_source=False):
+             scope="miHomeImageSDKSameOwner", writer_positions=(0,2), discovery_source=None):
     require(isinstance(report, dict) and number(report.get("schemaVersion"), 1) and report["schemaVersion"] == 2,
             "reportShape")
     require(report.get("phase") == "finished" and report.get("state") in ("complete", "partial"), "unfinishedReport")
@@ -225,12 +259,8 @@ def _analyze(report, *, bundle=MI, installation=("11.10.201","11.10.201.367"),
             require(anchor is None, "producerChanged")
             continue
         current = owner_frame(data, observed)
-        if qq_source:
-            discovery=data.get("discoveryCheck")
-            require(isinstance(discovery,dict) and all(type(discovery.get(k)) is int for k in ("schemaVersion","classMask","methodIndex")) and
-                    discovery==dict(schemaVersion=1,classMask=1,methodIndex=0,
-                    stage="complete",imageKind="main",source="qqImageFingerprint",failure="none"),
-                    "imageSourceNotReviewed")
+        if discovery_source:
+            reviewed_discovery(data.get("discoveryCheck"),discovery_source)
         require(timestamp(event.get("sourceUpdated")) == current.updated, "receiptTimeConflict")
         if anchor is None:
             require(event.get("observation") in ("initialSavedObservation", "publishedChangeObserved"), "reportShape")
@@ -279,7 +309,12 @@ def analyze(report):
 
 def analyze_qq(report):
     return _decision(report,bundle="com.tencent.mqq",installation=("9.3.90","9.3.90.610"),
-                     scope="qqQMusicImageAsyncSameOwner",writer_positions=(2,),qq_source=True)
+                     scope="qqQMusicImageAsyncSameOwner",writer_positions=(2,),discovery_source="qqImageFingerprint")
+
+
+def analyze_baidu(report):
+    return _decision(report,bundle="com.baidu.netdisk",installation=("13.37.5","13.37.5.10"),
+                     scope="baiduOrdinaryImageSameOwner",discovery_source="imageFingerprint")
 
 
 def _decision(report,**profile):

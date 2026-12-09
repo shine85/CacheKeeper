@@ -325,6 +325,25 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
  ck(axs_qq_test_restricted(one) && productionBinding.traceWriteOwner,"current single owner receives prevent policy and attribution");
  uint64_t prevented=productionBinding.writeEpoch,ownerNumber=productionBinding.operationOwner;
  NSData *immutableData=[NSData dataWithBytes:(unsigned char[131072]){0x5a} length:131072];NSString *restoredKey=@"abcdefabcdefabcdefabcdefabcdefab";
+ NSArray *recoveryPayload=[NSArray arrayWithObjects:restoredKey,immutableData,nil];
+ AxsCacheKeeperQQWritePayload recoveryClassification=AxsCacheKeeperQQWritePayloadUnknown;
+ BOOL recoverySupported=axs_cachekeeper_qq_async_payload(recoveryPayload,&recoveryClassification);
+ Dl_info recoveryClass={0},recoveryLength={0};Class recoveryType=object_getClass(immutableData);
+ dladdr((__bridge const void *)recoveryType,&recoveryClass);
+ dladdr(AxsCacheKeeperImageLegacyCodeAddress((const void *)class_getMethodImplementation(recoveryType,@selector(length))),&recoveryLength);
+ printf("QQ_PAYLOAD largeImmutable class=%s classSystem=%d lengthSystem=%d accepted=%d classification=%u\n",
+  class_getName(recoveryType),recoveryClass.dli_fbase==axs_cachekeeper_qq_foundation_base || recoveryClass.dli_fbase==axs_cachekeeper_qq_corefoundation_base,
+  recoveryLength.dli_fbase==axs_cachekeeper_qq_foundation_base || recoveryLength.dli_fbase==axs_cachekeeper_qq_corefoundation_base,
+  recoverySupported,(unsigned)recoveryClassification);
+ ck(recoverySupported && recoveryClassification==AxsCacheKeeperQQWritePayloadNonempty,"large immutable Foundation payload has a recorded shape");
+ for (NSNumber *length in @[@1,@32,@4096,@131072]) {
+  NSMutableData *mutable=[NSMutableData dataWithLength:length.unsignedIntegerValue];
+  for (NSData *sample in @[[NSData dataWithBytes:mutable.bytes length:mutable.length],mutable,[mutable copy]]) {
+   AxsCacheKeeperQQWritePayload classification=AxsCacheKeeperQQWritePayloadUnknown;
+   ck(axs_cachekeeper_qq_async_payload([NSArray arrayWithObjects:restoredKey,sample,nil],&classification) &&
+      classification==AxsCacheKeeperQQWritePayloadNonempty,"owned Foundation data sizes and mutability preserve nonempty classification");
+  }
+ }
  [one storeImage:immutableData imageData:immutableData forKey:restoredKey toDisk:YES];[one->input waitUntilAllOperationsAreFinished];
  ck(![fm fileExistsAtPath:[one cachePathForKey:restoredKey]],"real async prevent leaves nonempty payload absent");
  refresh(@{@"enabled":@NO,@"mode":@"prevent",@"autoDiscover":@YES});

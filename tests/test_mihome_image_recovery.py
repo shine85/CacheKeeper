@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 from scripts.mihome_image_recovery import analyze, analyze_qq
+from scripts import mihome_image_recovery as recovery
+from scripts.device_collection_phase_report import _phone_summary
 
 
 MI = "com.xiaomi.mihome"
@@ -79,6 +81,45 @@ def report():
 
 
 class MiHomeImageRecoveryTests(unittest.TestCase):
+    def test_baidu_fixed_source_and_same_writer_recovery_reaches_phone_summary(self):
+        def replace(value):
+            if isinstance(value,dict): return {key:replace(item) for key,item in value.items()}
+            if isinstance(value,list): return [replace(item) for item in value]
+            return 'com.baidu.netdisk' if value==MI else value
+        raw=replace(report())
+        raw['capacity']['applicationMetadata'][0].update(version='13.37.5',build='13.37.5.10')
+        relation=dict(schemaVersion=1,classPresentMask=31,classNameKnownMask=31,classNameEqualsMainMask=31,
+            classResolvedMask=0,classLoadedMainMask=0,classUUIDMatchesMainMask=0,
+            originalResolvedMask=15,originalBaseIsMainMask=15,originalUUIDMatchesMainMask=15,
+            helperResolvedMask=3,helperBaseIsMainMask=3,helperUUIDMatchesMainMask=3,
+            initializerUsesSavedOriginal=True,initializerResolved=True,initializerBaseIsMain=True,
+            initializerUUIDMatchesMain=True,mainUUIDResolved=True,mainUUIDMatchesContract=True,mainLayoutChecked=True)
+        discovery=dict(schemaVersion=2,classMask=15,methodIndex=0,stage='complete',imageKind='main',
+            source='imageFingerprint',failure='none',loadedRelation=relation,
+            sourceCheck=dict(schemaVersion=1,accepted=True,stage='complete',reason='none',methodIndex=0,helperIndex=0))
+        for frame in [x['data'] for x in raw['stateTimeline']['samples']]:
+            frame['discoveryCheck']=copy.deepcopy(discovery)
+        expected=dict(scope='baiduOrdinaryImageSameOwner',state='observed',
+            reason='sameOwnerNonemptyBlockedThenForwarded',diskPersistence='notMeasured')
+        self.assertEqual(recovery.analyze_baidu(raw),expected)
+        self.assertEqual(_phone_summary(raw,'0'*64,gurd_only=False)['baiduOrdinaryImageRecovery'],expected)
+        for fault in ('version','build','source','mask','boolSchema','sourceCheck','loadedRelation','owner','writer','producer'):
+            changed=copy.deepcopy(raw);last=changed['stateTimeline']['samples'][-1]['data']
+            if fault in ('version','build'):changed['capacity']['applicationMetadata'][0][fault]='unknown'
+            elif fault=='source':last['discoveryCheck']['source']='testPinned'
+            elif fault=='mask':last['discoveryCheck']['classMask']=1
+            elif fault=='boolSchema':last['discoveryCheck']['schemaVersion']=True
+            elif fault=='sourceCheck':last['discoveryCheck']['sourceCheck']['accepted']=False
+            elif fault=='loadedRelation':last['discoveryCheck']['loadedRelation']['mainUUIDMatchesContract']=False
+            elif fault=='owner':last['ownerWriteEvidence']['epochs'][-1]['owners'][0]['owner']=8
+            elif fault=='producer':last['runtimeInfo']['firstObserved']=959
+            else:
+                owner=last['ownerWriteEvidence']['epochs'][-1]['owners'][0]
+                owner['extendedForwarded'],owner['dataForwarded']=owner['dataForwarded'],0
+                epoch=last['writeObservation']['epochs'][-1]
+                epoch['data'],epoch['extended']=epoch['extended'],epoch['data']
+            self.assertNotEqual(recovery.analyze_baidu(changed)['state'],'observed',fault)
+
     def test_qq_requires_reviewed_source_and_same_extended_writer(self):
         raw=report()
         def replace(value):

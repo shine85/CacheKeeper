@@ -76,7 +76,7 @@ static const void *axs_cachekeeper_qq_attempt_key=&axs_cachekeeper_qq_attempt_ke
 static const void *axs_cachekeeper_qq_gate_key=&axs_cachekeeper_qq_gate_key;
 static NSArray<NSString *> *axs_cachekeeper_qq_root_paths;
 typedef struct {Class cls;IMP first,second;} AxsCacheKeeperQQPayloadShape;
-static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_array_shapes[2],axs_cachekeeper_qq_string_shapes[5],axs_cachekeeper_qq_data_shapes[4];
+static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_array_shapes[2],axs_cachekeeper_qq_string_shapes[5],axs_cachekeeper_qq_data_shapes[5];
 static const void *axs_cachekeeper_qq_foundation_base,*axs_cachekeeper_qq_corefoundation_base;
 
 static AxsCacheKeeperQQPayloadShape axs_cachekeeper_qq_shape(id sample,SEL first,SEL second) {
@@ -106,7 +106,9 @@ static void axs_cachekeeper_qq_prepare_payload_shapes(void) {
   NSArray *strings=@[@"literal",shortString,longString,[longString mutableCopy],[[NSString alloc] initWithFormat:@"%@-%@",longString,longString]];
   for (NSUInteger n=0;n<strings.count;n++) axs_cachekeeper_qq_string_shapes[n]=axs_cachekeeper_qq_shape(strings[n],@selector(length),NULL);
   unsigned char bytes[32]={0};NSData *data=[NSData dataWithBytes:bytes length:sizeof(bytes)];
-  NSArray *datas=@[data,[data mutableCopy],NSData.data,[NSMutableData dataWithLength:131072]];
+  NSMutableData *large=[NSMutableData dataWithLength:131072];
+  NSData *largeImmutable=[NSData dataWithBytes:large.bytes length:large.length];
+  NSArray *datas=@[data,[data mutableCopy],NSData.data,large,largeImmutable];
   for (NSUInteger n=0;n<datas.count;n++) axs_cachekeeper_qq_data_shapes[n]=axs_cachekeeper_qq_shape(datas[n],@selector(length),NULL);
  });
 }
@@ -206,7 +208,7 @@ static BOOL axs_cachekeeper_qq_async_payload(id values,AxsCacheKeeperQQWritePayl
  // Suppress that disk attempt without querying memory or claiming its payload.
  if (count==1) {*payload=AxsCacheKeeperQQWritePayloadUnknown;return YES;}
  id data=[values objectAtIndex:1];
- for (NSUInteger n=0;n<4;n++) dataKnown|=axs_cachekeeper_qq_shape_matches(data,&axs_cachekeeper_qq_data_shapes[n],@selector(length),NULL);
+ for (NSUInteger n=0;n<sizeof(axs_cachekeeper_qq_data_shapes)/sizeof(axs_cachekeeper_qq_data_shapes[0]);n++) dataKnown|=axs_cachekeeper_qq_shape_matches(data,&axs_cachekeeper_qq_data_shapes[n],@selector(length),NULL);
  if (!dataKnown || ![data length]) return NO;
  *payload=AxsCacheKeeperQQWritePayloadNonempty;return YES;
 }
