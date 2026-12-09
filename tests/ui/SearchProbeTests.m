@@ -1199,17 +1199,25 @@
     XCTAssertEqual([(NSArray *)[self.probe axs_cachekeeper_snapshot][@"events"] count],0u);
 }
 - (void)testAncestorDepthAndWeakOwnership {
-    UIView *parent=self.input.superview;
-    for (NSUInteger i=0;i<9;i++) {
-        UIView *wrapper=[[UIView alloc] initWithFrame:parent.bounds];[parent addSubview:wrapper];[wrapper addSubview:self.input];parent=wrapper;
+    __weak AxsCacheKeeperSearchDiagnostics *weakProbe;
+    @autoreleasepool {
+        // Weak getters may autorelease their temporary retain. Own the target's
+        // entire lifetime here so setUp's pool cannot affect the ownership check.
+        self.probe=[[AxsCacheKeeperSearchDiagnostics alloc] initWithField:self.input.axs_cachekeeper_field
+            input:self.input root:self.root table:self.table owner:self.owner];
+        self.input.axs_cachekeeper_diagnostics=self.probe;self.root.axs_cachekeeper_diagnostics=self.probe;
+        UIView *parent=self.input.superview;
+        for (NSUInteger i=0;i<9;i++) {
+            UIView *wrapper=[[UIView alloc] initWithFrame:parent.bounds];[parent addSubview:wrapper];[wrapper addSubview:self.input];parent=wrapper;
+        }
+        [self.probe axs_cachekeeper_record:AxsCacheKeeperSearchEventDidAppear];
+        NSDictionary *last=[self axs_cachekeeper_last];
+        XCTAssertEqual([(NSArray *)last[@"ancestors"] count],6u);XCTAssertTrue([last[@"ancestorsTruncated"] boolValue]);
+        XCTAssertEqual([(NSArray *)last[@"hitRoute"][@"hitAncestors"] count],6u);
+        XCTAssertTrue([last[@"hitRoute"][@"hitAncestorsTruncated"] boolValue]);
+        weakProbe=self.probe;self.probe=nil;
     }
-    [self.probe axs_cachekeeper_record:AxsCacheKeeperSearchEventDidAppear];
-    NSDictionary *last=[self axs_cachekeeper_last];
-    XCTAssertEqual([(NSArray *)last[@"ancestors"] count],6u);XCTAssertTrue([last[@"ancestorsTruncated"] boolValue]);
-    XCTAssertEqual([(NSArray *)last[@"hitRoute"][@"hitAncestors"] count],6u);
-    XCTAssertTrue([last[@"hitRoute"][@"hitAncestorsTruncated"] boolValue]);
-    __weak AxsCacheKeeperSearchDiagnostics *weakProbe=self.probe;
-    self.probe=nil;XCTAssertNil(weakProbe);
+    XCTAssertNil(weakProbe,@"SEARCH_WEAK_OWNERSHIP: live root/input must not retain diagnostics after its owner releases it");
 }
 - (void)testSnapshotDoesNotRetainUIKitOwners {
     __weak UIViewController *weakOwner;__weak UINavigationController *weakNavigation;

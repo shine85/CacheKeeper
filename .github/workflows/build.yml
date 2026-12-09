@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      swiftgram_host_only:
+        description: '仅验证固定公开 Postbox 的自有 MediaBox；不构建产品、不发布、不连接手机'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -20,9 +25,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  swiftgram-host:
+    name: 固定公开 MediaBox 真实行为实验
+    if: github.event_name == 'workflow_dispatch' && inputs.swiftgram_host_only == true
+    runs-on: macos-15-intel
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - name: 获取实验源码
+        uses: actions/checkout@v4
+      - name: 核验仅实验编排
+        run: |
+          python3 tests/test_swiftgram_host_workflow.py
+          python3 tests/test_swiftgram_host_runner.py
+      - name: 读取唯一固定源码版本
+        id: swiftgram-source
+        run: python3 -c 'from tests.swiftgram.prepare_sources import SOURCE_REVISION; import os; open(os.environ["GITHUB_OUTPUT"], "a").write("revision=" + SOURCE_REVISION + "\n")'
+      - name: 获取固定公开 Postbox 依赖源码
+        uses: actions/checkout@v4
+        with:
+          repository: Swiftgram/Telegram-iOS
+          ref: ${{ steps.swiftgram-source.outputs.revision }}
+          path: tmp/swiftgram-host-upstream
+          persist-credentials: false
+          submodules: false
+      - name: 准备 XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: 固定公开依赖与真实文件行为
+        timeout-minutes: 55
+        run: python3 tests/run_swiftgram_host_tests.py --checkout tmp/swiftgram-host-upstream
+      - name: 保存完整实验结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swiftgram-public-MediaBox-results
+          path: |
+            tmp/swiftgram-host-results/*.json
+            tmp/swiftgram-host-results/*.log
+            tmp/swiftgram-host-results/Results.xcresult
+          if-no-files-found: error
+
   image-sdk-matrix:
     name: 固定图片 SDK 实现族
-    if: inputs.native_only != true
+    if: inputs.swiftgram_host_only != true && inputs.native_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -77,6 +126,7 @@ jobs:
 
   collection:
     name: 集中采集真实脚本与干净目录回归
+    if: inputs.swiftgram_host_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 17
     steps:
@@ -165,10 +215,38 @@ jobs:
             tmp/native-results/summary.json
           if-no-files-found: warn
 
+  search-ownership:
+    name: 搜索诊断真实弱引用红绿回归
+    if: inputs.swiftgram_host_only != true && inputs.native_only != true
+    runs-on: macos-15-intel
+    timeout-minutes: 65
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核验精准失败与完整套件门控
+        run: python3 tests/test_search_ownership_orchestration.py
+      - name: 准备 XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: 真实 root 强引用反例及当前完整 SearchProbe
+        timeout-minutes: 60
+        run: python3 tests/run_search_ownership_tests.py
+      - name: 保存所有权验证原件
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Search-ownership-results
+          path: |
+            tmp/search-ownership-results/*.json
+            tmp/search-ownership-results/*.log
+            tmp/search-ownership-results/*.xcresult
+          if-no-files-found: error
+
   uikit:
     name: UIKit 全套断言与 SDK 兼容回归
     needs: native
-    if: inputs.native_only != true
+    if: inputs.swiftgram_host_only != true && inputs.native_only != true
     runs-on: macos-15-intel
     # Runner deadline 12200s < step 205m; all job steps fit within 230m.
     timeout-minutes: 230
@@ -219,7 +297,7 @@ jobs:
 
   build:
     name: 测试、编译与检查 deb
-    if: inputs.native_only != true
+    if: inputs.swiftgram_host_only != true && inputs.native_only != true
     # macos-15 的 arm64 池连续未分配 runner；宿主改为 Intel，设备目标仍由 Makefile 定义。
     runs-on: macos-15-intel
     # UIKit has its own complete budget; package/release still require its success.
@@ -343,8 +421,8 @@ jobs:
 
   release:
     name: 发布可下载测试包
-    needs: [native, uikit, image-framework, build]
-    if: inputs.native_only != true && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    needs: [native, uikit, image-framework, build, search-ownership]
+    if: inputs.swiftgram_host_only != true && inputs.native_only != true && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

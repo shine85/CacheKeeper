@@ -12,9 +12,17 @@
 
 ## 当前执行顺序：2026-12-07 整组落地
 
-**2026-12-09 开发验证恢复。** 同验证分支已完成 #268（`ae4c8f4`）与 #269（`05505c9`）完整构建：六个真实图片 SDK、Theos 产品及独立工具构建/验包均成功；Apple 69 组各有 68 组通过，唯一 QQ 来源行为失败使 UIKit 跳过。这两次不是整体成功包，不交手机验收。ARC 异常释放、逐 writer 回执、QQ 同 owner 恢复分析、多目标就绪增补/撤回及窗口结束通知已有实际对应证据；百度普通图片同 owner 恢复消费已补齐并通过离线正负例，宿主效果仍待证。
+**2026-12-09 #270 当前检查点。** `a27ae22318386a65b237a0970ba978af7f0b5714` 的完整 Actions `48284710624` 已结束：原生 69/69、六个真实动态 SDK、集中采集、Theos 双架构与产品/独立工具验包通过；UIKit 正常实现 171 例中 170 通过、1 失败、0 跳过，三组基线共四个预期精确 RED 通过。唯一失败是 `testAncestorDepthAndWeakOwnership` 在移除 owner 后立即断言弱引用清空；9 套中 8 套通过，Search/XCUI 返回 65。全部进程组已收尾、归档 complete，Release 跳过，不交手机验收。证据保存在候选 `tmp/production-execution-20261207/cloud-270/`。
 
-#269 的当前实现首先运行，明确输出大块不可变 `NSData` 的实际类为 `OS_dispatch_data`，class 和 length IMP 均不属于原 Foundation/CoreFoundation 两镜像，导致已知字节被当成未知而放行；仅增加长度样本不足以修复。固定官方依据为 [Apple libdispatch 1173.0.3 data.m](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.m#L23-L34) 的 NSData 桥接，以及同文件第 128 行和 [data.c 第 311 行](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.c#L311-L314) 的长度语义；该公开版本不冒称当前系统版本。修正只为自造 NSData 工厂样本增加 `dispatch_data_get_size` 符号确定的 libdispatch 镜像，继续 exact class/length IMP 校验，数组和字符串不扩大来源。自定义 NSData 与被替换 length 必须零调用拒绝；当前完整行为先运行，再执行撤销 dispatch 来源及原三个精确反例。下一次同 SHA Apple 行为与完整 UIKit 尚待，不能提前标修复完成。
+QQ 当前行为和四个精确 RED 已实际闭合：大块不可变 NSData 的系统类为 OS_dispatch_data，只有增加公开 dispatch 符号镜像锚后才接纳；撤销该来源、同步误报非空、异步已知字节归属丢失、ARC 异常不释放四种变异均命中各自断言。这证明自造 Foundation/队列/文件行为，仍不代替 QQ 自然宿主验收。
+
+搜索失败的机器码对照显示：ARC 异常清理改变 weak getter 调用后的返回值握手布局，运行时允许临时引用保留到 autoreleasepool 结束；没有证据证明生产出现强引用环。当前局部修正仅把被测新 probe 的创建、绑定、真实记录及释放置于明确池内，池外仍严格断言 weak 为 nil，保留所有祖先截断断言。新增实际 root 属性 weak→strong 的精确反例和当前完整 SearchProbe 回归；Apple 红绿及整套 UIKit 尚待，不提前称修复通过。
+
+Swiftgram 推进到固定公开 `Postbox/MediaBox` 真实源码实验：完整真实依赖在自有目录运行非空读回、keepResource 保留/解除、低层索引关系、取消与 unlink 失败行为。四项测试如观察到不安全语义，汇总明确记录限制，`productionContractComplete=false`；不把测试退出 0 变成可用于生产的事务。实验使用现有工作流的显式 `swiftgram_host_only`，产品/发布作业全部排除，保持原并发组；完整产品验证结束后才触发同 SHA 实验，防止误取消。活账号取得、安装版 ABI、业务引用和安全事务仍未闭合。
+
+**2026-12-09 #268/#269 历史开发验证。** 同验证分支已完成 #268（`ae4c8f4`）与 #269（`05505c9`）完整构建：六个真实图片 SDK、Theos 产品及独立工具构建/验包均成功；Apple 69 组各有 68 组通过，唯一 QQ 来源行为失败使 UIKit 跳过。这两次不是整体成功包，不交手机验收。ARC 异常释放、逐 writer 回执、QQ 同 owner 恢复分析、多目标就绪增补/撤回及窗口结束通知已有实际对应证据；百度普通图片同 owner 恢复消费已补齐并通过离线正负例，宿主效果仍待证。
+
+#269 的当前实现首先运行，明确输出大块不可变 `NSData` 的实际类为 `OS_dispatch_data`，class 和 length IMP 均不属于原 Foundation/CoreFoundation 两镜像，导致已知字节被当成未知而放行；仅增加长度样本不足以修复。固定官方依据为 [Apple libdispatch 1173.0.3 data.m](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.m#L23-L34) 的 NSData 桥接，以及同文件第 128 行和 [data.c 第 311 行](https://github.com/apple-oss-distributions/libdispatch/blob/1bb84cfa3130206e6959d00617cccce4e4d3eff0/src/data.c#L311-L314) 的长度语义；该公开版本不冒称当前系统版本。修正只为自造 NSData 工厂样本增加 `dispatch_data_get_size` 符号确定的 libdispatch 镜像，继续 exact class/length IMP 校验，数组和字符串不扩大来源。自定义 NSData 与被替换 length 必须零调用拒绝；当前完整行为先运行，再执行撤销 dispatch 来源及原三个精确反例。后续 #270 已证 QQ 当前行为与四个精准 RED；UIKit 独立弱引用测试失败见本节顶部，不能把 QQ 通过当整组通过。
 
 产品剩余保持明确：QQ 仅 QMusic/ImageCache，重叠 owner 会阻止清理和限写；百度仅普通图片，网盘主体事务未实现。Gurd 当前 41.4.0 的保留判定、删除、完成关联事务未证，源码仍保留旧身份及 scopeUnproven；Swiftgram 缺活账号桥接与索引/文件事务；京东既往被拒路线继续停止。普通图片就绪提示、报告判读和官方 SDK 通过均不代替这些能力。
 
@@ -26,9 +34,9 @@
 
 本节是当前执行入口；后文按日期保存历史证据，不重跑已完成的读取、不执行旧 pending 指令。总目标仍为可信计量、真实清存量、真实限写、关闭恢复、必要数据与性能保持、安装升级增量兼容，五主体未完成不能以几个 SDK 成功结案。2026-12-07 已执行 QQ 有限技术读取、QMusic 子域生产候选实现及独立审查；未提交推送，Apple/宿主行为与整组交付仍未完成。
 
-**当前成果与缺口。** A1—A4 已有候选实现及离线验证，旧 `207b118/#254` 有自己的 Apple/构建结果；当前未提交候选的 A5 仍未通过。Gurd 41.4.0/414023、AwemeCore UUID `d26448fc2c5030919f29c0aa7f8b217b` 已保存 42 方法/6,192B，加两批 32+8 精确入口/996B，reader/消费者成功，9 个唯一导入已解析。628B 函数存在对象同步，但槽 `0x3cc8eec8` 与清理/白名单的 `0x3cc8ede0` 是否同一保护域未知；96B 是 CFString 结构，不再沿它无限追字符串或把同步解释成清理锁。QQ 已由当前根构造、双实际 writer、队列初始化和 native clear 形成仅 `Caches/QMusic/ImageCache` 的生产候选；正常单 key 分支及四项并发/生命周期/参数问题已修并独立复审，仍缺 Apple fixture、自然活 owner、非空清理/限写/同 owner 关闭恢复及性能实测，不能外推 QQ 全部图片。百度普通图片已有旧包同版宿主非空清理阳性，当前候选限写/恢复仍待验。B3 五主体生产适配、当前 SHA 云验证和集中真机验收均未完成。
+**当前成果与缺口。** A1—A4 已由 #270 同 SHA 原生与构建证据更新；A5 仅剩当前 UIKit 弱引用失败及修改后的同 SHA 复验。Gurd 41.4.0/414023、AwemeCore UUID `d26448fc2c5030919f29c0aa7f8b217b` 已保存 42 方法/6,192B，加两批 32+8 精确入口/996B，reader/消费者成功，9 个唯一导入已解析。628B 函数存在对象同步，但槽 `0x3cc8eec8` 与清理/白名单的 `0x3cc8ede0` 是否同一保护域未知；96B 是 CFString 结构，不再沿它无限追字符串或把同步解释成清理锁。QQ 已由当前根构造、双实际 writer、队列初始化和 native clear 形成仅 `Caches/QMusic/ImageCache` 的生产候选；正常单 key 分支及四项并发/生命周期/参数问题已修并独立复审，Apple fixture 已由 #270 通过；仍缺自然活 owner、非空清理/限写/同 owner 关闭恢复及性能实测，不能外推 QQ 全部图片。百度普通图片已有旧包同版宿主非空清理阳性，当前候选限写/恢复仍待验。B3 五主体生产适配、当前修改后的完整云验证和集中真机验收均未完成。
 
-**当前下一步与停止条件。** QQ 来源拒绝归因已修复并经定向复核，无新增 Critical/Important；本轮十九文件生产/测试差异已单独封存。其后的单文件测试增强将五个拒绝场景改为真实 contextProvider → refreshWithCompletion → published receipt，移除手设 state/reason；定向复审通过，Apple 实际执行仍待云端。按上述一次授权整理整组候选后运行 Apple 原生测试，不发 QQ 局部包。QQ 不重采已取得正文；百度普通图片不重复造适配器。Gurd 仍缺可关联保留判定、删除和完成的宿主事务，未来取得依据时必须同时接入 Source 和 Cache 的生产证明；Swiftgram 仍缺当前活账号桥接与索引/文件事务；百度主体仍缺完整引用及淘汰入口；京东此前被拒路线继续停止。没有新的可执行条件就报告阻塞，不以追加采集或重复测试代替实现。
+**2026-12-07 历史下一步与停止条件（已执行部分以上方 #270 为准）。** QQ 来源拒绝归因已修复并经定向复核，无新增 Critical/Important；本轮十九文件生产/测试差异已单独封存。其后的单文件测试增强将五个拒绝场景改为真实 contextProvider → refreshWithCompletion → published receipt，移除手设 state/reason；定向复审通过，Apple 实际执行仍待云端。按上述一次授权整理整组候选后运行 Apple 原生测试，不发 QQ 局部包。QQ 不重采已取得正文；百度普通图片不重复造适配器。Gurd 仍缺可关联保留判定、删除和完成的宿主事务，未来取得依据时必须同时接入 Source 和 Cache 的生产证明；Swiftgram 仍缺当前活账号桥接与索引/文件事务；百度主体仍缺完整引用及淘汰入口；京东此前被拒路线继续停止。没有新的可执行条件就报告阻塞，不以追加采集或重复测试代替实现。
 
 ### 1. 先产出能直接决定代码的契约卡，再执行一次有目标的验证
 
@@ -111,12 +119,12 @@
 **现有文件：** `AxsCacheKeeperNetworkCache.m/.h`、`tests/cache_mode_behavior_tests.m`、`tests/network_cache_tests.m`、`tests/run_cache_mode_behavior_tests.py`、`tools/diagnose/{main.m,run.sh,package.py,README.md}`、`.github/workflows/build.yml`。
 **候选新增：** `tools/verify/{Makefile,main.m,AxsCacheKeeperNetworkVerification.h,AxsCacheKeeperNetworkVerification.m}`、`tests/network_device_verification_tests.m`、`tests/test_network_verification_package.py`。这些文件已存在于隔离候选中；其源码/本机编排验证不代表 Apple Foundation、iOS 系统 Hook 或目标 APP 注入已验证。
 
-- A1（候选实现/离线验证已做）：候选实现了自有夹具 producer/verifier 与 path/url 两种初始化；候选离线测试覆盖限制持久化、关闭后读回、阳性对照和超时失败。macOS Apple Foundation 行为尚未在当前候选 SHA 上运行。
-- A2（候选实现已做；当前候选 Apple 验证未做）：候选 producer 在同进程同对象执行允许→限制→关闭并记录阶段；verifier 由独立进程只读检查。旧诊断提交 `207b11820140e170f1380e7ba31b52ab0f014db7` 的 macOS shim 测试验证过开发逻辑；该结果不代表当前候选 SHA 的 Apple/macOS 验证。
-- A3（候选构建配置已做；当前候选同 SHA 构建未做）：候选含 iOS 双架构设备构建与实际 Hook 库依赖检查配置；旧诊断 SHA 已通过构建/签名/依赖核验。iOS 系统 Hook 及目标 APP 注入仍未验证。
-- A4（候选实现/离线编排验证已做）：候选单次入口、自测失败终态、报告合并和自造夹具清理已有离线编排测试；不能据此声称手机实际运行成功。
+- A1（#270 同 SHA 原生行为通过）：自有夹具 producer/verifier、path/url 初始化、限制持久化、关闭读回、阳性和超时失败已在 macOS 实际运行。iOS 系统 Hook 的手机执行仍待集中验收。
+- A2（#270 同 SHA 开发验证通过）：同进程同对象允许→限制→关闭与独立 verifier 已运行；macOS 使用 Hook shim，不能代替手机系统 Hook 和第三方 APP 效果。
+- A3（#270 同 SHA 构建验包通过）：产品和独立工具的 arm64/arm64e 构建、版本/源码绑定及依赖检查已执行；iOS 系统 Hook 及目标 APP 注入仍未验证。
+- A4（#270 同 SHA 原生行为通过）：单次入口、自测失败终态、报告合并、窗口通知与夹具清理已运行；手机实际调用仍待集中验收。
 - 本轮产品改动已修复同一进程再次进入前台时覆盖容量恢复回执的问题。需有此前启用成功和本次关闭成功的记录才能报告恢复。采集器启动失败时会提示交回本轮报告或终端错误。Windows 上已执行生产状态转换回归；真实持久化仍由独立 verifier 和设备行为验收。
-- [ ] A5：当前候选 SHA 的 macOS 定向原生测试、完整 Actions、Theos/deb/工具同 SHA 核验尚未完成。旧诊断 SHA `207b118` 的成功结果只证明该旧提交，不替代当前候选验证。
+- [ ] A5：#270 当前 SHA 的原生、SDK、Theos/deb/工具核验已通过，UIKit 唯一弱引用测试失败使完整 Actions 未通过；按顶部局部修正和精准反例复验后才能闭合。
 
 12 月 2 日在 Windows 复现了 URLCache 同轮限写成功后，重复刷新失败导致关闭时丢失恢复回执的问题。生产状态机现保留本轮曾成功应用限写的事实，并如实报告当前刷新失败。新一轮尚未成功时不会继承上一轮的结果。修前测试在复现断言失败，修后 14 条状态转换断言通过。
 

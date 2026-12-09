@@ -6,11 +6,11 @@
 python3 scripts/device_collection_phase_report.py --phone-report path/to/report.json
 ```
 
-汇总结果包含米家图片 SDK 的关闭恢复判读。同一对象和同一种写入方法需先拦截非空写入，再于关闭限制后转交新的非空写入。文件是否持久保存仍需实际读回验证。需要单独的判读退出码时，使用 `python3 scripts/mihome_image_recovery.py path/to/report.json`。退出码 0 表示观察到该顺序，1 表示证据不足，2 表示输入无效。
+汇总结果分别在 `miHomeImageRecovery`、`qqQMusicImageRecovery`、`baiduOrdinaryImageRecovery` 中判读米家普通图片、QQ QMusic 异步图片和百度普通图片的同对象关闭恢复。同一对象和同一种写入方法需先拦截非空写入，再于关闭限制后转交新的非空写入；来源、安装版本、进程和策略代次不符或证据被截断时不能判为观察到恢复。QQ 仅接固定 `qqImageFingerprint` 的异步 writer，百度仅接固定 `imageFingerprint` 普通图片；这些结果不覆盖 QQ 全部缓存或网盘主体资源。文件是否持久保存仍需实际读回验证。需要米家单独的判读退出码时，使用 `python3 scripts/mihome_image_recovery.py path/to/report.json`。退出码 0 表示观察到该顺序，1 表示证据不足，2 表示输入无效。
 
 汇总结果在 `gurd` 中列出抖音最后保存的操作，在 `newOperationPair` 中判读首末快照之间新出现的两条连续回执。它核对生产者、宿主安装版本、操作序号、非空候选和提交状态，两轮均须有完整的前后采样。报告压缩时保留最近两轮。若采集前的历史缺失、序号倒退，或压缩后留存的序号无法与先前最后一轮衔接，结果为证据不足。每个事件没有独立时间戳，宿主也可能延后发布回执。操作是否发生在观察窗口内、实际释放的空间以及白名单和业务数据是否保留，均须单独验证。
 
-如只需要四个固定字段，可执行 `python3 scripts/gurd_operation_pair.py path/to/report.json`。退出码 0 表示观察到新增回执对，1 表示证据不足，2 表示报告无效。当前识别的契约对应抖音 41.2.0/412021，41.3.0/413036 的实际适配仍待完成。
+如只需要四个固定字段，可执行 `python3 scripts/gurd_operation_pair.py path/to/report.json`。退出码 0 表示观察到新增回执对，1 表示证据不足，2 表示报告无效。当前识别的契约对应抖音 41.2.0/412021；已采当前 41.4.0/414023 的保留、删除和完成事务仍未闭合，不能用旧回执或技术读取成功放行新版本。
 
 独立诊断和验证目标不加入插件 deb；在现有 RootHide Theos、SDK 16.5 环境完成插件构建后，使用同一 `THEOS`：
 
