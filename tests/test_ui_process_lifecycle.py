@@ -49,10 +49,10 @@ class UILifecycleTests(unittest.TestCase):
         build=workflow.split('  build:\n',1)[1].split('  release:\n',1)[0]
         required=re.findall(r'^    needs: \[([^\]]+)\]$',release,re.M)
         self.assertEqual(len(required),1)
-        self.assertEqual([item.strip() for item in required[0].split(',')],['native','uikit','image-framework','build'])
+        self.assertEqual([item.strip() for item in required[0].split(',')],['native','uikit','image-framework','build','search-ownership'])
         framework=workflow.split('  image-framework:\n',1)[1].split('  collection:\n',1)[0]
         matrix=workflow.split('  image-sdk-matrix:\n',1)[1].split('  image-framework:\n',1)[0]
-        self.assertIn('if: inputs.native_only != true',matrix)
+        self.assertIn('if: inputs.swiftgram_host_only != true && inputs.native_only != true',matrix)
         self.assertIn('needs: image-sdk-matrix',framework)
         self.assertIn('fail-fast: false',framework)
         self.assertIn('fromJSON(needs.image-sdk-matrix.outputs.matrix)',framework)

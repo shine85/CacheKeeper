@@ -25,6 +25,7 @@ class SearchOwnershipOrchestrationTests(unittest.TestCase):
                 runner.require_red(code, self.red())
 
     def test_mutation_changes_only_actual_root_weak_property(self):
+        (runner.ROOT / 'tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=runner.ROOT / 'tmp', prefix='ownership-prepare-') as directory:
             output = Path(directory)
             tree = runner.mutation(output)
