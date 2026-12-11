@@ -668,9 +668,8 @@ static NSDictionary *AxsCacheKeeperAcceptanceRow(NSArray *rows,NSString *bundle)
 }
 
 static NSString *AxsCacheKeeperImageMissingEvidence(NSDictionary *profile,NSDictionary *installation,NSDictionary *saved,
-    NSDictionary *processes,NSString *version,BOOL verifierPassed) {
+    NSDictionary *processes,NSString *version) {
     NSString *bundle=profile[@"bundle"];
-    if(!verifierPassed)return @"toolVerificationFailed";
     if(![installation[@"installationState"] isEqual:@"verified"] ||
        ![installation[@"version"] length] || ![installation[@"build"] length])return @"installationUnverified";
     if(![installation[@"version"] isEqual:profile[@"version"]] || ![installation[@"build"] isEqual:profile[@"build"]])return @"installationVersionNotReviewed";
@@ -750,10 +749,16 @@ NSDictionary *axs_cachekeeper_diagnose_target_readiness(NSDictionary *plan,NSDic
     for (NSDictionary *profile in AxsCacheKeeperImageAcceptanceProfiles()) {
         NSString *bundle=profile[@"bundle"];
         NSDictionary *installation=AxsCacheKeeperAcceptanceRow(plan[@"applicationMetadata"],bundle);
-        NSString *reason=AxsCacheKeeperImageMissingEvidence(profile,installation,saved,processes,packageVersion,verifierPassed);
-        BOOL candidate=[@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved"] containsObject:reason ?: @""];
+        NSString *targetReason=AxsCacheKeeperImageMissingEvidence(profile,installation,saved,processes,packageVersion);
+        NSString *reason=verifierPassed ? targetReason : @"toolVerificationFailed";
+        NSMutableArray *blockingReasons=[NSMutableArray new];
+        if(!verifierPassed)[blockingReasons addObject:@"toolVerificationFailed"];
+        if(targetReason)[blockingReasons addObject:targetReason];
+        BOOL candidate=verifierPassed && [@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved"] containsObject:targetReason ?: @""];
         NSMutableDictionary *capability=[@{@"scope":profile[@"scope"],@"state":!reason ? @"readyToTest" : candidate ? @"observationCandidate" : @"waitingForEvidence",
-            @"reason":reason ?: @"eligibleImageReceiptAndProcessObservation",@"processIdentityVerified":@NO} mutableCopy];
+            @"reason":reason ?: @"eligibleImageReceiptAndProcessObservation",
+            @"targetEvidenceReason":targetReason ?: @"eligibleImageReceiptAndProcessObservation",@"blockingReasons":blockingReasons,
+            @"processIdentityVerified":@NO} mutableCopy];
         for(NSString *key in @[@"version",@"build"])if(installation[key])capability[key]=installation[key];
         if ([bundle isEqual:AxsCacheKeeperMiHome]) targets[bundle]=capability;
         else {NSMutableDictionary *target=[targets[bundle] mutableCopy];target[@"capabilities"]=@[capability];targets[bundle]=target;}

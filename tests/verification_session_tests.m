@@ -4,6 +4,7 @@
 #import "AxsCacheKeeperImageWriteObservation.h"
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -47,6 +48,30 @@ static int axs_cachekeeper_session_child(int argc,char *argv[]) {
     if([mode isEqual:@"null-state"])row[@"state"]=NSNull.null;
     if([mode isEqual:@"dictionary-state"])row[@"state"]=@{};
     if([mode isEqual:@"duplicate-token"])row[@"processIdentity"]=@"same-process-token";
+    if([mode hasPrefix:@"stdout-"]){
+        row[@"state"]=@"failed";row[@"reason"]=@"fixture-root-owner-or-mode";
+        if([mode isEqual:@"stdout-success"])row[@"state"]=@"passed";
+        if([mode isEqual:@"stdout-identity"])row[@"sourceRevision"]=@"ffffffffffffffffffffffffffffffffffffffff";
+        if([mode isEqual:@"stdout-pid"])row[@"pid"]=@(getppid());
+        if([mode isEqual:@"stdout-token"])row[@"processIdentity"]=@"";
+        if([mode isEqual:@"stdout-ascii-secret"])row[@"reason"]=@"AuthorizationToken_ABC123";
+        if([mode isEqual:@"stdout-reason"])row[@"reason"]=@"invalid/private-content must never leave stdout";
+        NSData *diagnostic=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+        if([mode isEqual:@"stdout-invalid"])diagnostic=[@"unstructured-output-must-not-be-exported" dataUsingEncoding:NSUTF8StringEncoding];
+        if([mode isEqual:@"stdout-continuous"]){
+            char endless[8192]={0};for(;;){ssize_t count=write(STDOUT_FILENO,endless,sizeof(endless));
+                if(count<0 && errno==EINTR)continue;if(count<=0)return 9;}
+        }
+        if([mode isEqual:@"stdout-overflow"])diagnostic=[NSMutableData dataWithLength:512*1024];
+        const char *bytes=diagnostic.bytes;NSUInteger offset=0;
+        while(offset<diagnostic.length){
+            ssize_t count=write(STDOUT_FILENO,bytes+offset,diagnostic.length-offset);
+            if(count<0 && errno==EINTR)continue;if(count<=0)return 9;offset+=(NSUInteger)count;
+        }
+        if([mode isEqual:@"stdout-timeout"]){sleep(3);return 1;}
+        if([mode isEqual:@"stdout-signal"]){raise(SIGTERM);return 1;}
+        return [mode isEqual:@"stdout-failure"] ? 1 : 0;
+    }
     NSData *json=[NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
     if([mode isEqual:@"array"])json=[@"[]" dataUsingEncoding:NSUTF8StringEncoding];
     if([mode isEqual:@"malformed"])json=[@"{" dataUsingEncoding:NSUTF8StringEncoding];
@@ -80,6 +105,59 @@ static NSDictionary *axs_cachekeeper_session_run(NSString *tool,NSString *root,N
 static NSString *axs_cachekeeper_session_tool(NSString *base,NSString *self,NSString *mode) {
     NSString *tool=[base stringByAppendingPathComponent:[@"ckverify-" stringByAppendingString:mode]];
     axs_cachekeeper_session_require(!link(self.fileSystemRepresentation,tool.fileSystemRepresentation),"create protocol child hardlink");return tool;
+}
+static NSUInteger axs_cachekeeper_session_open_descriptors(void) {
+    NSUInteger count=0;int limit=getdtablesize();
+    for(int descriptor=0;descriptor<limit;descriptor++){
+        errno=0;if(fcntl(descriptor,F_GETFD)>=0 || errno!=EBADF)count++;
+    }
+    return count;
+}
+static void axs_cachekeeper_session_failure_diagnostic(NSString *base,NSString *self,BOOL tokenOnly) {
+    NSUInteger descriptorsBefore=axs_cachekeeper_session_open_descriptors();
+    NSDictionary *expected=@{@"stdout-failure":@"structuredFailure",@"stdout-success":@"notFailure",
+        @"stdout-identity":@"identityMismatch",@"stdout-pid":@"identityMismatch",@"stdout-token":@"identityMismatch",
+        @"stdout-ascii-secret":@"invalidReason",@"stdout-continuous":@"limitExceeded",@"stdout-reason":@"invalidReason",@"stdout-invalid":@"invalidJSON",@"stdout-overflow":@"limitExceeded",
+        @"stdout-timeout":@"structuredFailure",@"stdout-signal":@"structuredFailure"};
+    NSArray *modes=tokenOnly ? @[@"stdout-ascii-secret"] : @[@"stdout-failure",@"stdout-success",@"stdout-identity",@"stdout-pid",@"stdout-token",
+        @"stdout-ascii-secret",@"stdout-reason",@"stdout-invalid",@"stdout-overflow",@"stdout-continuous",@"stdout-timeout",@"stdout-signal"];
+    for(NSString *mode in modes){
+        NSString *tool=axs_cachekeeper_session_tool(base,self,mode);
+        NSString *folder=axs_cachekeeper_session_directory(base,[@"output-" stringByAppendingString:mode]);
+        NSDictionary *report=axs_cachekeeper_session_run(tool,folder,([mode isEqual:@"stdout-timeout"] || [mode isEqual:@"stdout-continuous"]) ? .15 : 1);
+        NSDictionary *row=[report[@"phases"] firstObject],*diagnostic=row[@"childDiagnostic"];
+        axs_cachekeeper_session_require([diagnostic[@"state"] isEqual:expected[mode]],
+            "early child failure retains a bounded structured diagnostic without a result file");
+        axs_cachekeeper_session_require([report[@"state"] isEqual:@"failed"] && [report[@"phases"] count]==1 &&
+            [row[@"resultReadReason"] isEqual:@"resultMissing"] && !row[@"result"],
+            "stdout never substitutes for persisted result or authorizes another phase");
+        NSString *failure=[mode isEqual:@"stdout-failure"] ? @"nonzeroExit" : ([mode isEqual:@"stdout-timeout"] || [mode isEqual:@"stdout-continuous"]) ? @"timedOut" :
+            [mode isEqual:@"stdout-signal"] ? @"terminatedBySignal" : @"resultMissing";
+        axs_cachekeeper_session_require([row[@"reason"] isEqual:failure],
+            "child diagnostic preserves actual exit and result-file failure");
+        axs_cachekeeper_session_require(!diagnostic[@"raw"] && !diagnostic[@"output"] && !diagnostic[@"processIdentity"],
+            "unstructured output and process tokens are not exported");
+        if([mode isEqual:@"stdout-failure"])axs_cachekeeper_session_require(
+            [diagnostic[@"reason"] isEqual:@"fixture-root-owner-or-mode"] && [row[@"exitCode"] isEqual:@1],
+            "validated technical reason survives the early failure");
+        if([mode isEqual:@"stdout-overflow"])axs_cachekeeper_session_require(
+            [diagnostic[@"truncated"] isEqual:@YES] && [diagnostic[@"retainedBytes"] unsignedIntegerValue]<=256*1024 &&
+            [row[@"timedOut"] isEqual:@NO],
+            "large child output is drained without blocking and retained within the limit");
+        if([mode isEqual:@"stdout-timeout"] || [mode isEqual:@"stdout-continuous"])
+            axs_cachekeeper_session_require(!row[@"exitCode"] && [row[@"timedOut"] isEqual:@YES] && !row[@"signal"] &&
+                [row[@"elapsedSeconds"] doubleValue]<2,"timeout remains exact even under continuous output");
+        if([mode isEqual:@"stdout-signal"])axs_cachekeeper_session_require(!row[@"exitCode"] &&
+            [row[@"timedOut"] isEqual:@NO] && [row[@"signal"] isEqual:@(SIGTERM)],"signal termination is not timeout");
+        int childStatus=0;errno=0;
+        axs_cachekeeper_session_require(waitpid([row[@"spawnedPID"] intValue],&childStatus,WNOHANG)==-1 && errno==ECHILD,
+            "supervisor reaps the actual child before returning");
+        if([mode isEqual:@"stdout-ascii-secret"])axs_cachekeeper_session_require(!diagnostic[@"reason"] &&
+            ![[report description] containsString:@"AuthorizationToken_ABC123"],"ASCII secrets are never technical reasons");
+        axs_cachekeeper_session_require(axs_cachekeeper_session_open_descriptors()==descriptorsBefore,
+            "repeated diagnostics leave no pipe or directory descriptor behind");
+    }
+    puts("PASS: early child failure, stdout non-authority, invalid identity and bounded output");
 }
 static void axs_cachekeeper_session_protocol(NSString *base,NSString *self) {
     NSString *good=axs_cachekeeper_session_tool(base,self,@"good");
@@ -321,6 +399,20 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
             axs_cachekeeper_session_require(![bad[@"readyTargets"] containsObject:bundle],"wrong identity, source, owner, producer or self-test cannot admit narrow image scope");
         }
     }
+    NSDictionary *blockedVersion=assess(newVersion,host,image,@[process],target,NO);
+    NSDictionary *blockedVersionRow=blockedVersion[@"targets"][mi];
+    axs_cachekeeper_session_require([blockedVersionRow[@"reason"] isEqual:@"toolVerificationFailed"] &&
+        [blockedVersionRow[@"targetEvidenceReason"] isEqual:@"installationVersionNotReviewed"] &&
+        [blockedVersionRow[@"blockingReasons"] isEqual:@[@"toolVerificationFailed",@"installationVersionNotReviewed"]],
+        "self-test failure preserves independent target identity blockers");
+    NSDictionary *blockedOld=assess(plan,edit(host,@"runtimeInfo",older),edit(image,@"runtimeInfo",older),@[process],target,NO);
+    axs_cachekeeper_session_require([blockedOld[@"targets"][mi][@"targetEvidenceReason"] isEqual:@"currentProducerNotObserved"] &&
+        [blockedOld[@"readyTargets"] isEqual:@[]] && [blockedOld[@"observationTargets"] isEqual:@[]],
+        "old producer evidence remains visible without granting observation after self-test failure");
+    NSDictionary *blockedOnly=assess(plan,host,image,@[process],target,NO);
+    axs_cachekeeper_session_require([blockedOnly[@"targets"][mi][@"targetEvidenceReason"] isEqual:@"eligibleImageReceiptAndProcessObservation"] &&
+        [blockedOnly[@"targets"][mi][@"blockingReasons"] isEqual:@[@"toolVerificationFailed"]] &&
+        [blockedOnly[@"readyTargets"] isEqual:@[]],"independent eligibility does not bypass failed tool verification");
 }
 #endif
 static void axs_cachekeeper_session_collection(NSString *base,BOOL failure) {
@@ -372,6 +464,8 @@ int main(int argc,char *argv[]) {@autoreleasepool {
     axs_cachekeeper_session_require(argc==3,"scenario and fixture directory required");
     NSString *base=@(argv[2]);
     if(!strcmp(argv[1],"protocol"))axs_cachekeeper_session_protocol(base,@(argv[0]));
+    else if(!strcmp(argv[1],"failure-diagnostic"))axs_cachekeeper_session_failure_diagnostic(base,@(argv[0]),NO);
+    else if(!strcmp(argv[1],"failure-diagnostic-token"))axs_cachekeeper_session_failure_diagnostic(base,@(argv[0]),YES);
 #if !defined(AXS_CACHEKEEPER_SESSION_BASELINE) && !defined(AXS_CACHEKEEPER_TARGET_READINESS_BASELINE)
     else if(!strcmp(argv[1],"target-readiness"))axs_cachekeeper_session_target_readiness(base);
     else if(!strcmp(argv[1],"initial-disconnect"))axs_cachekeeper_session_initial_disconnect(base);

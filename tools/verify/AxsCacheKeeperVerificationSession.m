@@ -147,8 +147,68 @@ static NSDictionary *axs_cachekeeper_session_read_result(int directory,NSString 
     if(![result isKindOfClass:NSDictionary.class]){*reason=@"resultInvalidJSON";return nil;}
     return result;
 }
+static void axs_cachekeeper_session_drain(int descriptor,NSMutableData *data,BOOL *truncated,int *readError) {
+    // Bound each poll as well as retained memory so continuous output cannot hide the timeout.
+    for(NSUInteger attempt=0;attempt<32;attempt++){
+        char buffer[8192];ssize_t count=read(descriptor,buffer,sizeof(buffer));
+        if(count<0 && errno==EINTR)continue;
+        if(count<0){if(errno!=EAGAIN && errno!=EWOULDBLOCK && !*readError)*readError=errno;return;}
+        if(!count)return;
+        NSUInteger keep=MIN((NSUInteger)count,AxsCacheKeeperSessionResultLimit-data.length);
+        if(keep)[data appendBytes:buffer length:keep];
+        if(keep<(NSUInteger)count)*truncated=YES;
+    }
+}
+static NSDictionary *axs_cachekeeper_session_child_diagnostic(NSData *data,BOOL truncated,int readError,
+    NSDictionary *expected,pid_t child) {
+    NSMutableDictionary *diagnostic=[@{@"retainedBytes":@(data.length),@"truncated":@(truncated)} mutableCopy];
+    if(readError){diagnostic[@"state"]=@"readError";diagnostic[@"errorCode"]=@(readError);return diagnostic;}
+    if(truncated){diagnostic[@"state"]=@"limitExceeded";return diagnostic;}
+    if(!data.length){diagnostic[@"state"]=@"absent";return diagnostic;}
+    id decoded=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if(![decoded isKindOfClass:NSDictionary.class]){diagnostic[@"state"]=@"invalidJSON";return diagnostic;}
+    NSDictionary *result=decoded;
+    for(NSString *key in expected)
+        if(![result[key] isKindOfClass:NSString.class] || ![result[key] isEqual:expected[key]]){
+            diagnostic[@"state"]=@"identityMismatch";return diagnostic;
+        }
+    if(![result[@"pid"] isKindOfClass:NSNumber.class] || ![result[@"pid"] isEqual:@(child)] ||
+       ![result[@"processIdentity"] isKindOfClass:NSString.class] || ![result[@"processIdentity"] length]){
+        diagnostic[@"state"]=@"identityMismatch";return diagnostic;
+    }
+    if(![result[@"state"] isEqual:@"failed"]){diagnostic[@"state"]=@"notFailure";return diagnostic;}
+    NSString *reason=result[@"reason"];
+    static NSArray *allowedReasons;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        allowedReasons=@[@"build-identity-unavailable",@"expected-cache-hit-missing",@"fixture-ancestor-symlink",
+            @"fixture-ancestor-unreadable",@"fixture-cache-creation-failed",@"fixture-cache-invalid",
+            @"fixture-cache-unavailable",@"fixture-owner-invalid",@"fixture-owner-write-failed",
+            @"fixture-root-list-failed",@"fixture-root-not-dedicated",@"fixture-root-not-directory-or-symlink",
+            @"fixture-root-not-empty",@"fixture-root-open-failed",@"fixture-root-owner-or-mode",
+            @"fixture-root-resolution-failed",@"fixture-root-traversal",@"fixture-root-unknown-content",
+            @"fixture-tree-entry-limit",@"fixture-tree-unreadable",@"fixture-tree-unsafe-entry",
+            @"foundation-exception",@"fresh-process-required",@"invalid-fixture-root",@"invalid-initializer",
+            @"invalid-phase",@"phase-already-recorded",@"prerequisite-file-invalid",
+            @"prerequisite-identity-mismatch",@"prerequisite-json-invalid",
+            @"prerequisite-memory-control-invalid",@"prerequisite-not-passed",
+            @"prerequisite-observations-invalid",@"prerequisite-read-failed",
+            @"prerequisite-same-object-invalid",@"production-hook-disable-failed",
+            @"production-hook-enable-failed",@"response-payload-or-metadata-mismatch",
+            @"response-public-fields-mismatch",@"restricted-response-persisted",
+            @"result-publication-failed",@"system-cache-already-interposed",
+            @"system-cache-implementation-unresolved",@"system-cache-selector-unavailable",
+            @"system-hook-dependency-unavailable",@"task-current-request-unavailable",
+            @"task-read-timeout",@"verification-failed"];
+    });
+    if(![reason isKindOfClass:NSString.class] || ![allowedReasons containsObject:reason]){
+        diagnostic[@"state"]=@"invalidReason";return diagnostic;
+    }
+    diagnostic[@"state"]=@"structuredFailure";diagnostic[@"reason"]=reason;
+    return diagnostic;
+}
 static NSDictionary *axs_cachekeeper_session_phase(NSString *tool,NSString *root,int rootFD,
-    NSString *phase,NSString *kind,NSTimeInterval timeout) {
+    NSString *phase,NSString *kind,NSTimeInterval timeout,NSDictionary *expected) {
     NSString *output=[root stringByAppendingPathComponent:[NSString stringWithFormat:@"phase-%@.json",phase]];
     NSMutableDictionary *row=[@{@"state":@"failed",@"phase":phase,@"initializer":kind,
         @"fixtureRelativePath":root.lastPathComponent,@"timeoutSeconds":@(timeout)} mutableCopy];
@@ -158,16 +218,30 @@ static NSDictionary *axs_cachekeeper_session_phase(NSString *tool,NSString *root
     if(code){row[@"reason"]=@"spawnSetupFailed";row[@"errorCode"]=@(code);return row;}
     posix_spawnattr_t attributes;code=posix_spawnattr_init(&attributes);
     if(code){posix_spawn_file_actions_destroy(&actions);row[@"reason"]=@"spawnSetupFailed";row[@"errorCode"]=@(code);return row;}
+    int channel[2]={-1,-1};
+    if(pipe(channel))code=errno;
+    for(int index=0;index<2 && !code;index++){
+        if(channel[index]<3){int moved=fcntl(channel[index],F_DUPFD_CLOEXEC,3);
+            if(moved<0){code=errno;break;}close(channel[index]);channel[index]=moved;}
+        if(fcntl(channel[index],F_SETFD,FD_CLOEXEC)<0)code=errno;
+    }
+    if(!code && fcntl(channel[0],F_SETFL,O_NONBLOCK)<0)code=errno;
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
-    code=posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT);
+    if(!code)code=posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT);
 #endif
-    for(int fd=0;fd<3 && !code;fd++)code=posix_spawn_file_actions_addopen(&actions,fd,"/dev/null",fd==0 ? O_RDONLY : O_WRONLY,0);
+    if(!code)code=posix_spawn_file_actions_addopen(&actions,STDIN_FILENO,"/dev/null",O_RDONLY,0);
+    if(!code)code=posix_spawn_file_actions_addopen(&actions,STDERR_FILENO,"/dev/null",O_WRONLY,0);
+    if(!code)code=posix_spawn_file_actions_adddup2(&actions,channel[1],STDOUT_FILENO);
+    for(int index=0;index<2 && !code;index++)code=posix_spawn_file_actions_addclose(&actions,channel[index]);
     pid_t child=-1;NSTimeInterval began=NSProcessInfo.processInfo.systemUptime;
     if(!code)code=posix_spawn(&child,tool.fileSystemRepresentation,&actions,&attributes,(char * const *)values,environ);
     posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attributes);
-    if(code){row[@"reason"]=@"spawnFailed";row[@"errorCode"]=@(code);return row;}
+    if(channel[1]>=0)close(channel[1]);
+    if(code){if(channel[0]>=0)close(channel[0]);row[@"reason"]=@"spawnFailed";row[@"errorCode"]=@(code);return row;}
     row[@"spawnedPID"]=@(child);int status=0;BOOL timedOut=NO,reaped=NO;NSString *failure=nil;
+    NSMutableData *childOutput=[NSMutableData new];BOOL truncated=NO;int outputError=0;
     for(;;){
+        axs_cachekeeper_session_drain(channel[0],childOutput,&truncated,&outputError);
         pid_t done=waitpid(child,&status,WNOHANG);
         if(done==child){reaped=YES;break;}
         if(done<0){if(errno==EINTR)continue;failure=@"waitFailed";row[@"errorCode"]=@(errno);break;}
@@ -178,6 +252,8 @@ static NSDictionary *axs_cachekeeper_session_phase(NSString *tool,NSString *root
         }
         usleep(10000);
     }
+    axs_cachekeeper_session_drain(channel[0],childOutput,&truncated,&outputError);close(channel[0]);
+    row[@"childDiagnostic"]=axs_cachekeeper_session_child_diagnostic(childOutput,truncated,outputError,expected,child);
     row[@"elapsedSeconds"]=@(NSProcessInfo.processInfo.systemUptime-began);
     row[@"timedOut"]=@(timedOut);
     if(timedOut)failure=@"timedOut";
@@ -228,11 +304,11 @@ NSDictionary *axs_cachekeeper_verify_session(NSString *tool,NSString *reportDire
                 [fixtureIdentities addObject:axs_cachekeeper_session_identity(owned)];
                 for(NSString *phase in @[@"control-producer",@"control-verifier",@"producer",@"verifier"]){
                     if(!axs_cachekeeper_session_same_directory(root,owned)){failure=@"fixtureDirectoryChanged";return report;}
-                    NSMutableDictionary *row=[axs_cachekeeper_session_phase(tool,root,rootFD,phase,kind,phaseTimeout) mutableCopy];
+                    NSDictionary *expected=@{@"sourceRevision":sourceRevision,@"toolVersion":toolVersion,@"evidenceScope":expectedScope,@"phase":phase,@"initializer":kind};
+                    NSMutableDictionary *row=[axs_cachekeeper_session_phase(tool,root,rootFD,phase,kind,phaseTimeout,expected) mutableCopy];
                     [phases addObject:row];NSDictionary *result=row[@"result"];failure=row[@"reason"];
                     if(!failure && !axs_cachekeeper_session_same_directory(root,owned))failure=@"fixtureDirectoryChanged";
                     if(!failure){
-                        NSDictionary *expected=@{@"sourceRevision":sourceRevision,@"toolVersion":toolVersion,@"evidenceScope":expectedScope,@"phase":phase,@"initializer":kind};
                         for(NSString *key in expected)if(![result[key] isKindOfClass:NSString.class] || ![result[key] isEqual:expected[key]]){failure=@"resultIdentityMismatch";break;}
                     }
                     if(!failure && (![result[@"pid"] isKindOfClass:NSNumber.class] || ![result[@"pid"] isEqual:row[@"spawnedPID"]] || [pids containsObject:row[@"spawnedPID"]] || [result[@"pid"] intValue]==getpid()))failure=@"resultPIDMismatch";

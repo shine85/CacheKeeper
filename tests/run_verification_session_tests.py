@@ -219,11 +219,67 @@ def main():
         assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
             'FAIL: verification-session: self-test alone never invites target operations'], result.stdout + result.stderr
         print('PASS: fixed 254.1 missing per-target admission RED')
+        old_session = output / 'session-before.m'
+        old_session_bytes = subprocess.run(
+            ['git', 'show', 'feb630ddc5e8c40bb8e0bbef3eb923fefad25536:tools/verify/AxsCacheKeeperVerificationSession.m'],
+            cwd=root, capture_output=True, check=True, timeout=15).stdout
+        assert hashlib.sha256(old_session_bytes).hexdigest() == '34d72cdfbb10e7075d144c98fb11238d63e61bc84ef363f5f55d907b0d0a201c'
+        old_session.write_bytes(old_session_bytes)
+        subprocess.run(flags + [str(fixture), str(collector), str(old_session)] +
+                       list(map(str, dependencies)) + ['-o', str(red)], check=True, timeout=60)
+        failure_home = output / 'failure-diagnostic-red'
+        failure_home.mkdir(mode=0o700)
+        result = subprocess.run([str(red), 'failure-diagnostic', str(failure_home)],
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
+            'FAIL: verification-session: early child failure retains a bounded structured diagnostic without a result file'], result.stdout + result.stderr
+        print('PASS: fixed 272.1 lost early-child failure diagnostic RED')
+        old_collector = subprocess.run(
+            ['git', 'show', 'feb630ddc5e8c40bb8e0bbef3eb923fefad25536:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],
+            cwd=root, capture_output=True, check=True, timeout=15).stdout
+        assert hashlib.sha256(old_collector).hexdigest() == '40078358f496acf9c17da5b511d7754697c0d6810ea623c8d120dfadaada78fb'
+        old.write_bytes(old_collector)
+        subprocess.run(flags + ['-DAXS_CACHEKEEPER_DIAGNOSE_VERSION="0.7.2-252.1"', str(fixture), str(old), str(session)] +
+                       list(map(str, dependencies)) + ['-o', str(red)], check=True, timeout=60)
+        blocker_home = output / 'target-blockers-red'
+        blocker_home.mkdir(mode=0o700)
+        result = subprocess.run([str(red), 'target-readiness', str(blocker_home)],
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
+            'FAIL: verification-session: self-test failure preserves independent target identity blockers'], result.stdout + result.stderr
+        print('PASS: fixed 272.1 self-test masking target blockers RED')
+        # Mutate only a temporary copy; prove the surrounding production bytes stay intact.
+        session_bytes = session.read_bytes()
+        session_text = session_bytes.decode('utf-8').replace('\r\n', '\n')
+        filter_start = session_text.index('    static NSArray *allowedReasons;')
+        filter_end = session_text.index('    diagnostic[@"state"]=@"structuredFailure";', filter_start)
+        assert hashlib.sha256(session_text[filter_start:filter_end].encode()).hexdigest() == \
+            'c8c0dad9edc56e5de46f7db36de5f160a0793e0cc85480c7cebceca3f9cc1384'
+        permissive = session_text[:filter_start] + '''    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"] invertedSet];
+    if(![reason isKindOfClass:NSString.class] || !reason.length || reason.length>96 ||
+       [reason rangeOfCharacterFromSet:invalid].location!=NSNotFound){
+        diagnostic[@"state"]=@"invalidReason";return diagnostic;
+    }
+''' + session_text[filter_end:]
+        assert permissive[:filter_start] == session_text[:filter_start]
+        assert permissive.endswith(session_text[filter_end:])
+        old_session.write_bytes(permissive.encode('utf-8'))
+        assert session.read_bytes() == session_bytes, 'RED must never rewrite the working source'
+        subprocess.run(flags + [str(fixture), str(collector), str(old_session)] +
+                       list(map(str, dependencies)) + ['-o', str(red)], check=True, timeout=60)
+        token_home = output / 'failure-diagnostic-token-red'
+        token_home.mkdir(mode=0o700)
+        result = subprocess.run([str(red), 'failure-diagnostic-token', str(token_home)],
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
+            'FAIL: verification-session: early child failure retains a bounded structured diagnostic without a result file'], result.stdout + result.stderr
+        print('PASS: permissive ASCII reason exports unknown token RED')
+        assert session.read_bytes() == session_bytes, 'RED changed the working source'
         green = output / 'session-tests'
         subprocess.run(flags + ['-DAXS_CACHEKEEPER_DIAGNOSE_VERSION="0.7.2-252.1"'] +
                        list(map(str, [fixture, collector, session] + dependencies)) + ['-o', str(green)],
                        check=True, timeout=60)
-        for scenario in ('protocol', 'target-readiness', 'collection', 'collection-failed', 'initial-disconnect'):
+        for scenario in ('protocol', 'failure-diagnostic', 'target-readiness', 'collection', 'collection-failed', 'initial-disconnect'):
             home = output / scenario
             home.mkdir(mode=0o700)
             subprocess.run([str(green), scenario, str(home)], check=True, timeout=60)
