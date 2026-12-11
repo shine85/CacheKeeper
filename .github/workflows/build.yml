@@ -338,7 +338,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install ldid dpkg xz
+          python3 tests/test_build_toolchain.py
+          bash scripts/prepare_build_toolchain.sh
           test -d tmp/ios-sdks/iPhoneOS16.5.sdk
           mkdir -p "$THEOS/sdks"
           cp -R tmp/ios-sdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
@@ -346,6 +347,8 @@ jobs:
           xcodebuild -version
           command -v ldid
           command -v dpkg-deb
+          dpkg-deb --version
+          xz --version
 
       - name: 生成本次包版本
         id: version

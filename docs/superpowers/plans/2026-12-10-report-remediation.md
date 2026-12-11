@@ -34,3 +34,13 @@
 #274 / 891a821 已终态 cancelled，六真实 SDK、搜索、采集与产品验包成功，UIKit 因 native 未成功而跳过。native 日志证明依赖准备 02:46:24Z–03:09:13Z 耗时22分49秒：Intel Homebrew缺少当前bottle，实际源码编译OpenSSL、coreutils、libunistring和Bash；随后测试仅获12分08秒，被作业35分钟总预算取消。verification-session 实际精准RED（早失败丢失、目标阻塞遮蔽、未知ASCII令牌）及完整GREEN已通过，但原生其他组未完整执行，不算整门成功。
 
 本次仅修CI预算：依赖步骤30分钟、原生执行保留原35分钟、作业70分钟，给checkout/编排/上传5分钟余量；各组内部预算、失败语义和行为断言不变。新增预算隔离检查对旧配置精确RED、当前GREEN；完整native编排25项24通过/1平台skip，runtime4、host4、framework8均通过，退出0；独立复核无Critical/Important/Minor。新SHA须重新完整云验、新产物验包和真实发布下载核对，旧274.1包不作为新SHA交付。
+
+## #275 构建机依赖冲突
+
+#275 / ac83e237 的六SDK、搜索、集中采集与native已success，UIKit已启动；build在准备工具链失败，未进入Theos。原始job日志明确：`brew install ldid dpkg xz`需要安装OpenSSL 3，`/usr/local/bin/openssl -> /usr/local/opt/openssl@1.1/bin/openssl`阻止链接，最终退出1。不是网络偶发，不盲目重跑。
+
+新增 `scripts/prepare_build_toolchain.sh`：仅安装缺失formula，保留预装版本；需安装时，仅在旧链接精确指向Homebrew旧opt、实际同文件且opt解析到同prefix的`Cellar/openssl@1.1/*`后，执行`brew unlink openssl@1.1`，保留keg。不强制覆盖，不动未知文件/链接，解除或安装失败保留真实退出。workflow运行该脚本前执行真实Bash夹具，后续Theos签名与deb/工具双架构、依赖、entitlement核验不变。
+
+Homebrew官方固定依据：[unlink命令源码](https://github.com/Homebrew/brew/blob/555f92abda69866e29cc7944cb9b3c03d419aeff/Library/Homebrew/cmd/unlink.rb#L12-L17)，其语义是移除formula在prefix中的symlink，非卸载keg。新增脚本与测试无旧版本可备份；workflow及已有记录已备份至BK。
+
+真实Bash夹具对旧入口精确RED（退出17，`Could not symlink bin/openssl`），新脚本8项GREEN，涵盖保留keg、不升级已有formula、未知链接/常规文件/外部伪keg不修改、只装缺失项以及安装/解除失败原码；bash语法检查通过。夹具不等于Homebrew真实安装成功，须新SHA全量云验与新产物验包、发布后五附件下载核验。
