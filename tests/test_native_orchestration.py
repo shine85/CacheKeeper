@@ -40,6 +40,27 @@ class NativeOrchestrationTests(unittest.TestCase):
         return {"name": name, "command": [sys.executable, "-c", code],
                 "timeout_seconds": timeout, "dependencies": dependencies}
 
+    def test_workflow_reserves_full_native_budget_after_dependency_builds(self):
+        import re
+        workflow = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  native:\n", 1)[1].split("\n  search-ownership:\n", 1)[0]
+        job_budget = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
+        dependency = job.split("      - name: 准备动态读取器真实脚本依赖\n", 1)[1].split("      - name:", 1)[0]
+        execution = job.split("      - name: 原生回归测试\n", 1)[1].split("      - name:", 1)[0]
+        def step_budget(step):
+            match = re.search(r"^        timeout-minutes: (\d+)$", step, re.MULTILINE)
+            self.assertIsNotNone(match, "dependency setup must not consume the native execution budget")
+            return int(match.group(1))
+        dependency_budget = step_budget(dependency)
+        execution_budget = step_budget(execution)
+        # #274 built dependencies from source in 22m49s; preserve the original
+        # full 35-minute native allowance plus checkout/upload headroom.
+        self.assertGreaterEqual(dependency_budget, 30)
+        self.assertGreaterEqual(execution_budget, 35)
+        self.assertGreaterEqual(job_budget, dependency_budget + execution_budget + 5)
+        self.assertIn("python3 tests/run_native_tests.py --output tmp/native-results", execution)
+        self.assertIn("if: always()", job.split("      - name: 保存原生回归日志与汇总\n", 1)[1])
+
     def test_network_cache_configuration_requires_every_installed_original(self):
         source = (ROOT / "AxsCacheKeeperNetworkCache.m").read_text(encoding="utf-8")
         start = source.index("BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {")

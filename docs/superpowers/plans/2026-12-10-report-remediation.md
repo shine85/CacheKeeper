@@ -28,3 +28,9 @@
 ## 剩余产品条件
 
 本修复只恢复诊断可见性。网络设备失败本因、QQ新版契约、米家当前producer、百度限写/关闭落盘、照片卡顿，以及Gurd/Swiftgram/百度主体事务和京东受限路线仍须分别闭合。不得把报告修复称五主体全部完成。
+
+## 2026-12-11 云端预算根因与修复
+
+#274 / 891a821 已终态 cancelled，六真实 SDK、搜索、采集与产品验包成功，UIKit 因 native 未成功而跳过。native 日志证明依赖准备 02:46:24Z–03:09:13Z 耗时22分49秒：Intel Homebrew缺少当前bottle，实际源码编译OpenSSL、coreutils、libunistring和Bash；随后测试仅获12分08秒，被作业35分钟总预算取消。verification-session 实际精准RED（早失败丢失、目标阻塞遮蔽、未知ASCII令牌）及完整GREEN已通过，但原生其他组未完整执行，不算整门成功。
+
+本次仅修CI预算：依赖步骤30分钟、原生执行保留原35分钟、作业70分钟，给checkout/编排/上传5分钟余量；各组内部预算、失败语义和行为断言不变。新增预算隔离检查对旧配置精确RED、当前GREEN；完整native编排25项24通过/1平台skip，runtime4、host4、framework8均通过，退出0；独立复核无Critical/Important/Minor。新SHA须重新完整云验、新产物验包和真实发布下载核对，旧274.1包不作为新SHA交付。

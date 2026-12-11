@@ -171,9 +171,9 @@ jobs:
     name: 全部原生回归与结果汇总
     needs: collection
     runs-on: macos-15-intel
-    # The image fixture adds a separate MRC object; its group permits all four
-    # native variants plus that compilation before publishing its result.
-    timeout-minutes: 35
+    # Intel Homebrew source builds took 22m49s in #274. Keep dependency setup
+    # separate from the original 35-minute native execution allowance.
+    timeout-minutes: 70
     steps:
       - name: 获取源码
         uses: actions/checkout@v4
@@ -187,6 +187,7 @@ jobs:
           python3 tests/test_exact_failure_control.py
 
       - name: 准备动态读取器真实脚本依赖
+        timeout-minutes: 30
         run: |
           brew list coreutils >/dev/null 2>&1 || brew install coreutils
           brew list bash >/dev/null 2>&1 || brew install bash
@@ -199,6 +200,7 @@ jobs:
           echo "$bash_bin" >> "$GITHUB_PATH"
 
       - name: 原生回归测试
+        timeout-minutes: 35
         run: |
           mkdir -p tmp/native-results
           set -o pipefail
