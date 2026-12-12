@@ -55,7 +55,8 @@ static BOOL axs_cachekeeper_session_matches(struct stat metadata,NSDictionary *i
         [identity[@"owner"] unsignedLongLongValue]==(uint64_t)metadata.st_uid &&
         (S_ISDIR(metadata.st_mode) || [identity[@"links"] unsignedLongLongValue]==(uint64_t)metadata.st_nlink);
 }
-static BOOL axs_cachekeeper_session_cleanup_inventory(int directory,NSArray *parents,NSMutableArray *nodes,NSUInteger depth) {
+static BOOL axs_cachekeeper_session_cleanup_inventory(int directory,NSArray *parents,NSArray *ancestorIdentities,
+    NSMutableArray *nodes,NSUInteger depth) {
     if(depth>16 || nodes.count>4096)return NO;
     int duplicate=dup(directory);if(duplicate<0)return NO;DIR *stream=fdopendir(duplicate);
     if(!stream){close(duplicate);return NO;}
@@ -75,10 +76,12 @@ static BOOL axs_cachekeeper_session_cleanup_inventory(int directory,NSArray *par
             int child=openat(directory,entry->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);struct stat opened;
             if(child<0){ok=NO;break;}
             ok=!fstat(child,&opened) && axs_cachekeeper_session_matches(opened,axs_cachekeeper_session_identity(metadata)) &&
-                axs_cachekeeper_session_cleanup_inventory(child,path,nodes,depth+1);
+                axs_cachekeeper_session_cleanup_inventory(child,path,
+                    [ancestorIdentities arrayByAddingObject:axs_cachekeeper_session_identity(metadata)],nodes,depth+1);
             close(child);if(!ok)break;
         }
-        [nodes addObject:@{@"components":path,@"identity":axs_cachekeeper_session_identity(metadata)}];
+        [nodes addObject:@{@"components":path,@"identity":axs_cachekeeper_session_identity(metadata),
+            @"ancestorIdentities":ancestorIdentities}];
         if(nodes.count>4096){ok=NO;break;}
     }
     closedir(stream);return ok;
@@ -95,7 +98,7 @@ static BOOL axs_cachekeeper_session_cleanup(int parent,NSString *reportDirectory
         NSMutableArray *nodes=[NSMutableArray array];
         BOOL safe=!fstat(root,&metadata) && axs_cachekeeper_session_matches(metadata,identities[i]) &&
             axs_cachekeeper_session_same_directory(reportDirectory,parentIdentity) &&
-            axs_cachekeeper_session_cleanup_inventory(root,@[],nodes,0);
+            axs_cachekeeper_session_cleanup_inventory(root,@[],@[],nodes,0);
         close(root);if(!safe)return NO;[inventories addObject:nodes];
     }
     for(NSUInteger i=0;i<fixtures.count;i++){
@@ -114,6 +117,12 @@ static BOOL axs_cachekeeper_session_cleanup(int parent,NSString *reportDirectory
             for(NSUInteger j=0;j+1<parts.count;j++){
                 int next=openat(owner,[parts[j] fileSystemRepresentation],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
                 close(owner);owner=next;if(owner<0)break;
+                struct stat ancestorMetadata;
+                NSArray *ancestorIdentities=node[@"ancestorIdentities"];
+                if(j>=ancestorIdentities.count || fstat(owner,&ancestorMetadata) ||
+                    !axs_cachekeeper_session_matches(ancestorMetadata,ancestorIdentities[j])){
+                    close(owner);owner=-1;break;
+                }
             }
             if(owner<0){ok=NO;break;}
             const char *leaf=[parts.lastObject fileSystemRepresentation];

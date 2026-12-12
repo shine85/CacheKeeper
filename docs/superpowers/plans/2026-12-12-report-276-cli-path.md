@@ -15,9 +15,10 @@
 - [x] 更新 main 输出契约，复用核心统一结果身份生成固定 CLI 拒绝 JSON，监督器加入有限 reason。
 - [x] 增加真实 CLI 与监督器完整 path/url 八阶段及失败路径断言，覆盖独立 PID、结果/stdout 一致、夹具清理、固定失败原因和不泄露路径；这只是测试代码已编写，行为仍待 macOS 执行。
 - [x] 本地打包回归 7/7、Python 语法检查与 diff 空白检查通过；Windows 原生 runner 返回 unavailable (exit 2)，无 Apple Foundation/xcrun。
+- [x] 独立复核发现清理阶段中间目录存在身份 TOCTOU 缺口；已在 cleanup 按 inventory 保存并逐级 fstat/match 每个祖先目录后再 unlink，且加入 check-implementation 静态门。
 - [ ] 在新提交的精确 SHA 上运行 macOS 原生 RED/GREEN 和完整 Actions；核验 SDK/UIKit/Theos、deb 与诊断工具 ZIP。同 SHA 成功后再检查 Release 产物。
 - [ ] 更新诊断→修复→测试→真机剩余矩阵及项目记忆；完整云端复核后集中交付。
 
 ## 重点边界
 
-对已有输出、/private别名、未知选项/重复选项、输出逃逸、目录遍历、任意祖先链接分别验证。网络自检报告的失败原因只有 `nonzeroExit`，新测试如果在 macOS 证明路径差异可稳定复现，才能把它确认为本故障根因；否则重新从真实 RED 证据定位。测试阳性仅为 macOS 算法/编排，不声称设备系统 Hook 或私有适配通过。
+对已有输出、/private别名、未知选项/重复选项、输出逃逸、目录遍历、任意祖先链接分别验证。清理对每个已记录中间祖先目录做身份复核；报告的失败原因只有 nonzeroExit，新的 macOS 测试若证明路径差异可稳定复现，才能把它确认为本故障根因，否则重新从真实 RED 证据定位。测试阳性仅为 macOS 算法/编排，不声称设备系统 Hook 或私有适配通过。

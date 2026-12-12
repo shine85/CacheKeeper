@@ -25,6 +25,17 @@ def main():
         if not core.is_file():
             print('FAIL: network verification: implementation has not been created')
             return 1
+        session = (root / 'tools/verify/AxsCacheKeeperVerificationSession.m').read_text(encoding='utf-8')
+        required = (
+            'ancestorIdentities',
+            'fstat(owner,&ancestorMetadata)',
+            'axs_cachekeeper_session_matches(ancestorMetadata,ancestorIdentities[j])',
+        )
+        missing = [token for token in required if token not in session]
+        if missing:
+            print('FAIL: cleanup ancestor identity guard missing: ' + ','.join(missing))
+            return 1
+        print('PRESENT: cleanup rechecks every recorded ancestor identity before unlink.')
         print('PRESENT: implementation exists; this is not native behavior validation.')
         return 0
     if sys.platform != 'darwin' or not shutil.which('xcrun'):
