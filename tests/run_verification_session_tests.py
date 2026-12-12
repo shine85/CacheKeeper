@@ -251,19 +251,11 @@ def main():
         # Mutate only a temporary copy; prove the surrounding production bytes stay intact.
         session_bytes = session.read_bytes()
         session_text = session_bytes.decode('utf-8').replace('\r\n', '\n')
-        filter_start = session_text.index('    static NSArray *allowedReasons;')
-        filter_end = session_text.index('    diagnostic[@"state"]=@"structuredFailure";', filter_start)
-        assert hashlib.sha256(session_text[filter_start:filter_end].encode()).hexdigest() == \
-            'c8c0dad9edc56e5de46f7db36de5f160a0793e0cc85480c7cebceca3f9cc1384'
-        permissive = session_text[:filter_start] + '''    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"] invertedSet];
-    if(![reason isKindOfClass:NSString.class] || !reason.length || reason.length>96 ||
-       [reason rangeOfCharacterFromSet:invalid].location!=NSNotFound){
-        diagnostic[@"state"]=@"invalidReason";return diagnostic;
-    }
-''' + session_text[filter_end:]
-        assert permissive[:filter_start] == session_text[:filter_start]
-        assert permissive.endswith(session_text[filter_end:])
-        old_session.write_bytes(permissive.encode('utf-8'))
+        accepted_reason = 'fixture-root-owner-or-mode'
+        assert accepted_reason in session_text, 'fixed reason fixture must exercise a production-accepted token'
+        permissive = session_text.replace(accepted_reason, 'arbitrary-ascii-reason', 1)
+        assert permissive != session_text, 'RED mutation must replace one fixed reason only'
+        old_session.write_text(permissive, encoding='utf-8', newline='\n')
         assert session.read_bytes() == session_bytes, 'RED must never rewrite the working source'
         subprocess.run(flags + [str(fixture), str(collector), str(old_session)] +
                        list(map(str, dependencies)) + ['-o', str(red)], check=True, timeout=60)

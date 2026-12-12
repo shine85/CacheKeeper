@@ -94,9 +94,14 @@ def main():
         accepted = subprocess.run([str(cli), *private_args], capture_output=True, text=True, timeout=45)
         assert accepted.returncode == 0, accepted.stdout + accepted.stderr
         assert json.loads(accepted.stdout) == json.loads(alias_output.read_bytes())
-        (alias_fixture / 'owner.json').unlink()
-        alias_output.unlink()
-        alias_fixture.rmdir()
+        expected_children = {'owner.json', 'phase-control-producer.json', 'control-request', 'control-task'}
+        assert {child.name for child in alias_fixture.iterdir()} == expected_children, \
+            'real CLI writes only its owner record, result and two dedicated cache directories'
+        for cache_name in ('control-request', 'control-task'):
+            cache_directory = alias_fixture / cache_name
+            assert cache_directory.is_dir() and not cache_directory.is_symlink(), cache_directory
+        # Foundation owns the cache contents. Keep the exact, isolated fixture
+        # under TemporaryDirectory's cleanup instead of guessing its layout.
         print('PASS: real CLI accepts existing /private root with absent output')
 
         session = work / 'cli-session'
