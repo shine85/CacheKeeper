@@ -575,7 +575,10 @@ class ShellLauncherTests(unittest.TestCase):
                         'sleep 0.02', 'done', 'sleep 0.1',
                         f'kill -{signal} {signal_target} || {signal_failure}', 'sleep 0.05',
                         f'kill -{signal} {signal_target} 2>/dev/null || {signal_failure}',
-                        'printf sent > "$CK_TEST_POLL.sent"', ') &', 'signal_helper=$!']
+                        'printf sent > "$CK_TEST_POLL.sent"',
+                        'sleep 1',
+                        'if [[ ${CK_TEST_HELPER_FAIL:-no} == yes ]]; then ',
+                        'printf failed > "$CK_TEST_POLL.helper-failed"; exit 1; fi', ') &', 'signal_helper=$!']
         wrapper += ['child_pid= pending=no wait_epoch=0',
                     'cancel() { wait_epoch=$((wait_epoch+1)); pending=yes; if [[ -n $child_pid ]]; then kill -TERM "$child_pid" 2>/dev/null || :; fi; }',
                     'trap cancel INT TERM',
@@ -584,9 +587,11 @@ class ShellLauncherTests(unittest.TestCase):
                     'while :; do before=$wait_epoch; wait "$child_pid"; code=$?; '
                     '((code>128 && wait_epoch!=before)) || break; done',
                     'if kill -0 "$child_pid" 2>/dev/null; then printf live-child > "$CK_TEST_STOPPED"; exit 77; fi',
-                    'if [[ -n ${signal_helper:-} ]]; then wait "$signal_helper" || exit 75; fi',
+                    'helper_code=0; if [[ -n ${signal_helper:-} ]]; then while :; do before=$wait_epoch; ',
+                    'wait "$signal_helper"; helper_code=$?; ((helper_code>128 && wait_epoch!=before)) || break; done; fi',
                     'if [[ -f $output/exit-code.txt || -f $(dirname -- "$output")/exit-code.txt ]]; then',
                     'printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
+                    'if ((helper_code!=0)); then printf "%s\n" "$helper_code" > "$CK_TEST_POLL.wrapper-helper-failed"; exit 75; fi',
                     'exit "$code"']
         self.program('timeout', '\n'.join(wrapper) + '\n')
         return {'CK_TEST_BLOCKED': shell_path(marker), 'CK_TEST_STOPPED': shell_path(stopped),
@@ -714,6 +719,21 @@ class ShellLauncherTests(unittest.TestCase):
             subprocess.run([self.shell, '--noprofile', '--norc', '-c',
                             'for pid; do kill -KILL "$pid" 2>/dev/null || :; done', 'cleanup', *pids],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+
+    def test_signal_helper_failure_is_recorded_after_wrapped_child_stops(self):
+        env, stopped = self.bounded_supervisor('TERM')
+        env['CK_TEST_HELPER_FAIL'] = 'yes'
+        result, output = self.invoke(env)
+        self.assertTrue((self.work / 'poll-waiting.helper-failed').is_file())
+        self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
+        self.assertTrue(stopped.is_file(), 'helper status must not bypass wrapped-child stop evidence')
+        self.assertEqual(stopped.read_text(), 'stopped')
+        self.assertTrue((self.work / 'poll-waiting.sent').is_file())
+        self.assertTrue((self.work / 'poll-waiting.helper-failed').is_file())
+        self.assertTrue((self.work / 'poll-waiting.wrapper-helper-failed').is_file())
+        self.assertFalse((self.work / 'late-background').exists())
+        self.assert_no_background_children()
+        self.assertEqual(len((output / 'index.tsv').read_text().splitlines()), 1)
 
     def test_repeated_int_and_term_reap_before_final_state_and_skip_later_targets(self):
         runner = self.package / 'run.sh'

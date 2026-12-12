@@ -21,7 +21,16 @@ if [ "${#missing[@]}" -gt 0 ]; then
        [ "$openssl_link" -ef "$old_binary" ]; then
       old_keg="$(cd "$old_prefix" && pwd -P)"
       case "$old_keg" in
-        "$brew_prefix"/Cellar/openssl@1.1/*) brew unlink openssl@1.1 ;;
+        "$brew_prefix"/Cellar/openssl@1.1/*)
+          brew unlink openssl@1.1
+          # Homebrew can return success while leaving this exact opt alias in place.
+          # Revalidate after unlink because another process may have replaced it.
+          if [ -L "$openssl_link" ] && [ -e "$openssl_link" ] &&
+             [ "$(readlink "$openssl_link")" = "$old_binary" ] &&
+             [ "$openssl_link" -ef "$old_binary" ]; then
+            rm -- "$openssl_link"
+          fi
+          ;;
       esac
     fi
   fi
