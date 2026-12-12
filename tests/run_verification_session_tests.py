@@ -253,7 +253,7 @@ def main():
         session_text = session_bytes.decode('utf-8').replace('\r\n', '\n')
         accepted_reason = 'fixture-root-owner-or-mode'
         assert accepted_reason in session_text, 'fixed reason fixture must exercise a production-accepted token'
-        permissive = session_text.replace(accepted_reason, 'arbitrary-ascii-reason', 1)
+        permissive = session_text.replace(accepted_reason, 'AuthorizationToken_ABC123', 1)
         assert permissive != session_text, 'RED mutation must replace one fixed reason only'
         old_session.write_text(permissive, encoding='utf-8', newline='\n')
         assert session.read_bytes() == session_bytes, 'RED must never rewrite the working source'
