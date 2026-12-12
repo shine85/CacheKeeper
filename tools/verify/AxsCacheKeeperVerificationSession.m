@@ -199,7 +199,8 @@ static NSDictionary *axs_cachekeeper_session_child_diagnostic(NSData *data,BOOL 
             @"result-publication-failed",@"system-cache-already-interposed",
             @"system-cache-implementation-unresolved",@"system-cache-selector-unavailable",
             @"system-hook-dependency-unavailable",@"task-current-request-unavailable",
-            @"task-read-timeout",@"verification-failed"];
+            @"task-read-timeout",@"verification-failed",@"cli-missing-value",@"cli-invalid-option",
+            @"cli-missing-option",@"cli-nonabsolute-path",@"cli-output-mismatch"];
     });
     if(![reason isKindOfClass:NSString.class] || ![allowedReasons containsObject:reason]){
         diagnostic[@"state"]=@"invalidReason";return diagnostic;

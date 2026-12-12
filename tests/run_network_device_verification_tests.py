@@ -5,6 +5,8 @@ compiles network_cache_tests.m and therefore does not replace production dladdr.
 """
 from pathlib import Path
 import argparse
+import atexit
+import hashlib
 import json
 import shutil
 import subprocess
@@ -56,6 +58,77 @@ def main():
         subprocess.run(flags + [str(test), *dependencies, '-o', str(binary)], check=True, timeout=60)
         cli = work / 'ckverify'
         subprocess.run(flags + [str(root / 'tools/verify/main.m'), *dependencies, '-o', str(cli)], check=True, timeout=60)
+        # /private is stripped only for existing paths. The CLI must compare the
+        # caller's output contract without consulting the absent result file.
+        private_temporary = tempfile.TemporaryDirectory(prefix='cachekeeper-private-', dir='/private/tmp')
+        atexit.register(private_temporary.cleanup)
+        private_work = Path(private_temporary.name)
+        assert private_work.is_dir() and str(private_work).startswith('/private/tmp/')
+        alias_fixture = private_work / 'cachekeeper-verify-cli-private'
+        alias_fixture.mkdir(mode=0o700)
+        alias_output = alias_fixture / 'phase-control-producer.json'
+        baseline = subprocess.check_output(['git', 'show',
+            'd594a4fe1210b883c27e2f8b97f60e2e6e76ecce:tools/verify/main.m'], cwd=root, timeout=15)
+        assert hashlib.sha256(baseline).hexdigest() == 'cb73006b4cd08c47f84e4c3e926221fa75a179097169c07c5864affec45d66a0'
+        old_main = work / 'cli-before.m'
+        old_main.write_bytes(baseline)
+        old_cli = work / 'ckverify-before'
+        subprocess.run(flags + ['-I' + str(root / 'tools/verify'), str(old_main), *dependencies, '-o', str(old_cli)], check=True, timeout=60)
+        private_args = ['--phase', 'control-producer', '--fixture', str(alias_fixture),
+                        '--initializer', 'path', '--output', str(alias_output)]
+        red = subprocess.run([str(old_cli), *private_args], capture_output=True, text=True, timeout=15)
+        assert red.returncode == 10 and not red.stdout and red.stderr.startswith('Usage: ckverify '), red
+        assert not list(alias_fixture.iterdir()), 'CLI RED must precede every fixture write'
+        print('PASS: exact 276.1 existing /private root and absent output CLI RED exit10')
+        accepted = subprocess.run([str(cli), *private_args], capture_output=True, text=True, timeout=45)
+        assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+        assert json.loads(accepted.stdout) == json.loads(alias_output.read_bytes())
+        (alias_fixture / 'owner.json').unlink()
+        alias_output.unlink()
+        alias_fixture.rmdir()
+        print('PASS: real CLI accepts existing /private root with absent output')
+
+        session = work / 'cli-session'
+        subprocess.run(flags + [str(root / 'tests/network_cli_session_tests.m'),
+            str(root / 'tools/verify/AxsCacheKeeperVerificationSession.m'), '-o', str(session)], check=True, timeout=60)
+        session_home = private_work / 'session-output'
+        session_home.mkdir(mode=0o700)
+        full = subprocess.run([str(session), str(cli), str(session_home), source, 'passed'],
+                              capture_output=True, text=True, timeout=60)
+        assert full.returncode == 0, full.stdout + full.stderr
+        full_report = json.loads(full.stdout)
+        assert full_report['fixtureCleanupPerformed'] and full_report['retention'] == 'cleanedOwnedFixtures'
+        assert len({x['spawnedPID'] for x in full_report['phases']}) == 8
+        assert all(x['result']['state'] == 'passed' for x in full_report['phases'])
+        assert not list(session_home.iterdir())
+        print('PASS: actual CLI and supervisor complete eight fresh-process path/url phases under /private')
+
+        # An exec-only argument injector preserves the supervisor's child PID.
+        # The failure JSON and its filtering are produced by the real CLI/core.
+        injector_source = work / 'invalid-output.c'
+        injector_source.write_text('#include <unistd.h>\nint main(int n,char **v){if(n!=9)return 9;'
+            'v[8]="/cachekeeper-output-must-never-exist.json";execv(' + json.dumps(str(cli)) + ',v);return 9;}\n')
+        injector = work / 'ckverify-invalid-output'
+        subprocess.run(['xcrun', 'clang', '-Wall', '-Wextra', str(injector_source), '-o', str(injector)], check=True, timeout=60)
+        failure_home = private_work / 'session-invalid-output'
+        failure_home.mkdir(mode=0o700)
+        failed = subprocess.run([str(session), str(injector), str(failure_home), source, 'invalid-output'],
+                                capture_output=True, text=True, timeout=15)
+        assert failed.returncode == 0, failed.stdout + failed.stderr
+        failure_report = json.loads(failed.stdout)
+        assert failure_report['phases'][0]['exitCode'] == 10
+        assert failure_report['phases'][0]['resultReadReason'] == 'resultMissing'
+        assert not Path('/cachekeeper-output-must-never-exist.json').exists()
+        assert len(list(failure_home.iterdir())) == 1
+        retained_fixture = next(failure_home.iterdir())
+        assert retained_fixture.name.startswith('cachekeeper-verify-') and not list(retained_fixture.iterdir())
+        assert 'cachekeeper-output-must-never-exist' not in failed.stdout
+        print('PASS: real CLI rejection reaches supervisor as fixed identity-bound reason without a result')
+        retained_fixture.rmdir()
+        failure_home.rmdir()
+        session_home.rmdir()
+        private_temporary.cleanup()
+        atexit.unregister(private_temporary.cleanup)
 
         def fixture(name):
             path = work / ('cachekeeper-verify-' + name)

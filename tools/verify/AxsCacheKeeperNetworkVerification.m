@@ -306,8 +306,8 @@ static NSDictionary *axs_cachekeeper_verify_entry(NSURLCache *cache,NSString *fi
     } @finally { [task cancel];[session invalidateAndCancel]; }
 }
 
-NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *phase,NSString *initializerKind) {
-    NSMutableDictionary *result=[@{@"schemaVersion":@1,@"state":@"failed",@"phase":phase ?: @"",
+static NSMutableDictionary *axs_cachekeeper_verify_result(NSString *phase,NSString *initializerKind) {
+    return [@{@"schemaVersion":@1,@"state":@"failed",@"phase":phase ?: @"",
         @"initializer":initializerKind ?: @"",@"sourceRevision":@AXS_CACHEKEEPER_VERIFY_SOURCE,
         @"toolVersion":@AXS_CACHEKEEPER_VERIFY_VERSION,@"platform":axs_cachekeeper_verify_platform(),
         @"architecture":axs_cachekeeper_verify_architecture(),@"systemVersion":NSProcessInfo.processInfo.operatingSystemVersionString,
@@ -315,6 +315,13 @@ NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *pha
         @"pid":@(getpid()),@"uid":@(geteuid()),@"memoryCapacityBytes":@(AxsCacheKeeperVerificationCapacity),
         @"diskCapacityBytes":@(AxsCacheKeeperVerificationCapacity),@"fixturePayloadBytes":@(AxsCacheKeeperVerificationPayloadBytes),
         @"observations":[NSMutableArray array],@"productionHooksRequested":@NO,@"networkRequestsSent":@0} mutableCopy];
+}
+NSDictionary *axs_cachekeeper_verify_cli_rejection(NSString *phase,NSString *initializerKind,NSString *reason) {
+    NSMutableDictionary *result=axs_cachekeeper_verify_result(phase,initializerKind);
+    result[@"reason"]=reason;return [result copy];
+}
+NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *phase,NSString *initializerKind) {
+    NSMutableDictionary *result=axs_cachekeeper_verify_result(phase,initializerKind);
     int rootFD=-1;BOOL mayPublish=NO,enabled=NO;NSString *reportName=nil;
     @try {
         axs_cachekeeper_verify_require([@[@"control-producer",@"control-verifier",@"producer",@"verifier"] containsObject:phase ?: @""],@"invalid-phase");
