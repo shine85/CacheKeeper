@@ -8,19 +8,10 @@
 static BOOL axs_cachekeeper_source_schema(id value, NSString *name) {
     if ([name isEqual:@"favorites.plist"]) return axs_cachekeeper_input_strings(value,NULL);
     if (![value isKindOfClass:NSDictionary.class]) return NO;
-    NSDictionary *dictionary=value;
     if ([@[@"batch.plist",@"appEnabled.plist",@"directories.plist"] containsObject:name])
         return axs_cachekeeper_input_schema(value,name);
-    if ([name hasPrefix:@"Status/"] && [name hasSuffix:@".auto.plist"]) {
-        for (NSString *field in @[@"removed",@"bytes",@"failed",@"lastBytes",@"confirmedRemoved",@"confirmedBytes",@"lastRemoved"])
-            if (dictionary[field] && !axs_cachekeeper_input_counter(dictionary[field])) return NO;
-        if (dictionary[@"updated"] && ![dictionary[@"updated"] isKindOfClass:NSDate.class]) return NO;
-        if (dictionary[@"message"] && ![dictionary[@"message"] isKindOfClass:NSString.class]) return NO;
-        return YES;
-    }
-    if ([name isEqual:@"snapshots.plist"]) {
+    if ([name isEqual:@"snapshots.plist"] || ([name hasPrefix:@"Status/"] && [name hasSuffix:@".auto.plist"]))
         return axs_cachekeeper_records_valid(value,name);
-    }
     return NO;
 }
 

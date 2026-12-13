@@ -504,10 +504,12 @@ static inline NSString *axs_cachekeeper_cleanup_round_summary(NSString *label, N
 static inline NSString *axs_cachekeeper_summary(NSDictionary *scan, NSDictionary *report) {
     NSMutableArray *parts = [NSMutableArray new];
     if ([scan[@"rows"] isKindOfClass:NSArray.class]) [parts addObject:[NSString stringWithFormat:@"检测到 %lu 个目录（大小为检测快照）", (unsigned long)[scan[@"rows"] count]]];
-    if ([report isKindOfClass:NSDictionary.class]) {
+    if ([report isKindOfClass:NSDictionary.class] && !report.count) [parts addObject:@"尚无清理记录"];
+    else if ([report isKindOfClass:NSDictionary.class]) {
         NSString *message = report[@"message"];
         if ([message isKindOfClass:NSString.class] && message.length) [parts addObject:message];
-        [parts addObject:[NSString stringWithFormat:@"累计清理 %lu 个 · %.2f MB", (unsigned long)[report[@"removed"] unsignedIntegerValue], [report[@"bytes"] doubleValue] / 1048576.0]];
+        if (axs_cachekeeper_input_counter(report[@"removed"]) && axs_cachekeeper_input_counter(report[@"bytes"]))
+            [parts addObject:[NSString stringWithFormat:@"累计清理 %lu 个 · %.2f MB", (unsigned long)[report[@"removed"] unsignedIntegerValue], [report[@"bytes"] doubleValue] / 1048576.0]];
         NSDictionary *history=axs_cachekeeper_cleanup_history_projection(report,NO);
         if (!history) [parts addObject:@"清理历史无效，不能确认最近实际清理"];
         else {

@@ -388,6 +388,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSString *home=[self.context[@"home"] path];if(home) currentHistoryEntry[@"home"]=home;
     NSMutableDictionary *groups=[NSMutableDictionary new];for(NSString *key in self.context[@"groups"]) groups[key]=[self.context[@"groups"][key] path];
     if (groups.count) currentHistoryEntry[@"groups"]=groups;
+    currentHistoryEntry[@"scanRoots"]=self.context[@"identities"];
     if (self.installation) currentHistoryEntry[@"scanRelease"]=axs_cachekeeper_scan_release(self.installation);
     NSMutableArray *recent=[axs_cachekeeper_recent_scans(self.old) mutableCopy];
     if(![self.state isEqual:@"running"]) {
@@ -395,7 +396,11 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
         while(recent.count>4) [recent removeObjectAtIndex:0];
     }
     BOOL comparable=home.length && [home isEqual:self.old[@"home"]] && [groups isEqual:self.old[@"groups"] ?: @{}] &&
-        axs_cachekeeper_scan_same_release(currentHistoryEntry,self.old);
+        axs_cachekeeper_scan_same_release(currentHistoryEntry,self.old) &&
+        axs_cachekeeper_scan_same_root(currentHistoryEntry[@"scanRoots"],self.old[@"scanRoots"],@"");
+    for (NSString *key in groups) if (!axs_cachekeeper_scan_same_root(currentHistoryEntry[@"scanRoots"],self.old[@"scanRoots"],key)) {
+        comparable=NO;break;
+    }
     NSMutableDictionary *result=[@{@"bundle":self.bundle,@"token":self.token,@"home":home ?: @"",@"groups":groups,
         @"rows":rows,@"previousRows":comparable ? (self.old[@"rows"] ?: @[]) : @[],@"recentScans":recent,
         @"updated":updated,@"error":message,@"complete":@(complete),@"scanDiagnostics":diagnostics,
@@ -403,6 +408,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
         @"scanProgress":@{@"state":self.state,@"slices":@(self.slices),@"entriesVisited":diagnostics[@"entriesVisited"],
             @"rootsCompleted":@(self.index),@"rootsTotal":@(self.candidates.count),@"entryLimit":@(AxsCacheKeeperScanTaskEntries),
             @"sliceEntryLimit":@(AxsCacheKeeperScanSliceEntries),@"maxOpenDirectories":@(AxsCacheKeeperScanDepth),@"wallTimeLimitSeconds":@(AxsCacheKeeperScanTaskSeconds)}} mutableCopy];
+    result[@"scanRoots"]=currentHistoryEntry[@"scanRoots"];
     if (currentHistoryEntry[@"scanRelease"]) result[@"scanRelease"]=currentHistoryEntry[@"scanRelease"];
     return result;
 }
@@ -500,13 +506,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSDictionary *provided=_resolver(bundle);NSMutableDictionary *context=[NSMutableDictionary new];
     NSURL *home=provided[@"home"];if([home isKindOfClass:NSURL.class] && home.isFileURL) context[@"home"]=home.URLByResolvingSymlinksInPath;
     context[@"groups"]=provided[@"groups"] ?: @{};context[@"homeWasRejected"]=provided[@"homeWasRejected"] ?: @NO;
-    NSMutableDictionary *identities=[NSMutableDictionary new];
-    NSMutableDictionary *roots=[context[@"groups"] mutableCopy];if(home) roots[@"primary"]=context[@"home"];
-    for(NSString *key in roots) {struct stat info;NSURL *url=roots[key];
-        if(lstat(url.fileSystemRepresentation,&info) || !S_ISDIR(info.st_mode)) identities[key]=@[];
-        else identities[key]=@[@(info.st_dev),@(info.st_ino)];
-    }
-    context[@"identities"]=identities;
+    context[@"identities"]=axs_cachekeeper_scan_roots(context[@"home"],context[@"groups"]);
     [self axs_cachekeeper_duration:@"resolveMilliseconds" since:start];
     return context;
 }

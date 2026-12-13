@@ -3,7 +3,7 @@
 #import <objc/message.h>
 #include <math.h>
 #include <roothide.h>
-#import "../AxsCacheKeeperPolicy.h"
+#import "../AxsCacheKeeperSelection.h"
 #import "../AxsCacheKeeperAppList.h"
 #import "../AxsCacheKeeperInstallation.h"
 #import "../AxsCacheKeeperPresentation.h"
@@ -236,10 +236,12 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     NSDictionary *directories=self.directoriesSnapshot;
     NSDictionary *states=self.statesSnapshot;
     toggle.on=axs_cachekeeper_app_enabled(states[app[@"id"]]);
-    toggle.enabled=!self.sourceErrors[@"appEnabled.plist"] && !self.sourceErrors[@"directories.plist"];
+    BOOL directoryError=self.sourceErrors[@"directories.plist"]!=nil;
+    toggle.enabled=!self.sourceErrors[@"appEnabled.plist"] && (!directoryError || toggle.on);
     NSString *record=toggle.on ? axs_cachekeeper_presentation_app_record(status) : nil;
     if (toggle.on && !status && !axs_cachekeeper_selected_paths(directories,states,app[@"id"]).count && !axs_cachekeeper_auto_discover(states[app[@"id"]])) record=@"未选清理目录 · 点击设置";
-    if (!toggle.enabled) record=@"配置读取失败 · 暂不可修改";
+    if (self.sourceErrors[@"appEnabled.plist"]) record=@"开关配置读取失败 · 状态未知";
+    else if (directoryError) record=toggle.on ? @"目录配置读取失败 · 仍可关闭" : @"目录配置读取失败 · 暂不可开启";
     else if (self.sourceErrors[[NSString stringWithFormat:@"Status/%@.auto.plist",app[@"id"]]]) record=@"清理记录读取失败";
     NSString *detail=record ? [bundleLine stringByAppendingFormat:@"\n%@",record] : bundleLine;
     NSDictionary *snapshot=self.scanHistory[app[@"id"]];
@@ -252,7 +254,7 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     cell.accessibilityHint=@"轻点查看应用详情；右侧开关控制是否启用";
     toggle.accessibilityLabel=[app[@"name"] stringByAppendingString:@"缓存控制"];
     [toggle addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle; cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.accessoryView = self.sourceErrors[@"appEnabled.plist"] ? nil : toggle; cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
 }
 // 长按菜单由 UITableView 代理方法提供（iOS 13+ 标准做法），不要给每个 cell 挂 UIContextMenuInteraction：
@@ -688,19 +690,15 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
 }
 - (void)changed:(UISwitch *)toggle {
     NSString *bundle=toggle.accessibilityIdentifier;
-    NSString *directoryPath=jbroot(@"/var/mobile/Library/CacheKeeper/directories.plist");
-    NSError *readError=nil;
-    [AxsCacheKeeperAppList axs_cachekeeper_read_source_at_path:directoryPath name:@"directories.plist" error:&readError];
-    if (readError) { [self axs_cachekeeper_configuration_error];[self axs_cachekeeper_refresh_after_write];return; }
-    NSDictionary *savedStates=[AxsCacheKeeperAppList axs_cachekeeper_read_source_at_path:jbroot(@"/var/mobile/Library/CacheKeeper/appEnabled.plist") name:@"appEnabled.plist" error:&readError];
-    if (readError) { [self axs_cachekeeper_configuration_error];[self axs_cachekeeper_refresh_after_write];return; }
-    NSMutableDictionary *states=savedStates ? [savedStates mutableCopy] : [NSMutableDictionary new];
-    states[bundle]=axs_cachekeeper_app_state(states[bundle],toggle.on);
-    if (![states writeToFile:jbroot(@"/var/mobile/Library/CacheKeeper/appEnabled.plist") atomically:YES]) {
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存失败" message:@"缓存控制设置未完整保存，请检查安装与目录权限。" preferredStyle:UIAlertControllerStyleAlert];
+    NSDictionary *states=nil;
+    NSString *error=axs_cachekeeper_save_master(jbroot(@"/var/mobile/Library/CacheKeeper"),bundle,
+        toggle.on ? AxsCacheKeeperSwitchEnable : AxsCacheKeeperSwitchDisable,&states,^{ axs_cachekeeper_notify_preferences(); });
+    if (error) {
+        toggle.on=axs_cachekeeper_app_enabled(self.statesSnapshot[bundle]);
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"保存失败" message:error preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
-    } else { self.statesSnapshot=[states copy];axs_cachekeeper_notify_preferences(); }
+    } else self.statesSnapshot=states;
     [self axs_cachekeeper_refresh_after_write];
 }
 - (void)axs_cachekeeper_configuration_error {

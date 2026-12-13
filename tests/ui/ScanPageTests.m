@@ -142,10 +142,10 @@
     NSDictionary *old=@{@"version":@"1.0",@"build":@"1"},*new=@{@"version":@"1.0",@"build":@"2"};
     NSDictionary *row=@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@1048576,@"complete":@YES};
     NSMutableDictionary *receipt=[@{@"bundle":self.page.bundle,@"rows":@[row],@"scanRelease":old,
-        @"home":@"/same",@"complete":@YES,@"updated":NSDate.date} mutableCopy];
+        @"home":self.folder,@"complete":@YES,@"updated":NSDate.date} mutableCopy];
     AxsCacheKeeperScanFixture *page=self.page;
     page.installedRelease=new;page.axs_cachekeeper_currentRelease=new;page.token=@"old";
-    page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:@"/same"]};
+    page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:self.folder]};
     receipt[@"token"]=page.token;
     receipt[@"scanProgress"]=[self axs_cachekeeper_progress:@"complete"];receipt[@"scanDiagnostics"]=axs_cachekeeper_scan_diagnostics_new();
     XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
@@ -161,6 +161,14 @@
     XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
     [page check];[self axs_cachekeeper_wait_for_release_queue];
     cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"历史容器未确认"]);
+    XCTAssertNil(cell.accessoryView);
+    XCTAssertNil([page tableView:page.tableView contextMenuConfigurationForRowAtIndexPath:path point:CGPointZero]);
+    receipt[@"token"]=@"with-roots";page.token=receipt[@"token"];
+    receipt[@"scanRoots"]=axs_cachekeeper_scan_roots(page.axs_cachekeeper_currentContainers[@"home"],@{});
+    XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
+    [page check];[self axs_cachekeeper_wait_for_release_queue];
+    cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
     XCTAssertFalse([cell.detailTextLabel.text containsString:@"版本已变化"]);
     XCTAssertTrue([(UISwitch *)cell.accessoryView isEnabled]);
     XCTAssertNil(page.axs_cachekeeper_lastMessage);
@@ -170,11 +178,13 @@
     NSDictionary *row=@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@1048576,@"complete":@YES};
     NSDictionary *shared=@{@"path":@"Group/group.test/Library/Caches",@"readOnly":@YES,@"bytes":@524288,@"complete":@YES};
     NSString *group=[self.folder stringByAppendingPathComponent:@"shared"];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:group withIntermediateDirectories:YES attributes:nil error:NULL]);
     self.page.axs_cachekeeper_currentRelease=release;
     self.page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:self.folder],@"groups":@{@"group.test":[NSURL fileURLWithPath:group]}};
     self.page.installedRelease=release;self.page.token=@"visible";
     NSDictionary *receipt=@{@"bundle":self.page.bundle,@"token":self.page.token,@"rows":@[row,shared],@"scanRelease":release,
         @"scanProgress":[self axs_cachekeeper_progress:@"complete"],@"scanDiagnostics":axs_cachekeeper_scan_diagnostics_new(),
+        @"scanRoots":axs_cachekeeper_scan_roots(self.page.axs_cachekeeper_currentContainers[@"home"],self.page.axs_cachekeeper_currentContainers[@"groups"]),
         @"groups":@{@"group.test":group},@"home":self.folder,@"complete":@YES,@"updated":NSDate.date};
     XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
     [self.page check];[self axs_cachekeeper_wait_for_release_queue];
@@ -247,6 +257,21 @@
                   @"REPLACED_HOME: the old switch and menu may not follow a same-build reinstall");
     [self.page axs_cachekeeper_enable_all];
     XCTAssertTrue(axs_cachekeeper_should_prevent([NSDictionary dictionaryWithContentsOfFile:[self.page file:@"appEnabled.plist"]][self.page.bundle]));
+}
+- (void)testSamePathGroupReplacementRevokesOnlySharedMenu {
+    NSIndexPath *home=[self axs_cachekeeper_visible_directory];
+    self.page.showOtherData=YES;[self.page axs_cachekeeper_reload];
+    NSIndexPath *group=[NSIndexPath indexPathForRow:1 inSection:3];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:group]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    NSString *root=[self.folder stringByAppendingPathComponent:@"shared"];
+    XCTAssertTrue([NSFileManager.defaultManager moveItemAtPath:root toPath:[self.folder stringByAppendingPathComponent:@"prior"] error:NULL]);
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:NO attributes:nil error:NULL]);
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];[self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:group];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"共享容器已变化"] && !self.page.axs_cachekeeper_openedPath &&
+        [self.page tableView:self.page.tableView cellForRowAtIndexPath:home].accessoryView,
+        @"SAME_PATH_GROUP: old shared menu cannot target the newly created directory");
 }
 - (void)testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable {
     NSIndexPath *home=[self axs_cachekeeper_visible_directory];
@@ -352,6 +377,83 @@
     XCTAssertFalse([imageCopy containsString:@"任何磁盘写入"]);
     XCTAssertFalse([imageCopy containsString:@"所有网络缓存"]);
 }
+- (void)testUnreadableSettingsKeepHistoryAndRecoverWhenReadable {
+    NSIndexPath *directory=[self axs_cachekeeper_visible_directory];
+    [self axs_cachekeeper_saveCleanupHistory];
+    NSString *settings=[self.page file:@"appEnabled.plist"],*paths=[self.page file:@"directories.plist"];
+    NSDictionary *saved=@{self.page.bundle:@{@"enabled":@YES,@"mode":@"prevent",@"urlCache":@YES}};
+    UITableViewCell *(^row)(NSInteger)=^UITableViewCell *(NSInteger index) {
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:index inSection:0]];
+    };
+    XCTAssertTrue([saved writeToFile:settings atomically:YES]);[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([(UISwitch *)row(2).accessoryView isOn]);
+    NSData *broken=[@"<plist>" dataUsingEncoding:NSUTF8StringEncoding];
+    XCTAssertTrue([broken writeToFile:settings atomically:YES]);[self.page.statusTimer fire];
+    [self axs_cachekeeper_wait_for_release_queue];
+    UIStackView *stack=(UIStackView *)row(1).contentView.subviews.firstObject;
+    UISegmentedControl *mode=(UISegmentedControl *)stack.arrangedSubviews[1];
+    XCTAssertTrue(!mode.enabled && mode.selectedSegmentIndex==UISegmentedControlNoSegment &&
+        [row(0).detailTextLabel.text containsString:@"累计清理 3 个"] &&
+        [row(5).detailTextLabel.text containsString:@"当前配置无法确认"] && ![row(5).detailTextLabel.text containsString:@"已关闭图片缓存管理"] &&
+        !row(0).accessoryView && !row(2).accessoryView && !row(3).accessoryView && !row(4).accessoryView &&
+        !self.page.enableAllButton.enabled && ![self.page tableView:self.page.tableView cellForRowAtIndexPath:directory].accessoryView,
+        @"CONFIG_UNKNOWN: unreadable state must not show disabled or editable settings");
+    XCTAssertEqualObjects([NSData dataWithContentsOfFile:settings],broken);
+    XCTAssertTrue([saved writeToFile:settings atomically:YES]);[self.page.statusTimer fire];
+    [self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertTrue(self.page.enableAllButton.enabled && [(UISwitch *)row(2).accessoryView isOn]);
+    XCTAssertTrue([row(5).detailTextLabel.text containsString:@"限制磁盘写入"]);
+    XCTAssertNil(self.page.scanError);
+    XCTAssertTrue([broken writeToFile:paths atomically:YES]);[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(0).detailTextLabel.text containsString:@"目录配置"] && !self.page.enableAllButton.enabled);
+    XCTAssertTrue([(UISwitch *)row(2).accessoryView isOn]);
+    XCTAssertFalse([row(5).detailTextLabel.text containsString:@"当前配置无法确认"]);
+    UISwitch *master=(UISwitch *)row(0).accessoryView;
+    XCTAssertTrue(master.enabled && master.on);
+    master.on=NO;[master sendActionsForControlEvents:UIControlEventValueChanged];
+    [self axs_cachekeeper_wait_for_release_queue];
+    NSDictionary *state=[NSDictionary dictionaryWithContentsOfFile:settings][self.page.bundle];
+    XCTAssertEqualObjects(state[@"enabled"],@NO);
+    XCTAssertEqualObjects(state[@"mode"],@"prevent");
+    UISwitch *disabled=(UISwitch *)row(0).accessoryView;
+    XCTAssertTrue(disabled && !disabled.enabled && !disabled.on);
+    XCTAssertEqualObjects([NSData dataWithContentsOfFile:paths],broken);
+    XCTAssertTrue([@{} writeToFile:paths atomically:YES]);[self.page axs_cachekeeper_reload];
+    XCTAssertTrue(self.page.enableAllButton.enabled);
+}
+- (void)testBrokenReceiptsAreDistinctFromMissingAndRecoverSeparately {
+    UITableViewCell *(^row)(NSInteger)=^UITableViewCell *(NSInteger index) {
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:index inSection:0]];
+    };
+    XCTAssertTrue([row(0).detailTextLabel.text containsString:@"尚无清理记录"]);
+    XCTAssertFalse([row(0).detailTextLabel.text containsString:@"累计清理"]);
+    XCTAssertTrue([row(4).detailTextLabel.text containsString:@"尚无执行记录"]);
+    XCTAssertTrue([row(5).detailTextLabel.text containsString:@"尚无可用的图片缓存回执"]);
+    NSData *broken=[@"<plist>" dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSString *kind in @[@"auto",@"network",@"webkit",@"imagecache"]) {
+        NSString *name=[NSString stringWithFormat:@"Status/%@.%@.plist",self.page.bundle,kind];
+        XCTAssertTrue([broken writeToFile:[self.page file:name] atomically:YES]);
+    }
+    [self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(0).detailTextLabel.text containsString:@"清理记录读取失败"]);
+    XCTAssertFalse([row(0).detailTextLabel.text containsString:@"累计清理"]);
+    XCTAssertTrue([row(2).detailTextLabel.text containsString:@"网络缓存记录读取失败"]);
+    XCTAssertTrue([row(4).detailTextLabel.text containsString:@"网页缓存记录读取失败"]);
+    XCTAssertFalse([row(4).detailTextLabel.text containsString:@"尚无执行记录"]);
+    XCTAssertTrue([row(5).detailTextLabel.text containsString:@"图片缓存记录读取失败"]);
+    XCTAssertFalse([row(5).detailTextLabel.text containsString:@"尚无可用"]);
+    XCTAssertTrue(row(0).accessoryView && self.page.enableAllButton.enabled);
+    [self axs_cachekeeper_saveCleanupHistory];[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(0).detailTextLabel.text containsString:@"累计清理 3 个"]);
+    XCTAssertFalse([row(0).detailTextLabel.text containsString:@"读取失败"]);
+    XCTAssertTrue([row(2).detailTextLabel.text containsString:@"网络缓存记录读取失败"]);
+    NSString *network=[self.page file:[NSString stringWithFormat:@"Status/%@.network.plist",self.page.bundle]];
+    XCTAssertTrue([@{@"prevent":@YES} writeToFile:network atomically:YES]);[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(2).detailTextLabel.text containsString:@"网络缓存记录读取失败"]);
+    XCTAssertTrue(([@{@"prevent":@NO,@"applied":@NO} writeToFile:network atomically:YES]));[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(2).detailTextLabel.text containsString:@"容量恢复待重试"]);
+    XCTAssertNil(self.page.scanError);
+}
 - (void)testImageSDKCellShowsTheSavedResultIndependentlyOfRequestedPolicy {
     NSString *settings=[self.page file:@"appEnabled.plist"];
     NSDictionary *configuration=@{self.page.bundle:@{@"enabled":@YES,@"mode":@"prevent"}};
@@ -375,6 +477,12 @@
     record[@"queued"]=@1;record[@"submitted"]=@1;record[@"apiCompleted"]=@1;
     XCTAssertTrue([record writeToFile:file atomically:YES]);
     XCTAssertTrue([row().detailTextLabel.text containsString:@"清理 API 累计完成 1 次"]);
+    record[@"queued"]=@3;record[@"skipped"]=@2;
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"清理 API 累计完成 1 次"]);
+    record[@"skipped"]=@3;
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"图片缓存记录读取失败"]);
 }
 - (void)testManualStorageGuideMatchesSwiftgramBundleWithNoScanRequired {
     self.page.appName=@"Swiftgram";

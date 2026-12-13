@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <math.h>
 #include <stdint.h>
+#include <sys/stat.h>
 
 static const NSUInteger AxsCacheKeeperScanErrorLimit=16;
 
@@ -15,6 +16,25 @@ static inline NSDictionary *axs_cachekeeper_scan_release(id entry) {
             [part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound) return @{};
     }
     return @{@"version":entry[@"version"],@"build":entry[@"build"]};
+}
+// 仅保存本机根目录标识，不导出。根目录内容变化不能使所有历史失效。
+// 空键是主容器，其他键是已注册的 Group。零长度表示本次无法确认。
+static inline NSData *axs_cachekeeper_scan_root_key(NSURL *root) {
+    struct stat st;
+    if (![root isKindOfClass:NSURL.class] || !root.isFileURL || !root.fileSystemRepresentation ||
+        lstat(root.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode)) return [NSData data];
+    const uint64_t fields[]={(uint64_t)st.st_dev,(uint64_t)st.st_ino,(uint64_t)st.st_birthtimespec.tv_sec,(uint64_t)st.st_birthtimespec.tv_nsec};
+    return [NSData dataWithBytes:fields length:sizeof(fields)];
+}
+static inline NSDictionary *axs_cachekeeper_scan_roots(NSURL *home,NSDictionary *groups) {
+    NSMutableDictionary *roots=[NSMutableDictionary new];
+    if (home) roots[@""]=axs_cachekeeper_scan_root_key(home);
+    for (NSString *key in groups) if (key.length) roots[key]=axs_cachekeeper_scan_root_key(groups[key]);
+    return roots;
+}
+static inline BOOL axs_cachekeeper_scan_same_root(NSDictionary *a,NSDictionary *b,NSString *key) {
+    if (!a && !b) return YES; // 旧版历史内部仍可查看，新旧轮次不可混算。
+    return [a[key] length] && [a[key] isEqual:b[key]];
 }
 static inline BOOL axs_cachekeeper_scan_same_release(NSDictionary *left,NSDictionary *right) {
     NSDictionary *a=left[@"scanRelease"],*b=right[@"scanRelease"];

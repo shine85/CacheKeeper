@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import "../AxsCacheKeeperScanTask.h"
 #import "../AxsCacheKeeperRecords.h"
+#import "../AxsCacheKeeperInspection.h"
 #import "../AxsCacheKeeperDirectories.h"
 #include <fcntl.h>
 #include <errno.h>
@@ -109,9 +110,81 @@ static void axs_cachekeeper_test_publication_identity(NSString *base,BOOL swapHo
     axs_cachekeeper_test_check([record[@"scanProgress"][@"state"] isEqual:@"identityChanged"] && [record[@"complete"] isEqual:@NO] &&
         [record[@"scanDiagnostics"][@"measurementComplete"] isEqual:@NO],swapHome ? "home replaced during history read invalidates terminal sample" : "cache replaced during history read invalidates terminal sample");
 }
+static void axs_cachekeeper_test_missing_home_history(NSString *base) {
+    NSString *folder=[base stringByAppendingPathComponent:@"missing-home-history"];
+    axs_cachekeeper_test_directory(folder);
+    __block BOOL rejected=NO;
+    AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *bundle) {
+        (void)bundle;return @{@"homeWasRejected":@(rejected)};
+    } writer:nil];
+    NSArray *reasons=@[@"noHome",@"invalidHome",@"noHome",@"invalidHome"];
+    for (NSUInteger index=0;index<reasons.count;index++) {
+        rejected=index%2!=0;
+        NSString *token=[NSString stringWithFormat:@"missing-%lu",(unsigned long)index];
+        axs_cachekeeper_test_request(folder,token,@"missing.app",NO);
+        [service tick];
+        NSDictionary *record=axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"missing.app"];
+        NSArray *history=record[@"recentScans"];
+        axs_cachekeeper_test_check([record[@"token"] isEqual:token] && [record[@"scanProgress"][@"state"] isEqual:@"partial"] &&
+            history.count==index+1,"missing home retains one entry per request");
+        for (NSUInteger k=0;k<history.count;k++) {
+            NSDictionary *diagnostics=history[k][@"scanDiagnostics"];
+            axs_cachekeeper_test_check([diagnostics[@"containerState"] isEqual:reasons[k]] && ![diagnostics[@"measurementComplete"] boolValue],
+                "missing home keeps the distinct failure reason");
+        }
+    }
+}
+// 根路径和构建号都不变。保留旧目录，确保重建的目录有独立身份。
+static void axs_cachekeeper_test_reused_path(NSString *base) {
+    NSString *folder=[base stringByAppendingPathComponent:@"same-path-records"];
+    NSString *home=[base stringByAppendingPathComponent:@"same-path-home"];
+    NSString *group=[base stringByAppendingPathComponent:[@"Containers/Shared/AppGroup" stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    NSString *cache=@"Library/Caches",*shared=@"Group/group.test/Library/Caches";
+    axs_cachekeeper_test_directory(folder);
+    axs_cachekeeper_test_directory([home stringByAppendingPathComponent:cache]);
+    axs_cachekeeper_test_directory([group stringByAppendingPathComponent:cache]);
+    AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *bundle) {
+        (void)bundle;return @{@"home":[NSURL fileURLWithPath:home],@"groups":@{@"group.test":[NSURL fileURLWithPath:group]}};
+    } writer:nil];
+    service.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *prior) {
+        (void)bundle;return prior ?: @{@"version":@"1.0",@"build":@"1"};
+    };
+    NSDictionary *(^scan)(NSString *)=^NSDictionary *(NSString *token) {
+        axs_cachekeeper_test_request(folder,token,@"same.app",NO);
+        for (int i=0;i<12;i++) {
+            [service tick];
+            NSDictionary *result=axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"same.app"];
+            if ([result[@"token"] isEqual:token] && [result[@"complete"] boolValue]) return result;
+        }
+        axs_cachekeeper_test_check(NO,"same-path fixture completes");return nil;
+    };
+    scan(@"first");
+    axs_cachekeeper_test_file([home stringByAppendingPathComponent:@"Library/Caches/item"],19);
+    NSDictionary *second=scan(@"second");
+    axs_cachekeeper_test_check(axs_cachekeeper_comparable_sizes(cache,second[@"recentScans"],second).count==2 &&
+        axs_cachekeeper_comparable_sizes(shared,second[@"recentScans"],second).count==2,"same roots keep independent measurements");
+    axs_cachekeeper_test_check([NSFileManager.defaultManager moveItemAtPath:group toPath:[folder stringByAppendingPathComponent:@"old-group"] error:NULL],"hold old group");
+    axs_cachekeeper_test_directory([group stringByAppendingPathComponent:cache]);
+    NSDictionary *third=scan(@"third");
+    axs_cachekeeper_test_check(axs_cachekeeper_comparable_sizes(shared,third[@"recentScans"],third).count==1 &&
+        axs_cachekeeper_comparable_sizes(cache,third[@"recentScans"],third).count==3,"same-path group replacement isolates only its history");
+    axs_cachekeeper_test_check([NSFileManager.defaultManager moveItemAtPath:home toPath:[folder stringByAppendingPathComponent:@"old-home"] error:NULL],"hold old home");
+    axs_cachekeeper_test_directory([home stringByAppendingPathComponent:cache]);
+    NSDictionary *fourth=scan(@"fourth");
+    axs_cachekeeper_test_check(![fourth[@"previousRows"] count] && [fourth[@"recentScans"] count]==4 &&
+        axs_cachekeeper_comparable_sizes(cache,fourth[@"recentScans"],fourth).count==1 &&
+        axs_cachekeeper_comparable_sizes(shared,fourth[@"recentScans"],fourth).count==1,"same-path home replacement isolates every old row");
+    NSMutableDictionary *legacy=[fourth mutableCopy];[legacy removeObjectForKey:@"scanRoots"];
+    legacy[@"updated"]=[fourth[@"updated"] dateByAddingTimeInterval:-1];
+    axs_cachekeeper_test_check(axs_cachekeeper_comparable_sizes(cache,@[legacy],fourth).count==1 &&
+        axs_cachekeeper_record_valid(legacy,0) && !axs_cachekeeper_record_valid(@{@"scanRoots":@{@"":@42}},0) &&
+        !axs_cachekeeper_record_valid(@{@"scanRoots":@{@"other":[NSData data]}},0),"legacy and invalid root identities never authorize comparisons");
+}
 int main(int argc, const char **argv) { @autoreleasepool {
     axs_cachekeeper_test_check(argc==2,"fixture argument");NSString *base=[NSString stringWithUTF8String:argv[1]];
     axs_cachekeeper_test_denied_entry(base);
+    axs_cachekeeper_test_reused_path(base);
+    axs_cachekeeper_test_missing_home_history(base);
     axs_cachekeeper_test_publication_identity(base,YES);
     axs_cachekeeper_test_publication_identity(base,NO);
     NSString *tree=[base stringByAppendingPathComponent:@"tree"];axs_cachekeeper_test_directory(tree);

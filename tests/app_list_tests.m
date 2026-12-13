@@ -57,6 +57,8 @@ static void alschematests(Class cls, NSString *fixture, NSArray *apps) {
     for (NSString *field in @[@"removed",@"bytes",@"failed",@"lastBytes",@"confirmedRemoved",@"confirmedBytes",@"lastRemoved"])
         for (id bad in @[@[],@-1,@(NAN),@(INFINITY)])
             [cases addObject:@{@"name":@"Status/test.baidu.auto.plist",@"value":@{field:bad}}];
+    for (NSDictionary *invalid in @[@{@"phase":@[]},@{@"coverageComplete":@2},@{@"discoveredPaths":@[@"../outside"]}])
+        [cases addObject:@{@"name":@"Status/test.baidu.auto.plist",@"value":invalid}];
     [cases addObject:@{@"name":@"Status/test.baidu.auto.plist",@"value":@{@"updated":@1}}];
     [cases addObject:@{@"name":@"Status/test.baidu.auto.plist",@"value":@{@"message":@[]}}];
     [cases addObject:@{@"name":@"appEnabled.plist",@"value":@{@"test.baidu":@"enabled"}}];

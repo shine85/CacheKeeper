@@ -35,6 +35,7 @@
 @property(nonatomic,copy) NSDictionary *axs_cachekeeper_containerNotes;
 @property(nonatomic,copy) NSString *scanError;
 @property(nonatomic,strong) NSMutableDictionary *displayCache;
+@property(nonatomic,strong) NSMutableSet<NSString *> *axs_cachekeeper_unreadable;
 @property(nonatomic,strong) UIBarButtonItem *scanButton;
 @property(nonatomic,strong) UIBarButtonItem *enableAllButton;
 @property(nonatomic,strong) NSArray *cacheRows;
@@ -53,15 +54,42 @@
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 - (NSString *)file:(NSString *)name {return [jbroot(@"/var/mobile/Library/CacheKeeper") stringByAppendingPathComponent:name];}
 - (NSDictionary *)axs_cachekeeper_display:(NSString *)name {
-    if (!self.displayCache) self.displayCache=[NSMutableDictionary new];
+    if (!self.displayCache) {
+        self.displayCache=[NSMutableDictionary new];
+        self.axs_cachekeeper_unreadable=[NSMutableSet new];
+    }
     if (!self.displayCache[name]) {
         NSError *error=nil;
-        NSDictionary *value=([name isEqual:@"directories.plist"] || [name isEqual:@"appEnabled.plist"]) ?
-            axs_cachekeeper_read_input([self file:name],&error) : axs_cachekeeper_read_records([self file:name],&error);
-        if (error) self.scanError=error.localizedDescription;
+        NSString *path=[self file:name];
+        NSDictionary *value=nil;
+        if ([name isEqual:@"directories.plist"] || [name isEqual:@"appEnabled.plist"]) value=axs_cachekeeper_read_input(path,&error);
+        else if ([name hasSuffix:@".auto.plist"]) value=axs_cachekeeper_read_records(path,&error);
+        else {
+            // 图片的 skipped 是累计次数，目录记录的同名字段是布尔值。各组件按自身回执校验。
+            id raw=axs_cachekeeper_read_plist(path,&error);
+            if (raw) {
+                if ([name hasSuffix:@".imagecache.plist"]) value=axs_cachekeeper_image_cache_raw_projection(raw);
+                else if ([name hasSuffix:@".webkit.plist"]) value=axs_cachekeeper_webkit_raw_projection(raw);
+                else if ([name hasSuffix:@".network.plist"] && axs_cachekeeper_network_projection(raw)) value=raw;
+                if (!value) [self.axs_cachekeeper_unreadable addObject:name];
+            }
+        }
+        if (error) [self.axs_cachekeeper_unreadable addObject:name];
         self.displayCache[name]=value ?: @{};
     }
     return self.displayCache[name];
+}
+- (NSDictionary *)axs_cachekeeper_receipt:(NSString *)kind {
+    NSString *name=[NSString stringWithFormat:@"Status/%@.%@.plist",self.bundle,kind];
+    NSDictionary *record=[self axs_cachekeeper_display:name];
+    // 缺失返回空字典，读取失败单独返回 nil，不用空回执覆盖已知状态。
+    return [self.axs_cachekeeper_unreadable containsObject:name] ? nil : record;
+}
+- (NSString *)axs_cachekeeper_settings_error {
+    return [self.axs_cachekeeper_unreadable containsObject:@"appEnabled.plist"] ? @"开关配置读取失败，当前配置无法确认" : nil;
+}
+- (NSString *)axs_cachekeeper_selection_error {
+    return [self axs_cachekeeper_settings_error] ?: ([self.axs_cachekeeper_unreadable containsObject:@"directories.plist"] ? @"目录配置读取失败，当前选择无法确认" : nil);
 }
 - (NSString *)axs_cachekeeper_snapshot_note {
     NSDictionary *record=self.axs_cachekeeper_scanSnapshot;
@@ -91,14 +119,16 @@
 - (void)axs_cachekeeper_reload {
     self.displayCache=nil;
     [self axs_cachekeeper_refresh_injection_conditions];
-    NSDictionary *report=[self axs_cachekeeper_display:[@"Status/" stringByAppendingFormat:@"%@.auto.plist",self.bundle]];
+    NSDictionary *report=[self axs_cachekeeper_receipt:@"auto"];
     NSArray *rows=axs_cachekeeper_display_rows(self.rows,[self axs_cachekeeper_snapshot_note] ? nil : report[@"discoveredPaths"]);
     NSDictionary *directories=[self axs_cachekeeper_display:@"directories.plist"];
     NSDictionary *states=[self axs_cachekeeper_display:@"appEnabled.plist"];
-    self.cacheRows=axs_cachekeeper_prioritized_rows(rows,directories[self.bundle],states[self.bundle]);
+    NSString *error=[self axs_cachekeeper_selection_error];
+    if (error) self.actionStatus=nil;
+    self.cacheRows=error ? axs_cachekeeper_manageable_rows(rows) : axs_cachekeeper_prioritized_rows(rows,directories[self.bundle],states[self.bundle]);
     self.otherRows=axs_cachekeeper_known_readonly_rows(rows);
     self.unknownRows=axs_cachekeeper_unknown_rows(rows);
-    self.enableAllButton.enabled=!self.timer;
+    self.enableAllButton.enabled=!self.timer && !error;
     [self.tableView reloadData];
 }
 - (void)axs_cachekeeper_refresh_injection_conditions {
@@ -217,12 +247,25 @@
     NSString *home=[current[@"home"] path];
     if ([snapshot[@"home"] length] && !home.length) return @{@"":@"主容器未确认，需重新检测"};
     if (home.length && ![home isEqual:snapshot[@"home"]]) return @{@"":@"主容器已变化，需重新检测"};
+    NSDictionary *saved=snapshot[@"scanRoots"];
+    NSData *primary=axs_cachekeeper_scan_root_key(current[@"home"]);
+    if ([snapshot[@"home"] length]) {
+        if (![saved[@""] length]) return @{@"":@"历史容器未确认，需重新检测"};
+        if (!primary.length) return @{@"":@"主容器未确认，暂时只读"};
+        if (![saved[@""] isEqual:primary]) return @{@"":@"主容器已变化，需重新检测"};
+    }
     NSMutableDictionary *notes=[NSMutableDictionary new];
     for (NSString *identifier in snapshot[@"groups"]) {
         if (!axs_cachekeeper_bundle_id(identifier)) continue;
         NSString *path=[current[@"groups"][identifier] path];
         if (!path.length) notes[identifier]=@"共享容器未确认，需重新检测";
         else if (![path isEqual:snapshot[@"groups"][identifier]]) notes[identifier]=@"共享容器已变化，需重新检测";
+        else {
+            NSData *key=axs_cachekeeper_scan_root_key(current[@"groups"][identifier]);
+            if (![saved[identifier] length]) notes[identifier]=@"历史共享容器未确认，需重新检测";
+            else if (!key.length) notes[identifier]=@"共享容器未确认，暂时只读";
+            else if (![saved[identifier] isEqual:key]) notes[identifier]=@"共享容器已变化，需重新检测";
+        }
     }
     return notes;
 }
@@ -417,14 +460,19 @@
     if (path.section==0 && path.row==0) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text=@"此 APP 缓存控制";
-        NSDictionary *report = [self axs_cachekeeper_display:[@"Status/" stringByAppendingFormat:@"%@.auto.plist",self.bundle]];
+        NSDictionary *report = [self axs_cachekeeper_receipt:@"auto"];
         cell.detailTextLabel.numberOfLines = 0;
         NSDictionary *states=[self axs_cachekeeper_display:@"appEnabled.plist"];
         NSDictionary *selected=[self axs_cachekeeper_display:@"directories.plist"];
         UISwitch *toggle=[UISwitch new];
         toggle.on=axs_cachekeeper_app_enabled(states[self.bundle]);
-        NSString *summaryText = axs_cachekeeper_summary(nil,report);
-        if (!toggle.on) summaryText=[summaryText stringByAppendingString:@"\n未开启；打开总开关、单项开启或一键开启后才生效"];
+        NSString *summaryText = report ? axs_cachekeeper_summary(nil,report) : @"清理记录读取失败";
+        NSString *error=[self axs_cachekeeper_selection_error];
+        if (error) {
+            if (![self axs_cachekeeper_settings_error]) error=[error stringByAppendingString:toggle.on ? @"，仍可关闭" : @"，暂不可开启"];
+            summaryText=[error stringByAppendingFormat:@"\n%@",summaryText];
+        }
+        else if (!toggle.on) summaryText=[summaryText stringByAppendingString:@"\n未开启；打开总开关、单项开启或一键开启后才生效"];
         else if (!axs_cachekeeper_selected_paths(selected,states,self.bundle).count && !axs_cachekeeper_auto_discover(states[self.bundle])) summaryText=[summaryText stringByAppendingString:@"\n总开关已开启；未选择文件清理目录，网络缓存按独立选项执行"];
         NSString *note=[self axs_cachekeeper_snapshot_note];
         if (note) summaryText=[note stringByAppendingFormat:@"\n%@",summaryText];
@@ -440,7 +488,9 @@
             [summaryStyled addAttribute:NSForegroundColorAttributeName value:UIColor.systemRedColor range:NSMakeRange(redStart, lineEnd - redStart)];
         }
         cell.detailTextLabel.attributedText = summaryStyled;
-        [toggle addTarget:self action:@selector(master:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+        [toggle addTarget:self action:@selector(master:) forControlEvents:UIControlEventValueChanged];
+        toggle.enabled=!error || toggle.on;
+        if (![self axs_cachekeeper_settings_error]) cell.accessoryView=toggle;
         return cell;
     }
     if (path.section==0 && path.row==1) {
@@ -449,7 +499,10 @@
         UILabel *label=[UILabel new];label.text=@"选择一种模式";label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];label.adjustsFontForContentSizeCategory=YES;
         UISegmentedControl *control=[[UISegmentedControl alloc] initWithItems:@[@"自动",@"限制缓存并清理",@"只清理"]];
         NSArray *modes=@[@"auto",@"prevent",@"clean"];
-        control.selectedSegmentIndex=[modes indexOfObject:axs_cachekeeper_mode(states[self.bundle])];
+        NSString *error=[self axs_cachekeeper_settings_error];
+        control.enabled=!error;
+        control.selectedSegmentIndex=error ? UISegmentedControlNoSegment : (NSInteger)[modes indexOfObject:axs_cachekeeper_mode(states[self.bundle])];
+        if (error) label.text=error;
         control.accessibilityLabel=@"缓存控制模式，三选一";
         [control addTarget:self action:@selector(axs_cachekeeper_mode_changed:) forControlEvents:UIControlEventValueChanged];
         UILabel *detail=[UILabel new];detail.numberOfLines=0;detail.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];detail.textColor=UIColor.secondaryLabelColor;detail.adjustsFontForContentSizeCategory=YES;
@@ -469,19 +522,21 @@
         NSDictionary *states=[self axs_cachekeeper_display:@"appEnabled.plist"];
         UISwitch *toggle=[UISwitch new];toggle.on=axs_cachekeeper_url_cache_enabled(states[self.bundle]);
         toggle.enabled=axs_cachekeeper_wants_restriction(states[self.bundle]);
-        cell.detailTextLabel.text=toggle.enabled ? @"仅限标准 NSURLCache；SDWebImage 已适配磁盘写入由当前模式控制。可能增加流量；不改变内存缓存" : @"只清理模式允许标准 NSURLCache 与 SDWebImage 原有写盘；选项已保留";
-        NSDictionary *result=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.network.plist",self.bundle]];
-        NSDictionary *network=axs_cachekeeper_network_projection(result);
-        if (network) {
-            NSString *status=[network[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
-                [network[@"policyObservation"] isEqual:@"disabledInProcess"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
+        NSString *error=[self axs_cachekeeper_settings_error];
+        cell.detailTextLabel.text=error ?: (toggle.enabled ? @"仅限标准 NSURLCache；SDWebImage 已适配磁盘写入由当前模式控制。可能增加流量；不改变内存缓存" : @"只清理模式允许标准 NSURLCache 与 SDWebImage 原有写盘；选项已保留");
+        NSDictionary *result=[self axs_cachekeeper_receipt:@"network"];
+        if (!result) cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingString:@"\n网络缓存记录读取失败"];
+        else if (result.count) {
+            NSString *status=[result[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
+                [result[@"policyObservation"] isEqual:@"disabledInProcess"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
                 ([result[@"applied"] boolValue] ? @"本次未请求限制，未确认此前限制生效或恢复" : @"容量恢复待重试");
             NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
             cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingFormat:@"\n%@\n当时NSURLCache策略：%@；覆盖范围限于公开存储入口，实际写盘效果未验证。",axs_cachekeeper_presentation_saved_runtime(result,panelVersion),status];
         }
         cell.detailTextLabel.numberOfLines=0;
         [toggle addTarget:self action:@selector(axs_cachekeeper_network_changed:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView=toggle;return cell;
+        if (!error) cell.accessoryView=toggle;
+        return cell;
     }
     if (path.section==0 && path.row==3) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -490,7 +545,10 @@
         NSDictionary *states=[self axs_cachekeeper_display:@"appEnabled.plist"];
         UISwitch *toggle=[UISwitch new];toggle.on=axs_cachekeeper_auto_discover(states[self.bundle]);
         [toggle addTarget:self action:@selector(axs_cachekeeper_discovery_changed:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView=toggle;return cell;
+        NSString *error=[self axs_cachekeeper_selection_error];
+        if (error) cell.detailTextLabel.text=error;
+        else cell.accessoryView=toggle;
+        return cell;
     }
     if (path.section==0 && path.row==4) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -502,14 +560,16 @@
         toggle.accessibilityIdentifier=@"CacheKeeperWebKitDiskCache";
         [toggle addTarget:self action:@selector(axs_cachekeeper_webkit_changed:) forControlEvents:UIControlEventValueChanged];
         NSString *detail=@"回收此 APP 使用的系统网页及媒体磁盘缓存；不请求清理 Cookie、网站数据库或离线网站存储。网页可能需要重新联网。开启后重新打开 APP，再切到后台。";
-        if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n此 APP 总开关关闭，暂不执行。"];
+        NSString *error=[self axs_cachekeeper_settings_error];
+        if (error) detail=error;
+        else if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n此 APP 总开关关闭，暂不执行。"];
         else if (axs_cachekeeper_exclusions(state).count) detail=[detail stringByAppendingString:@"\n已设置目录保留；系统网页接口无法按路径排除，暂不执行。"];
-        NSDictionary *record=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.webkit.plist",self.bundle]];
+        NSDictionary *record=[self axs_cachekeeper_receipt:@"webkit"];
         if (record.count) detail=[detail stringByAppendingFormat:@"\n%@\n当时结果：%@",axs_cachekeeper_presentation_saved_runtime(record,[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"]),axs_cachekeeper_webkit_message(record)];
-        else detail=[detail stringByAppendingString:@"\n尚无执行记录；系统完成回调不代表已测得释放空间。"];
-        if (axs_cachekeeper_webkit_raw_projection(record) && record[@"operationHistory"])
+        else detail=[detail stringByAppendingString:record ? @"\n尚无执行记录；系统完成回调不代表已测得释放空间。" : @"\n网页缓存记录读取失败"];
+        if (record[@"operationHistory"])
             detail=[detail stringByAppendingFormat:@"\n%@",axs_cachekeeper_operation_history_summary(record[@"operationHistory"])];
-        cell.detailTextLabel.text=detail;cell.accessoryView=toggle;
+        cell.detailTextLabel.text=detail;if (!error) cell.accessoryView=toggle;
         cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
     if (path.section==0 && path.row==7) {
@@ -542,13 +602,15 @@
         cell.textLabel.text=@"图片 SDK 缓存";cell.detailTextLabel.numberOfLines=0;
         id state=[self axs_cachekeeper_display:@"appEnabled.plist"][self.bundle];
         NSString *detail=@"这里显示 SDWebImage 磁盘写入和清理记录。其他图片组件的状态未知。";
-        if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n当前设置：此 APP 已关闭图片缓存管理。"];
+        NSString *error=[self axs_cachekeeper_settings_error];
+        if (error) detail=[detail stringByAppendingFormat:@"\n%@",error];
+        else if (!axs_cachekeeper_app_enabled(state)) detail=[detail stringByAppendingString:@"\n当前设置：此 APP 已关闭图片缓存管理。"];
         else detail=[detail stringByAppendingString:axs_cachekeeper_wants_restriction(state) ?
             @"\n当前设置：识别到兼容实例后，限制磁盘写入并在后台请求清理。" : @"\n当前设置：允许写盘，识别到兼容实例后在后台请求清理。"];
-        NSDictionary *record=[self axs_cachekeeper_display:[NSString stringWithFormat:@"Status/%@.imagecache.plist",self.bundle]];
+        NSDictionary *record=[self axs_cachekeeper_receipt:@"imagecache"];
         if (record.count) detail=[detail stringByAppendingFormat:@"\n%@\n当时结果：%@",axs_cachekeeper_presentation_saved_runtime(record,[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"]),axs_cachekeeper_image_cache_message(record)];
-        else detail=[detail stringByAppendingString:@"\n尚无可用的图片缓存回执。"];
-        if (axs_cachekeeper_image_cache_raw_projection(record) && record[@"operationHistory"])
+        else detail=[detail stringByAppendingString:record ? @"\n尚无可用的图片缓存回执。" : @"\n图片缓存记录读取失败"];
+        if (record[@"operationHistory"])
             detail=[detail stringByAppendingFormat:@"\n%@",axs_cachekeeper_operation_history_summary(record[@"operationHistory"])];
         cell.detailTextLabel.text=detail;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
@@ -568,7 +630,7 @@
     if (!row) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text=self.timer ? @"正在检测缓存目录…" : @"尚无可管理缓存目录";
-        cell.detailTextLabel.text=@"可以直接一键开启。使用目标 APP 后点“检测目录”查看大小。";
+        cell.detailTextLabel.text=[self axs_cachekeeper_selection_error] ?: @"可以直接一键开启。使用目标 APP 后点“检测目录”查看大小。";
         cell.detailTextLabel.numberOfLines=0;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
     NSString *relative=row[@"path"];
@@ -582,6 +644,7 @@
     NSDictionary *config=[self axs_cachekeeper_display:@"directories.plist"];
     BOOL enabled=NO, partial=NO;
     NSDictionary *master=[self axs_cachekeeper_display:@"appEnabled.plist"];
+    NSString *selectionError=[self axs_cachekeeper_selection_error];
     id viewState=master[self.bundle];
     NSArray *available=axs_cachekeeper_enableable_paths(self.cacheRows);
     NSArray *effective=axs_cachekeeper_effective_paths(config[self.bundle],viewState,available);
@@ -604,11 +667,13 @@
     // 残留分类（任务 5）：三类互斥——待处理（本轮可删未删完）、延期（近期＋变化合并）、
     // 待识别（用途未确认）；失败是独立诊断。字节为逻辑占用估计，非实测释放空间。
     // 结转报告（skipped）只结转未确认残留，其余字段未测量，缺键即未知，不显示为 0。
-    NSDictionary *appReport=[self axs_cachekeeper_display:[@"Status/" stringByAppendingFormat:@"%@.auto.plist",self.bundle]];
+    NSDictionary *appReport=[self axs_cachekeeper_receipt:@"auto"];
+    if (selectionError) state=selectionError;
+    if (!appReport) state=[state stringByAppendingString:@"\n清理记录读取失败"];
     NSDictionary *directoryReport=appReport[@"directories"][relative];
     if ([directoryReport isKindOfClass:NSDictionary.class]) {
         NSString *ruleSummary=directoryReport[@"appRuleSummary"];
-        if (masterOn && !axs_cachekeeper_row_selected(relative,axs_cachekeeper_exclusions(viewState)) &&
+        if (!selectionError && masterOn && !axs_cachekeeper_row_selected(relative,axs_cachekeeper_exclusions(viewState)) &&
             [ruleSummary isKindOfClass:NSString.class] && ruleSummary.length) {
             state=[@"最近回执：" stringByAppendingString:ruleSummary];
             if ([directoryReport[@"appRuleWaitingForExit"] boolValue]) state=[state stringByAppendingString:@"\n该轮未确认进程完全退出，专属日志暂未处理"];
@@ -620,7 +685,7 @@
         (sizes.lastObject.longLongValue-sizes[sizes.count-2].longLongValue)/1048576.0];
     NSString *trend=axs_cachekeeper_size_trend(sizes);
     cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@\n%@\n%@\n点击查看档案／补测大小",size,axs_cachekeeper_directory_description(relative),state,trend];
-    if (manageable || judged || [axs_cachekeeper_directory_kind(relative) isEqual:@"unknown"]) {
+    if (!selectionError && (manageable || judged || [axs_cachekeeper_directory_kind(relative) isEqual:@"unknown"])) {
         BOOL excluded=axs_cachekeeper_row_selected(relative,axs_cachekeeper_exclusions(viewState));
         UISwitch *toggle=[UISwitch new];toggle.on=manageable ? enabled : (judged || !excluded);
         toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
@@ -644,12 +709,9 @@
         [self axs_cachekeeper_refresh_visible_release];
     }
     self.actionStatus=nil;
-    NSMutableDictionary *selected=axs_cachekeeper_edit_configuration([self file:@"directories.plist"]);
-    NSMutableDictionary *states=axs_cachekeeper_edit_configuration([self file:@"appEnabled.plist"]);
-    if (!selected || !states) { [self message:@"原配置存在但不可读，已停止保存。"]; [self axs_cachekeeper_reload]; return; }
-    states[self.bundle]=axs_cachekeeper_app_state(states[self.bundle],toggle.on);
-    if (![states writeToFile:[self file:@"appEnabled.plist"] atomically:YES]) [self message:@"总开关保存失败。"];
-    else axs_cachekeeper_notify_preferences();
+    NSString *error=axs_cachekeeper_save_master([self file:@"appEnabled.plist"].stringByDeletingLastPathComponent,self.bundle,
+        toggle.on ? AxsCacheKeeperSwitchEnable : AxsCacheKeeperSwitchDisable,NULL,^{ axs_cachekeeper_notify_preferences(); });
+    if (error) [self message:error];
     [self axs_cachekeeper_reload];
 }
 - (void)axs_cachekeeper_save_directory:(NSString *)relative enabled:(BOOL)enabled manageable:(BOOL)manageable judged:(BOOL)judged {
@@ -671,15 +733,16 @@
 }
 - (void)axs_cachekeeper_enable_all {
     if (self.timer) return;
-    NSString *error=axs_cachekeeper_one_click([self file:@"appEnabled.plist"].stringByDeletingLastPathComponent,self.bundle);
-    if (error) [self message:error]; else axs_cachekeeper_notify_preferences();
+    NSString *error=axs_cachekeeper_save_master([self file:@"appEnabled.plist"].stringByDeletingLastPathComponent,self.bundle,
+        AxsCacheKeeperSwitchPreset,NULL,^{ axs_cachekeeper_notify_preferences(); });
+    if (error) [self message:error];
     self.actionStatus=error ?: @"已保存自动模式和标准 NSURLCache 限制。自动发现使用当前容器，保留手动排除。";
     [self axs_cachekeeper_reload];
 }
 - (void)axs_cachekeeper_save_mode:(NSString *)mode {
     NSString *path=[self file:@"appEnabled.plist"];
     NSMutableDictionary *states=axs_cachekeeper_edit_configuration(path);
-    if (!states) { [self message:@"原配置存在但不可读，已停止保存。"];return; }
+    if (!states) { [self message:@"原配置存在但不可读，已停止保存。"];[self axs_cachekeeper_reload];return; }
     states[self.bundle]=axs_cachekeeper_state_with_mode(states[self.bundle],mode);
     if (![states writeToFile:path atomically:YES]) [self message:@"模式保存失败。"];
     else axs_cachekeeper_notify_preferences();

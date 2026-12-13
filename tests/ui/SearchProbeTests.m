@@ -1287,6 +1287,26 @@
     XCTAssertTrue([content.secondaryText containsString:@"版本已变化"]);
     XCTAssertFalse([(UISwitch *)cell.accessoryView isOn]);
     XCTAssertTrue([[(id<UITableViewDataSource>)settings tableView:table titleForFooterInSection:0] containsString:@"完整 3 个，部分 1 个"]);
+    UITableViewCell *(^appCell)(void)=^UITableViewCell *{
+        return [(id<UITableViewDataSource>)settings tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    };
+    NSDictionary *originalStates=[settings valueForKey:@"statesSnapshot"];
+    [settings setValue:@{@"directories.plist":@"损坏"} forKey:@"sourceErrors"];
+    [settings setValue:@{app[@"id"]:@YES} forKey:@"statesSnapshot"];
+    cell=appCell();
+    XCTAssertTrue([(UISwitch *)cell.accessoryView isOn] && [(UISwitch *)cell.accessoryView isEnabled]);
+    XCTAssertTrue([((UIListContentConfiguration *)cell.contentConfiguration).secondaryText containsString:@"仍可关闭"]);
+    [settings setValue:@{} forKey:@"statesSnapshot"];
+    cell=appCell();
+    XCTAssertTrue(cell.accessoryView && ![(UISwitch *)cell.accessoryView isEnabled]);
+    XCTAssertTrue([((UIListContentConfiguration *)cell.contentConfiguration).secondaryText containsString:@"暂不可开启"]);
+    [settings setValue:@{@"appEnabled.plist":@"损坏"} forKey:@"sourceErrors"];
+    cell=appCell();
+    XCTAssertNil(cell.accessoryView);
+    XCTAssertTrue([((UIListContentConfiguration *)cell.contentConfiguration).secondaryText containsString:@"状态未知"]);
+    [settings setValue:originalStates forKey:@"statesSnapshot"];
+    [settings setValue:@{} forKey:@"sourceErrors"];
+    XCTAssertTrue([(UISwitch *)appCell().accessoryView isEnabled]);
     XCTestExpectation *pushed=[self expectationWithDescription:@"real app row opens details"];
     self.navigationFinished=pushed;self.expectedControllerClass=NSClassFromString(@"CKScanPage");
     [(id<UITableViewDelegate>)settings tableView:table didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];

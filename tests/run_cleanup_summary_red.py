@@ -31,7 +31,7 @@ def main():
             else if (!axs_cachekeeper_selected_paths(selected,states,self.bundle).count && !axs_cachekeeper_auto_discover(states[self.bundle])) cell.detailTextLabel.text=@"总开关已开启；未选择文件清理目录，网络缓存按独立选项执行";
             if (self.actionStatus.length) cell.detailTextLabel.text=[self.actionStatus stringByAppendingFormat:@"\\n%@",cell.detailTextLabel.text];
     '''
-            source = source.replace(anchor, anchor + old_overwrite)
+            source = source.replace(anchor, anchor + '        if (!error) {\n' + old_overwrite + '        }\n')
             refresh = '[weak axs_cachekeeper_refresh_visible_release];'
             if source.count(refresh) != 1:
                 raise ValueError("Ambiguous visible release timer control")
@@ -40,6 +40,10 @@ def main():
             if source.count(checks) != 1:
                 raise ValueError('Ambiguous ScanPage container comparison')
             source = source.replace(checks, '(void)containers;NSDictionary *notes=@{};')
+            read_error = 'if (error) [self.axs_cachekeeper_unreadable addObject:name];'
+            if source.count(read_error) != 1:
+                raise ValueError('Ambiguous state read failure control')
+            source = source.replace(read_error, 'if (error && ![name isEqual:@"appEnabled.plist"]) [self.axs_cachekeeper_unreadable addObject:name];')
             source = re.sub(r'^#import "\.\./([^"\n]+)"', r'#import "../../\1"', source, flags=re.M)
             for header in ("InspectionPage.h",):
                 source = source.replace(f'#import "{header}"', f'#import "../../Prefs/{header}"')
@@ -63,7 +67,9 @@ def main():
                        "testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus": "HISTORY_CONFIGURATION:",
                        "testVisiblePageRechecksUpgradeWithoutNewScan": "VISIBLE_UPGRADE:",
                        "testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged": "REPLACED_HOME:",
-                       "testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable": "REPLACED_GROUP:"}
+                       "testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable": "REPLACED_GROUP:",
+                       "testSamePathGroupReplacementRevokesOnlySharedMenu": "SAME_PATH_GROUP:",
+                       "testUnreadableSettingsKeepHistoryAndRecoverWhenReadable": "CONFIG_UNKNOWN:"}
             options = ["-project", str(output / "CacheKeeperInputTests.xcodeproj"), "-scheme", "InputHarness",
                        "-destination", f"platform=iOS Simulator,id={sys.argv[1]}", "-derivedDataPath", str(output / "DerivedData"),
                        "-skipPackageUpdates", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-"]
@@ -89,7 +95,7 @@ def main():
             (artifact / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             if not accepted:
                 raise RuntimeError("Summary RED did not fail solely on the expected history, upgrade and container assertions")
-            print("PASS: old history, version and container behavior reproduces all five ScanPage regressions", flush=True)
+            print(f"PASS: reproduced all {len(methods)} ScanPage history, configuration and container regressions", flush=True)
         status["state"] = "passed"
     except BaseException as error:
         status.update(state="failed", errorType=type(error).__name__)

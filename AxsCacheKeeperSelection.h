@@ -101,18 +101,30 @@ static inline NSString *axs_cachekeeper_update_selection(NSString *folder, NSStr
         return @"保存后回读不一致，请检查配置访问；未确认设置已应用。";
     return nil;
 }
-// 检测快照与历史发现都可能来自旧安装。只写预设，实际范围由引擎在当前容器按排除项计算。
-static inline NSString *axs_cachekeeper_one_click(NSString *folder, NSString *bundle) {
+typedef NS_ENUM(NSUInteger, AxsCacheKeeperSwitchAction) {
+    AxsCacheKeeperSwitchDisable, AxsCacheKeeperSwitchEnable, AxsCacheKeeperSwitchPreset
+};
+// 关闭只依赖开关文件。目录选择损坏时，仍须能停用已开启的 APP。
+static inline NSString *axs_cachekeeper_save_master(NSString *folder,NSString *bundle,AxsCacheKeeperSwitchAction action,
+                                                      NSDictionary **saved,void (^didWrite)(void)) {
+    if (saved) *saved=nil;
     if (!axs_cachekeeper_bundle_id(bundle)) return @"应用标识无效，未应用。";
+    BOOL enabled=action!=AxsCacheKeeperSwitchDisable;
     NSString *stateFile=[folder stringByAppendingPathComponent:@"appEnabled.plist"];
     NSMutableDictionary *states=axs_cachekeeper_edit_configuration(stateFile);
-    if (!states || !axs_cachekeeper_edit_configuration([folder stringByAppendingPathComponent:@"directories.plist"]))
+    if (!states || (enabled && !axs_cachekeeper_edit_configuration([folder stringByAppendingPathComponent:@"directories.plist"])))
         return @"原配置不可读或目录记录损坏，已停止保存。";
-    NSMutableDictionary *state=axs_cachekeeper_app_state(states[bundle],YES);
-    state[@"mode"]=@"auto";state[@"urlCache"]=@YES;state[@"autoDiscover"]=@YES;
+    NSMutableDictionary *state=axs_cachekeeper_app_state(states[bundle],enabled);
+    if (action==AxsCacheKeeperSwitchPreset) {
+        state[@"mode"]=@"auto";state[@"urlCache"]=@YES;state[@"autoDiscover"]=@YES;
+    }
     states[bundle]=state;
     if (![states writeToFile:stateFile atomically:YES]) return @"APP 设置保存失败。";
-    if (![axs_cachekeeper_read_input(stateFile,NULL)[bundle] isEqual:state]) return @"保存后回读不一致，未确认设置已应用。";
+    // 写入已生效即通知宿主重读。回读只能核对目标 APP，其他 APP 此时可能已更新。
+    if (didWrite) didWrite();
+    NSDictionary *verified=axs_cachekeeper_read_input(stateFile,NULL);
+    if (![verified[bundle] isEqual:state]) return @"保存后回读不一致，未确认设置已应用。";
+    if (saved) *saved=verified;
     return nil;
 }
 // 日志目录定级（逐 APP、逐目录的用户判定，只写状态文件）：定级要求路径通过
