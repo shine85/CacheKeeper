@@ -294,21 +294,15 @@ void CKApplyDirectorySwitches(void) {
         NSString *journal = [folder stringByAppendingPathComponent:@"permissions.plist"];
         NSDictionary *restored = axs_cachekeeper_restore_paths(nil, journal);
         NSUInteger unlocatedRestoreFailures = [restored[@"unlocatedFailures"] unsignedIntegerValue];
-        for (NSString *bundle in jobs.allKeys) if (!targets[bundle]) {
-            [AxsCacheKeeperCleanupSchedule retireJob:jobs[bundle] bundle:bundle message:@"APP 已停用或配置不可用，已停止本轮清理"];
-            [jobs removeObjectForKey:bundle]; [jobReports removeObjectForKey:bundle];
-        }
-        for (NSString *bundle in finished.allKeys) if (!targets[bundle]) [finished removeObjectForKey:bundle];
-        for (NSString *bundle in discovery.allKeys) if (!targets[bundle]) [discovery removeObjectForKey:bundle];
-        for (NSString *bundle in purgeDiscovery.allKeys) if (!targets[bundle]) [purgeDiscovery removeObjectForKey:bundle];
-        for (NSString *bundle in unresolvedRanges.allKeys) if (!targets[bundle]) [unresolvedRanges removeObjectForKey:bundle];
-        for (NSString *bundle in installations.allKeys) if (!targets[bundle]) [installations removeObjectForKey:bundle];
-        void (^invalidateInstallation)(NSString *,NSString *)=^(NSString *bundle,NSString *message) {
+        void (^invalidateInstallation)(NSString *,NSString *,BOOL)=^(NSString *bundle,NSString *message,BOOL failed) {
             [AxsCacheKeeperCleanupSchedule retireJob:jobs[bundle] bundle:bundle message:message];
             [jobs removeObjectForKey:bundle];[jobReports removeObjectForKey:bundle];[finished removeObjectForKey:bundle];
             [unresolvedRanges removeObjectForKey:bundle];[discovery removeObjectForKey:bundle];[purgeDiscovery removeObjectForKey:bundle];
             [installations removeObjectForKey:bundle];
+            [AxsCacheKeeperReceipts invalidateScopeForBundle:bundle phase:failed ? @"error" : @"waiting" message:message failed:failed ? 1 : 0];
         };
+        for (NSString *bundle in installations.allKeys) if (!targets[bundle])
+            invalidateInstallation(bundle,@"APP 已停用或配置不可用，已停止本轮清理",NO);
         for (NSString *bundle in targets) {
             NSMutableDictionary *target = [targets[bundle] mutableCopy];
             NSArray *roots = target[@"roots"], *paths = target[@"paths"];
@@ -316,29 +310,28 @@ void CKApplyDirectorySwitches(void) {
             NSString *mode = target[@"mode"];
             NSError *installationError=nil;
             id systemVersion=target[@"systemVersion"]==NSNull.null ? nil : target[@"systemVersion"];
-            NSDictionary *previousInstallation=installations[bundle];
-            NSDictionary *installation=previousInstallation;
+            NSDictionary *previous=installations[bundle];
+            NSDictionary *installation=previous[@"installation"];
             BOOL installationValid=installation && axs_cachekeeper_validate_installation_snapshot(installation,target[@"bundleURL"],systemVersion,nil);
-            if (installation && !installationValid)
-                invalidateInstallation(bundle,@"安装身份复核失败，已停止旧作业并撤销旧范围缓存");
             if (!installationValid)
                 installation=axs_cachekeeper_installation_snapshot(target[@"bundleURL"],bundle,systemVersion,&installationError);
             if (!installation) {
-                invalidateInstallation(bundle,@"安装身份不可用，已停止旧作业并撤销旧范围缓存");
-                [AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"error" message:installationError.localizedDescription ?: @"无法确认 APP 安装身份" failed:1 effectivePaths:paths discoveredPaths:nil directories:nil];
+                invalidateInstallation(bundle,installationError.localizedDescription ?: @"无法确认 APP 安装身份",YES);
                 continue;
             }
+            if (![target[@"home"] length]) {
+                invalidateInstallation(bundle,@"无法解析 APP 数据容器",YES);
+                continue;
+            }
+            // 版本不变也可能更换数据容器。首次调度尚未核实磁盘上旧回执的所属范围。
+            if (!installationValid || ![previous[@"home"] isEqual:target[@"home"]]) {
+                invalidateInstallation(bundle,@"正在重新核验 APP 安装身份与数据目录",NO);
+                installations[bundle]=@{@"installation":installation,@"home":target[@"home"]};
+            }
+            if ([AxsCacheKeeperReceipts hasPendingForBundle:bundle]) continue;
             NSString *installationID=installation[@"fingerprint"];
-            if (![previousInstallation[@"fingerprint"] isEqual:installationID])
-                invalidateInstallation(bundle,@"APP 安装包已变化，已停止旧作业并重新核验范围");
-            installations[bundle]=installation;
             target[@"version"]=installation[@"version"] ?: @"";
             NSArray *restoreExclusions=[AxsCacheKeeperCleanupSchedule restoreExclusions:restored home:target[@"home"]];
-            if (![target[@"home"] length]) {
-                [AxsCacheKeeperCleanupSchedule retireJob:jobs[bundle] bundle:bundle message:@"APP 数据容器不可用，已停止本轮清理"];
-                [jobs removeObjectForKey:bundle]; [jobReports removeObjectForKey:bundle];
-                [AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"error" message:@"无法解析 APP 数据容器" failed:1 effectivePaths:paths discoveredPaths:nil directories:nil]; continue;
-            }
             if ([target[@"process"] integerValue] != AxsCacheKeeperProcessStopped ||
                 [target[@"confidence"] integerValue] != AxsCacheKeeperSignalStrong) {
                 [AxsCacheKeeperCleanupSchedule retireJob:jobs[bundle] bundle:bundle message:@"APP 重新运行或状态未确认，已停止本轮清理"];
@@ -505,8 +498,7 @@ void CKApplyDirectorySwitches(void) {
             // 120 秒期限从首次真实删除推进起算；2000 项全作业共享硬上限（方案任务 3）。
             [job advanceCycleWithPerRootLimit:256 gate:sampleGate];
             if (installationGateError) {
-                invalidateInstallation(bundle,installationGateError.localizedDescription);
-                [AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"waiting" message:installationGateError.localizedDescription failed:1 effectivePaths:paths discoveredPaths:nil directories:nil];
+                invalidateInstallation(bundle,installationGateError.localizedDescription,YES);
                 continue;
             }
             NSUInteger removed=job.removed, protectedCount=job.protectedCount, inspected=job.inspected;

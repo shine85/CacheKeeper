@@ -76,6 +76,9 @@
               discoveredPaths:(NSArray *)discoveredPaths
                   directories:(NSDictionary *)directories;
 
+// 安装包、容器变化或停用时，先补记已发生的清理，再撤销当前目录范围。
++ (BOOL)invalidateScopeForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed;
+
 // 该 APP 是否有未落盘的待处理快照。有则 Scanner 暂停该 APP 的删除与新作业。
 + (BOOL)hasPendingForBundle:(NSString *)bundle;
 

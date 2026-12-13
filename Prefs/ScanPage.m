@@ -18,7 +18,7 @@
 @property(nonatomic,copy) NSString *bundle;
 @property(nonatomic,copy) NSString *appName;
 @property(nonatomic,strong) NSArray *rows;
-@property(nonatomic,strong) NSDictionary *previous;
+@property(nonatomic,strong) NSDictionary *axs_cachekeeper_scanSnapshot;
 @property(nonatomic,strong) NSDictionary *axs_cachekeeper_savedInjectionConditions;
 @property(nonatomic) BOOL axs_cachekeeper_injectionReadPending;
 @property(nonatomic,strong) NSTimer *timer;
@@ -90,7 +90,7 @@
     NSError *historyError=nil;
     NSDictionary *history=axs_cachekeeper_read_records([self file:@"snapshots.plist"],&historyError);
     self.rows=axs_cachekeeper_parent_rows(history[self.bundle][@"rows"]);
-    self.previous=@{@"rows":history[self.bundle][@"previousRows"]?:@[]};
+    self.axs_cachekeeper_scanSnapshot=history[self.bundle];
     self.scanError=historyError.localizedDescription ?: history[self.bundle][@"error"];
     self.scanUpdated=history[self.bundle][@"updated"];
     self.scanButton=[[UIBarButtonItem alloc] initWithTitle:@"检测目录" style:UIBarButtonItemStylePlain target:self action:@selector(scan)];
@@ -133,7 +133,7 @@
         (![result[@"token"] isEqual:self.token] || [saved[@"scanProgress"][@"state"] isEqual:@"saveFailed"])) result=saved;
     if ([result[@"token"] isEqual:self.token]) {
         self.rows=axs_cachekeeper_parent_rows(result[@"rows"]);
-        self.previous=@{@"rows":result[@"previousRows"]?:@[]};
+        self.axs_cachekeeper_scanSnapshot=result;
         self.scanError=result[@"error"];
         self.scanUpdated=result[@"updated"];
         if ([result[@"scanProgress"][@"state"] isEqual:@"running"]) {
@@ -224,9 +224,9 @@
     return self.cacheRows ?: @[];
 }
 - (NSDictionary *)axs_cachekeeper_row_at:(NSIndexPath *)path {
-    if (path.section==1 && path.row<self.cacheRows.count) return self.cacheRows[path.row];
-    if (path.section==2 && self.showUnknownData && path.row>0 && path.row-1<self.unknownRows.count) return self.unknownRows[path.row-1];
-    if (path.section==3 && self.showOtherData && path.row>0 && path.row-1<self.otherRows.count) return self.otherRows[path.row-1];
+    if (path.section==1 && (NSUInteger)path.row<self.cacheRows.count) return self.cacheRows[path.row];
+    if (path.section==2 && self.showUnknownData && path.row>0 && (NSUInteger)(path.row-1)<self.unknownRows.count) return self.unknownRows[path.row-1];
+    if (path.section==3 && self.showOtherData && path.row>0 && (NSUInteger)(path.row-1)<self.otherRows.count) return self.otherRows[path.row-1];
     return nil;
 }
 - (UIContextMenuConfiguration *)tableView:(UITableView *)table contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
@@ -340,7 +340,7 @@
         if (network) {
             NSString *status=[network[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
                 [network[@"policyObservation"] isEqual:@"disabledInProcess"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
-                ([result[@"applied"] boolValue] ? @"未限制存储入口或已恢复容量请求" : @"容量恢复待重试");
+                ([result[@"applied"] boolValue] ? @"本次未请求限制，未确认此前限制生效或恢复" : @"容量恢复待重试");
             NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
             cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingFormat:@"\n%@\n当时NSURLCache策略：%@；覆盖范围限于公开存储入口，实际写盘效果未验证。",axs_cachekeeper_presentation_saved_runtime(result,panelVersion),status];
         }
@@ -445,11 +445,10 @@
     NSArray *effective=axs_cachekeeper_effective_paths(config[self.bundle],viewState,available);
     enabled=axs_cachekeeper_row_selected(relative,effective);
     for (NSString *selected in effective) if ([selected hasPrefix:[relative stringByAppendingString:@"/"]]) partial=YES;
-    long long previous=0;BOOL compared=NO;
-    for (NSDictionary *old in self.previous[@"rows"]) if ([old[@"path"] isEqual:relative]) {previous=[old[@"bytes"] longLongValue];compared=YES;break;}
+    NSDictionary *snapshot=self.axs_cachekeeper_scanSnapshot;
+    NSArray<NSNumber *> *sizes=axs_cachekeeper_comparable_sizes(relative,snapshot[@"recentScans"],snapshot);
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.text=[relative isEqual:@"Library/Caches"]?@"Library/Caches · 标准缓存":relative;cell.textLabel.numberOfLines=0;cell.detailTextLabel.numberOfLines=0;
-    NSString *growth=compared?[NSString stringWithFormat:@" · 较上次大小快照变化 %+.2f MB",([row[@"bytes"] longLongValue]-previous)/1048576.0]:@" · 首次检测";
     BOOL masterOn=axs_cachekeeper_app_enabled(master[self.bundle]);
     BOOL manageable=axs_cachekeeper_row_manageable(row);
     BOOL judged=[axs_cachekeeper_log_paths(viewState) containsObject:relative];
@@ -477,9 +476,9 @@
         state=[state stringByAppendingFormat:@"\n%@",axs_cachekeeper_presentation_receipt(directoryReport,appReport)];
     }
     NSString *size=axs_cachekeeper_presentation_snapshot(row,self.scanUpdated);
-    if (row[@"bytes"]) size=[size stringByAppendingString:growth];
-    NSDictionary *snapshot=[self axs_cachekeeper_display:@"snapshots.plist"][self.bundle];
-    NSString *trend=axs_cachekeeper_growth_evidence(relative,snapshot[@"recentScans"] ?: @[],snapshot);
+    if (sizes.count>=2) size=[size stringByAppendingFormat:@" · 较上次大小快照变化 %+.2f MB",
+        (sizes.lastObject.longLongValue-sizes[sizes.count-2].longLongValue)/1048576.0];
+    NSString *trend=axs_cachekeeper_size_trend(sizes);
     cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@\n%@\n%@\n点击查看档案／补测大小",size,axs_cachekeeper_directory_description(relative),state,trend];
     if (manageable) {
         UISwitch *toggle=[UISwitch new];toggle.on=enabled;toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
@@ -545,7 +544,7 @@
 }
 - (void)axs_cachekeeper_mode_changed:(UISegmentedControl *)control {
     NSArray *modes=@[@"auto",@"prevent",@"clean"];
-    if (control.selectedSegmentIndex<0 || control.selectedSegmentIndex>=modes.count) return;
+    if (control.selectedSegmentIndex<0 || (NSUInteger)control.selectedSegmentIndex>=modes.count) return;
     [self axs_cachekeeper_save_mode:modes[control.selectedSegmentIndex]];
 }
 - (void)axs_cachekeeper_webkit_changed:(UISwitch *)toggle {

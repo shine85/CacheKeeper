@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "../AxsCacheKeeperPresentation.h"
+#import "../AxsCacheKeeperInspection.h"
 
 static void pcheck(BOOL condition, NSString *message) {
     if (!condition) { fprintf(stderr,"FAIL: presentation: %s\n",message.UTF8String); exit(1); }
@@ -14,6 +15,47 @@ void axs_cachekeeper_run_presentation_tests(void) {
     pcheck([axs_cachekeeper_presentation_app_record(@{@"phase":@42,@"coverageComplete":@[]}) isEqual:@"清理记录 · 查看详情"],@"旧记录的未知阶段不强转或臆测");
     NSDate *old=[NSDate dateWithTimeIntervalSince1970:1794441600];
     NSDate *recent=[old dateByAddingTimeInterval:86400];
+    NSDictionary *(^scanRound)(NSUInteger,NSNumber *,BOOL)=^NSDictionary *(NSUInteger index,NSNumber *bytes,BOOL complete) {
+        NSMutableDictionary *row=[@{@"path":@"tmp",@"complete":@(complete)} mutableCopy];
+        if (bytes) row[@"bytes"]=bytes;
+        return @{@"updated":[old dateByAddingTimeInterval:index],@"home":@"/same",@"rows":@[row]};
+    };
+    NSDictionary *one=scanRound(1,@0,YES),*two=scanRound(2,@10,YES),*three=scanRound(3,@20,YES);
+    pcheck([axs_cachekeeper_growth_evidence(@"tmp",@[one,two],two) containsString:@"需至少"],@"终态已入历史，两次检测不能算成三次");
+    pcheck([axs_cachekeeper_growth_evidence(@"tmp",@[one,two,three],three) containsString:@"持续增长"],@"真实零值和三个独立终态应显示持续增长");
+    pcheck([axs_cachekeeper_growth_evidence(@"tmp",@[one,one],three) containsString:@"需至少"],@"重复的旧记录不能增加轮次");
+    pcheck(axs_cachekeeper_comparable_sizes(@"tmp",@[one,two,one],three).count<3,@"回退的旧轮次不能制造趋势");
+    pcheck(axs_cachekeeper_comparable_sizes(@"tmp",@[one,two],scanRound(2,@30,YES)).count<2,@"同一时间两组读数不能比较");
+    for (NSString *key in @[@"updated",@"rows",@"home"]) {
+        NSMutableDictionary *missing=[three mutableCopy];[missing removeObjectForKey:key];
+        pcheck(!axs_cachekeeper_comparable_sizes(@"tmp",@[one,two,three],missing).count,@"不能用历史末项代替缺失的本轮");
+    }
+    NSString *shared=@"Group/group.app/Library/Caches";
+    NSDictionary *(^groupRound)(NSUInteger,NSString *)=^NSDictionary *(NSUInteger index,NSString *home) {
+        return @{@"updated":[old dateByAddingTimeInterval:index],@"home":@"/same",@"groups":home ? @{@"group.app":home} : @{},
+            @"rows":@[@{@"path":shared,@"complete":@YES,@"bytes":@(index)}]};
+    };
+    pcheck(axs_cachekeeper_comparable_sizes(shared,@[groupRound(1,@"/g")],groupRound(2,@"/g")).count==2,@"同一共享容器可比较");
+    pcheck(axs_cachekeeper_comparable_sizes(shared,@[groupRound(1,nil)],groupRound(2,@"/g")).count==1 &&
+        axs_cachekeeper_comparable_sizes(shared,@[groupRound(1,@"/old")],groupRound(2,@"/g")).count==1,@"未知或更换共享容器必须截断历史");
+    for (id bytes in @[NSNull.null,@YES,@(-1),@1.5]) {
+        NSDictionary *bad=scanRound(2,bytes==NSNull.null ? nil : bytes,YES);
+        pcheck([axs_cachekeeper_growth_evidence(@"tmp",@[one,bad],three) containsString:@"需至少"],@"缺值、布尔和非法字节不能替代真实占用");
+    }
+    NSMutableDictionary *incomplete=[three mutableCopy];incomplete[@"complete"]=@NO;
+    pcheck([axs_cachekeeper_growth_evidence(@"tmp",@[one,two],incomplete) containsString:@"需至少"],@"本轮快照不完整不得归因趋势");
+    NSMutableDictionary *denied=axs_cachekeeper_scan_diagnostics_new();denied[@"measurementComplete"]=@NO;denied[@"statErrors"]=@1;
+    axs_cachekeeper_scan_error(denied,@"home",@"entryStat",@"permissionDenied",@"posix",1,1);
+    pcheck([axs_cachekeeper_presentation_scan_record(@{@"complete":@NO,@"scanDiagnostics":denied}) containsString:@"权限不足"],@"列表显示部分读数原因");
+    pcheck(!axs_cachekeeper_presentation_scan_record(@{}) && !axs_cachekeeper_presentation_scan_record(nil),@"空记录不能宣称已检测");
+    pcheck([axs_cachekeeper_presentation_scan_record(@{@"complete":@NO,@"scanProgress":@{@"state":@"running"}}) containsString:@"进行中"],@"进行中和终态不完整分开");
+    pcheck([axs_cachekeeper_presentation_scan_record(@{@"complete":@YES,@"scanProgress":@{@"state":@"cancelled"}}) containsString:@"取消"],@"取消优先于旧完成标记");
+    NSDictionary *mixed=@{@"scanState":@"partial",@"total":@8,@"completed":@8,@"partialCount":@2};
+    pcheck([axs_cachekeeper_presentation_batch(mixed) containsString:@"完整 6 个，部分 2 个"],@"批量进度不能当作完整覆盖");
+    pcheck(!axs_cachekeeper_presentation_batch(@{@"total":@3,@"completed":@3}) &&
+        [axs_cachekeeper_presentation_batch(@{@"scanState":@"partial",@"total":@1,@"completed":@1,@"partialCount":@2}) containsString:@"不一致"],@"旧进度和矛盾计数不能当作成功");
+    NSString *partialSize=axs_cachekeeper_presentation_snapshot(@{@"bytes":@1,@"complete":@NO,@"scanDiagnostics":denied},old);
+    pcheck([partialSize containsString:@"未统计完整"] && [partialSize containsString:@"权限不足"],@"有权限缺口的快照保留部分读数并说明原因");
     NSDictionary *oldRuntime=@{@"schemaVersion":@1,@"packageVersion":@"0.7.2-179.2",@"firstObserved":@1794441500};
     NSString *oldObservation=axs_cachekeeper_presentation_saved_runtime(@{@"runtimeInfo":oldRuntime,@"updated":old},@"0.7.2-188.1");
     pcheck([oldObservation containsString:@"179.2"] && [oldObservation containsString:@"旧版记录"] &&

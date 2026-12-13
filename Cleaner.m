@@ -47,8 +47,8 @@ static void axs_cachekeeper_refresh_network(void) {
     axs_cachekeeper_configure_webkit(axs_cachekeeper_container_eligible,axs_cachekeeper_access,webKitAuthorized);
     axs_cachekeeper_configure_image_cache(axs_cachekeeper_container_eligible,axs_cachekeeper_access);
     axs_cachekeeper_configure_gurd_cache(axs_cachekeeper_container_eligible,axs_cachekeeper_access);
-    BOOL prevent = readable && axs_cachekeeper_should_prevent(states[bundle]);
     BOOL valid=readable && !readError && states[bundle]!=nil && axs_cachekeeper_state_valid(states[bundle]);
+    BOOL prevent=valid && axs_cachekeeper_should_prevent(states[bundle]);
     AxsCacheKeeperNetworkPolicyRequest request=AxsCacheKeeperNetworkRequestUnknown;
     if (prevent) request=AxsCacheKeeperNetworkRequestLimit;
     else if (valid) request=axs_cachekeeper_app_enabled(states[bundle]) ? AxsCacheKeeperNetworkRequestUnrestricted : AxsCacheKeeperNetworkRequestOff;
@@ -63,9 +63,13 @@ static void axs_cachekeeper_refresh_network(void) {
     AxsCacheKeeperNetworkPolicyPhase phase=axs_cachekeeper_network_phase_after(previous,request,applied);
     axs_cachekeeper_network_phase=phase;
     BOOL restored=phase==AxsCacheKeeperNetworkRestoredOff || phase==AxsCacheKeeperNetworkRestoredEnabled;
-    NSString *message = inactiveObservation ? @"此宿主进程当前未启用网络缓存限制" : !readable ? @"配置不可读或字段无效，未限制网络缓存" :
-        (prevent ? (applied ? @"已配置标准 NSURLCache 容量与存储入口限制；实际写盘效果未验证" : @"标准 NSURLCache 限制未全部应用，自动模式仍会退出后清理") :
-        (applied ? (restored ? @"未限制标准 NSURLCache 存储入口；已恢复容量请求" : @"已读取配置；当前模式／选项未请求网络限制") : @"关闭后的容量恢复尚未成功；下次刷新时重试，可重新启动 APP 恢复"));
+    NSString *message;
+    if (inactiveObservation) message=@"此宿主进程当前未启用网络缓存限制";
+    else if (prevent) message=applied ? @"已配置标准 NSURLCache 容量与存储入口限制，实际写盘效果未验证" : @"标准 NSURLCache 限制未全部应用，等待下次刷新";
+    else if (!applied) message=valid ? @"容量恢复尚未成功，下次刷新时重试" : @"配置不可用，容量恢复尚未成功，下次刷新时重试";
+    else if (!valid) message=@"配置不可用，本次已撤销限制请求，当前设置未确认";
+    else if (restored) message=@"未限制标准 NSURLCache 存储入口，已恢复容量请求";
+    else message=@"已读取配置，当前模式或选项未请求网络限制";
     if (phase==previous && [message isEqual:axs_cachekeeper_previous_message]) return;
     axs_cachekeeper_previous_message=nil;
     NSMutableDictionary *report=[@{@"pid":@(getpid()), @"updated":NSDate.date, @"prevent":@(prevent),@"applied":@(applied), @"message":message,@"runtimeInfo":axs_cachekeeper_runtime_info()} mutableCopy];

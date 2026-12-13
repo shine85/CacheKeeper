@@ -35,6 +35,18 @@ int main(void) {
              "a successful retry cannot upgrade an unverified restriction to a verified restoration");
     CK_CHECK(axs_cachekeeper_network_phase_after(requested, AxsCacheKeeperNetworkRequestUnknown, true) == initial,
              "unreadable policy cannot prove an explicit disable");
+    AxsCacheKeeperNetworkPolicyPhase missing = axs_cachekeeper_network_phase_after(requested, AxsCacheKeeperNetworkRequestUnknown, false);
+    CK_CHECK(missing == pending && axs_cachekeeper_network_needs_restore(missing),
+             "missing configuration must not erase a failed restore");
+    missing = axs_cachekeeper_network_phase_after(missing, AxsCacheKeeperNetworkRequestUnknown, false);
+    CK_CHECK(missing == pending && axs_cachekeeper_network_phase_after(missing, AxsCacheKeeperNetworkRequestUnknown, true) == initial,
+             "a retry after configuration loss cannot certify an explicit disable");
+    AxsCacheKeeperNetworkPolicyPhase incomplete = axs_cachekeeper_network_phase_after(unverified, AxsCacheKeeperNetworkRequestUnknown, false);
+    CK_CHECK(incomplete != unverified && incomplete != pending && axs_cachekeeper_network_needs_restore(incomplete),
+             "failed unwind after an unverified limit must be distinct from a failed limit and a verified limit");
+    CK_CHECK(axs_cachekeeper_network_phase_after(incomplete, AxsCacheKeeperNetworkRequestUnknown, false) == incomplete &&
+             axs_cachekeeper_network_phase_after(incomplete, AxsCacheKeeperNetworkRequestOff, true) == initial,
+             "retry after an unverified limit must never certify restoration of a previously applied limit");
     AxsCacheKeeperNetworkPolicyPhase refreshFailure = axs_cachekeeper_network_phase_after(requested, AxsCacheKeeperNetworkRequestLimit, false);
     refreshFailure = axs_cachekeeper_network_phase_after(refreshFailure, AxsCacheKeeperNetworkRequestLimit, false);
     CK_CHECK(axs_cachekeeper_network_phase_after(refreshFailure, AxsCacheKeeperNetworkRequestOff, true) == restored,

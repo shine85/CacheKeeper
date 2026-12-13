@@ -178,11 +178,11 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return MAX(1, (NSInteger)self.sections.count); }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section >= self.sections.count) return 0;
+    if ((NSUInteger)section >= self.sections.count) return 0;
     return [self.sections[section][@"apps"] count];
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    if (section >= self.sections.count) return nil;
+    if ((NSUInteger)section >= self.sections.count) return nil;
     return self.sections[section][@"title"];
 }
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
@@ -206,7 +206,9 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
         if (self.selectedTab == 3) return @"暂无收藏，长按应用选择「收藏应用」。";
         return @"此分类下没有 APP。";
     }
-    return [NSString stringWithFormat:@"当前 %lu 个应用 · 点击查看详情\n仅对已开启的应用执行缓存控制。", (unsigned long)shown];
+    NSString *footer=[NSString stringWithFormat:@"当前 %lu 个应用 · 点击查看详情\n仅对已开启的应用执行缓存控制。", (unsigned long)shown];
+    NSString *batch=axs_cachekeeper_presentation_batch(self.batchSnapshot);
+    return batch ? [batch stringByAppendingFormat:@"\n%@",footer] : footer;
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *app = self.sections[path.section][@"apps"][path.row];
@@ -237,7 +239,9 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     if (toggle.on && !status && !axs_cachekeeper_selected_paths(directories,states,app[@"id"]).count && !axs_cachekeeper_auto_discover(states[app[@"id"]])) record=@"未选清理目录 · 点击设置";
     if (!toggle.enabled) record=@"配置读取失败 · 暂不可修改";
     else if (self.sourceErrors[[NSString stringWithFormat:@"Status/%@.auto.plist",app[@"id"]]]) record=@"清理记录读取失败";
-    content.secondaryText=record ? [bundleLine stringByAppendingFormat:@"\n%@",record] : bundleLine;
+    NSString *detail=record ? [bundleLine stringByAppendingFormat:@"\n%@",record] : bundleLine;
+    NSString *scan=self.sourceErrors[@"snapshots.plist"] ? @"检测记录读取失败" : axs_cachekeeper_presentation_scan_record(self.scanHistory[app[@"id"]]);
+    content.secondaryText=scan ? [detail stringByAppendingFormat:@"\n%@",scan] : detail;
     cell.contentConfiguration=content;
     cell.accessibilityHint=@"轻点查看应用详情；右侧开关控制是否启用";
     toggle.accessibilityLabel=[app[@"name"] stringByAppendingString:@"缓存控制"];
@@ -249,7 +253,7 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
 // 列表每秒刷新会重建 cell，挂在 cell 上的手势随 cell 一起被销毁，长按永远等不到菜单（#62 真机：长按无菜单）。
 - (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
     (void)tableView; (void)point;
-    if (indexPath.section >= self.sections.count || indexPath.row >= [self.sections[indexPath.section][@"apps"] count]) return nil;
+    if ((NSUInteger)indexPath.section >= self.sections.count || (NSUInteger)indexPath.row >= [self.sections[indexPath.section][@"apps"] count]) return nil;
     NSDictionary *app = self.sections[indexPath.section][@"apps"][indexPath.row];
     NSString *bundle = app[@"id"];
     BOOL favorited = [self.favorites containsObject:bundle];
@@ -670,7 +674,7 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView { (void)scrollView;[self axs_cachekeeper_apply_pending_snapshot]; }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
-    if (path.section >= self.sections.count || path.row >= [self.sections[path.section][@"apps"] count]) return;
+    if ((NSUInteger)path.section >= self.sections.count || (NSUInteger)path.row >= [self.sections[path.section][@"apps"] count]) return;
     NSDictionary *app=self.sections[path.section][@"apps"][path.row];
     CKScanPage *page=[CKScanPage new];page.bundle=app[@"id"];page.appName=app[@"name"];
     [self.navigationController pushViewController:page animated:YES];

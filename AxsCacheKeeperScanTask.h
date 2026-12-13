@@ -51,6 +51,8 @@ typedef void (^AxsCacheKeeperScanMetadataObserver)(const struct stat *info, NSAr
 #include <sys/stat.h>
 // Feed numeric boundary samples into the same production metadata accumulator.
 NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samples,NSUInteger count,NSUInteger limit);
+// Fail the next child stat or directory open, without affecting root checks.
+void axs_cachekeeper_scan_test_entry_error(BOOL opening,int errorCode);
 // Inject one closedir failure after the real descriptor has been closed.
 void axs_cachekeeper_scan_test_close_error(int errorCode);
 #endif

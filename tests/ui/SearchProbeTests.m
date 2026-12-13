@@ -1277,6 +1277,14 @@
     NSDictionary *app=@{@"id":@"test.simplified.navigation",@"name":@"测试 APP"};
     [settings setValue:@[@{@"apps":@[app]}] forKey:@"sections"];
     UITableView *table=[settings valueForKey:@"table"];
+    [settings setValue:@{app[@"id"]:@{@"complete":@NO,@"scanDiagnostics":@{@"errors":@[@{@"reason":@"permissionDenied"}]}}} forKey:@"scanHistory"];
+    [settings setValue:@{@"scanState":@"partial",@"total":@4,@"completed":@4,@"partialCount":@1} forKey:@"batchSnapshot"];
+    [settings setValue:nil forKey:@"appsError"];
+    [settings setValue:@{} forKey:@"sourceErrors"];
+    UITableViewCell *cell=[(id<UITableViewDataSource>)settings tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+    UIListContentConfiguration *content=(UIListContentConfiguration *)cell.contentConfiguration;
+    XCTAssertTrue([content.secondaryText containsString:@"权限不足"]);
+    XCTAssertTrue([[(id<UITableViewDataSource>)settings tableView:table titleForFooterInSection:0] containsString:@"完整 3 个，部分 1 个"]);
     XCTestExpectation *pushed=[self expectationWithDescription:@"real app row opens details"];
     self.navigationFinished=pushed;self.expectedControllerClass=NSClassFromString(@"CKScanPage");
     [(id<UITableViewDelegate>)settings tableView:table didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];

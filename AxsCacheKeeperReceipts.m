@@ -41,7 +41,7 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
 @interface AxsCacheKeeperReceipts ()
 + (BOOL)flushQueueForBundle:(NSString *)bundle;
 + (BOOL)attemptSnapshot:(NSDictionary *)snapshot bundle:(NSString *)bundle;
-+ (BOOL)writeStatusForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed effectivePaths:(NSArray *)effectivePaths discoveredPaths:(NSArray *)discoveredPaths directories:(NSDictionary *)directories;
++ (BOOL)writeStatusForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed effectivePaths:(NSArray *)effectivePaths discoveredPaths:(NSArray *)discoveredPaths directories:(NSDictionary *)directories invalidateScope:(BOOL)invalidate;
 @end
 
 @implementation AxsCacheKeeperReceipts
@@ -154,7 +154,23 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
     if (!bundle.length) return NO;
     __block BOOL done = NO;
     dispatch_sync(AxsCacheKeeperReceiptsQueue(), ^{
-        done = [self writeStatusForBundle:bundle phase:phase message:message failed:failed effectivePaths:effectivePaths discoveredPaths:discoveredPaths directories:directories];
+        if (![self flushQueueForBundle:bundle]) return;
+        done = [self writeStatusForBundle:bundle phase:phase message:message failed:failed effectivePaths:effectivePaths discoveredPaths:discoveredPaths directories:directories invalidateScope:NO];
+    });
+    return done;
+}
+
++ (BOOL)invalidateScopeForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed {
+    if (!bundle.length) return NO;
+    __block BOOL done=NO;
+    dispatch_sync(AxsCacheKeeperReceiptsQueue(), ^{
+        if (!AxsCacheKeeperReceiptsPending) AxsCacheKeeperReceiptsPending=[NSMutableDictionary new];
+        NSMutableArray *queue=AxsCacheKeeperReceiptsPending[bundle];
+        if (!queue) {queue=[NSMutableArray new];AxsCacheKeeperReceiptsPending[bundle]=queue;}
+        // 连续失效只保留最后的状态，不能越过队列中还未补记的清理轮次。
+        if (queue.lastObject[@"invalidateScope"]) [queue removeLastObject];
+        [queue addObject:@{@"invalidateScope":@YES,@"phase":phase ?: @"",@"message":message ?: @"",@"failed":@(failed)}];
+        done=[self flushQueueForBundle:bundle];
     });
     return done;
 }
@@ -165,7 +181,11 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
 + (BOOL)flushQueueForBundle:(NSString *)bundle {
     NSMutableArray *queue = AxsCacheKeeperReceiptsPending[bundle];
     while (queue.count) {
-        if (![self attemptSnapshot:queue[0] bundle:bundle]) return NO;
+        NSDictionary *item=queue.firstObject;
+        if (item[@"invalidateScope"]) {
+            if (![self writeStatusForBundle:bundle phase:item[@"phase"] message:item[@"message"] failed:[item[@"failed"] unsignedIntegerValue]
+                effectivePaths:@[] discoveredPaths:@[] directories:@{} invalidateScope:YES]) return NO;
+        } else if (![self attemptSnapshot:item bundle:bundle]) return NO;
         [queue removeObjectAtIndex:0];
     }
     [AxsCacheKeeperReceiptsPending removeObjectForKey:bundle];
@@ -216,7 +236,7 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
         incrementBytes = submittedBytes;
     }
     NSDictionary *round = snapshot[@"round"];
-    NSArray *known = snapshot[@"discoveredPaths"] ?: (previous[@"discoveredPaths"] ?: @[]);
+    NSArray *known = snapshot[@"discoveredPaths"] ?: (sameRound ? previous[@"discoveredPaths"] : nil) ?: @[];
     NSDictionary *directories = snapshot[@"directories"];
     NSDictionary *history=axs_cachekeeper_cleanup_history_update(previous,snapshot);
     if (!history) return NO;
@@ -235,7 +255,7 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
         @"endReason":round ? snapshot[@"endReason"] : (previous[@"endReason"] ?: @0),
         @"confirmedRoundID":roundID, @"confirmedRemoved":@(submittedRemoved), @"confirmedBytes":@(submittedBytes),
         @"coverageComplete":snapshot[@"coverageComplete"] ?: (previous[@"coverageComplete"] ?: @NO),
-        @"effectivePaths":snapshot[@"effectivePaths"], @"discoveredPaths":known, @"directories":directories ?: previous[@"directories"] ?: @{}} mutableCopy];
+        @"effectivePaths":snapshot[@"effectivePaths"], @"discoveredPaths":known, @"directories":directories ?: (sameRound ? previous[@"directories"] : nil) ?: @{}} mutableCopy];
     if (snapshot[@"releaseEvidence"]) report[@"releaseEvidence"]=snapshot[@"releaseEvidence"];
     [report addEntriesFromDictionary:history];
     if (![report writeToFile:path atomically:YES]) { NSLog(@"[CacheKeeper] 无法保存 %@ 清理状态", bundle); return NO; }
@@ -243,7 +263,7 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
 }
 
 // 展示状态写盘：累计量与已确认轮次原样保留；损坏回执同样明确失败、不覆盖。
-+ (BOOL)writeStatusForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed effectivePaths:(NSArray *)effectivePaths discoveredPaths:(NSArray *)discoveredPaths directories:(NSDictionary *)directories {
++ (BOOL)writeStatusForBundle:(NSString *)bundle phase:(NSString *)phase message:(NSString *)message failed:(NSUInteger)failed effectivePaths:(NSArray *)effectivePaths discoveredPaths:(NSArray *)discoveredPaths directories:(NSDictionary *)directories invalidateScope:(BOOL)invalidate {
     if (!AxsCacheKeeperReceiptsFolder.length) return NO;
     NSString *path = [[AxsCacheKeeperReceiptsFolder stringByAppendingPathComponent:bundle] stringByAppendingString:@".auto.plist"];
     NSDictionary *previous = AxsCacheKeeperReadReceipt(path);
@@ -254,13 +274,14 @@ static BOOL AxsCacheKeeperReleaseEvidenceStale(NSDictionary *incoming, NSDiction
     NSArray *known = discoveredPaths ?: (previous[@"discoveredPaths"] ?: @[]);
     if ([previous[@"phase"] isEqual:phase] && [previous[@"message"] isEqual:message] &&
         [previous[@"failed"] unsignedIntegerValue] == failed && [previous[@"effectivePaths"] isEqual:(effectivePaths ?: @[])] &&
-        [previous[@"discoveredPaths"] isEqual:known] && !directories && -[previous[@"updated"] timeIntervalSinceNow] < 30) return YES;
+        [previous[@"discoveredPaths"] isEqual:known] && (!directories || ([previous[@"directories"] isEqual:directories] &&
+        (!invalidate || [previous[@"coverageComplete"] isEqual:@NO]))) && -[previous[@"updated"] timeIntervalSinceNow] < 30) return YES;
     NSMutableDictionary *report = [@{@"updated":NSDate.date, @"phase":phase ?: @"", @"message":message ?: @"",
         @"removed":previous[@"removed"] ?: @0, @"bytes":previous[@"bytes"] ?: @0, @"failed":@(failed),
         @"lastRemoved":previous[@"lastRemoved"] ?: @0, @"lastBytes":previous[@"lastBytes"] ?: @0,
         @"endReason":previous[@"endReason"] ?: @0,
         @"confirmedRoundID":previous[@"confirmedRoundID"] ?: @"", @"confirmedRemoved":previous[@"confirmedRemoved"] ?: @0, @"confirmedBytes":previous[@"confirmedBytes"] ?: @0,
-        @"coverageComplete":previous[@"coverageComplete"] ?: @NO,
+        @"coverageComplete":invalidate ? @NO : (previous[@"coverageComplete"] ?: @NO),
         @"effectivePaths":effectivePaths ?: @[], @"discoveredPaths":known, @"directories":directories ?: previous[@"directories"] ?: @{}} mutableCopy];
     if (previous[@"releaseEvidence"]) report[@"releaseEvidence"]=previous[@"releaseEvidence"];
     for (NSString *key in @[@"cleanupHistory",@"lastEffectiveCleanup",@"cleanupContext"])

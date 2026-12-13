@@ -288,5 +288,36 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSDictionary *pendingTerminal=ck_cleanup_read(folder,pendingFrozenBundle)[@"cleanupHistory"][@"rounds"][0];
     ck_release_check([pendingTerminal[@"failed"] isEqual:@3] && [pendingTerminal[@"endReason"] isEqual:@5] &&
         ![pendingTerminal[@"coverageComplete"] boolValue],@"pending retirement preserves first terminal failures reason and coverage");
+    NSString *scopeBundle=@"test.cleanup.upgrade";
+    ck_release_check([AxsCacheKeeperReceipts submitRoundForBundle:scopeBundle roundID:@"old-install" removed:2 bytes:24 endReason:1
+        phase:@"complete" message:@"完成" failed:0 effectivePaths:@[@"tmp"] discoveredPaths:@[@"tmp"] directories:@{@"tmp":@{@"removed":@2}}
+        round:@{@"removed":@2,@"bytes":@24} coverageComplete:YES releaseEvidence:nil cleanupContext:autoContext],@"saved previous installation scope");
+    NSDictionary *original=ck_cleanup_read(folder,scopeBundle);
+    ck_release_check([AxsCacheKeeperReceipts updateStatusForBundle:scopeBundle phase:@"waiting" message:@"等待退出" failed:0
+        effectivePaths:@[@"tmp"] discoveredPaths:nil directories:nil] &&
+        [ck_cleanup_read(folder,scopeBundle)[@"discoveredPaths"] isEqual:@[@"tmp"]],@"normal waiting preserves current discovery");
+    NSMutableDictionary *newBuild=[autoContext mutableCopy];newBuild[@"appBuild"]=@"111";
+    ck_release_check([AxsCacheKeeperReceipts submitRoundForBundle:scopeBundle roundID:@"new-install" removed:0 bytes:0 endReason:0
+        phase:@"checking" message:@"新版本" failed:0 effectivePaths:@[] discoveredPaths:nil directories:nil round:nil
+        coverageComplete:NO releaseEvidence:nil cleanupContext:newBuild],@"new build starts without discovery");
+    NSDictionary *newScope=ck_cleanup_read(folder,scopeBundle);
+    ck_release_check(![newScope[@"discoveredPaths"] count] && ![newScope[@"directories"] count] &&
+        [newScope[@"lastEffectiveCleanup"] isEqual:original[@"lastEffectiveCleanup"]],@"a new round cannot inherit old paths without observation");
+    [AxsCacheKeeperReceipts configureWithStatusFolder:blockedFolder];
+    ck_release_check(![AxsCacheKeeperReceipts submitRoundForBundle:scopeBundle roundID:@"new-install" removed:1 bytes:12 endReason:4
+        phase:@"waiting" message:@"旧作业退役" failed:0 effectivePaths:@[@"tmp"] discoveredPaths:@[@"tmp"] directories:@{@"tmp":@{}}
+        round:@{@"removed":@1,@"bytes":@12} coverageComplete:NO releaseEvidence:nil cleanupContext:newBuild],@"old retirement blocked");
+    ck_release_check(![AxsCacheKeeperReceipts invalidateScopeForBundle:scopeBundle phase:@"error" message:@"身份不可用" failed:1] &&
+        [AxsCacheKeeperReceipts hasPendingForBundle:scopeBundle],@"scope invalidation waits for pending retirement");
+    [AxsCacheKeeperReceipts configureWithStatusFolder:folder];
+    ck_release_check([AxsCacheKeeperReceipts flushPendingForBundle:scopeBundle],@"retry retirement before withdrawing old scope");
+    NSDictionary *withdrawn=ck_cleanup_read(folder,scopeBundle);
+    ck_release_check(![withdrawn[@"effectivePaths"] count] && ![withdrawn[@"discoveredPaths"] count] && ![withdrawn[@"directories"] count] &&
+        ![withdrawn[@"coverageComplete"] boolValue] && [withdrawn[@"failed"] isEqual:@1] && [withdrawn[@"removed"] isEqual:@3] &&
+        [withdrawn[@"bytes"] isEqual:@36] && [withdrawn[@"cleanupHistory"][@"rounds"] count]==2 &&
+        [withdrawn[@"lastEffectiveCleanup"][@"roundID"] isEqual:@"new-install"],@"retry never brings a retired scope back or erases accounting");
+    ck_release_check([AxsCacheKeeperReceipts updateStatusForBundle:scopeBundle phase:@"waiting" message:@"新发现" failed:0
+        effectivePaths:@[] discoveredPaths:@[@"Library/Caches"] directories:nil] &&
+        [ck_cleanup_read(folder,scopeBundle)[@"discoveredPaths"] isEqual:@[@"Library/Caches"]],@"current discovery replaces withdrawn scope");
     puts("PASS: release receipt schema, revisions, deduplication, preservation and presentation");
 } return 0; }

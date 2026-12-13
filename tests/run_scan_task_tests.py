@@ -45,8 +45,15 @@ def main():
             ("cancel", 'else if([current[@"cancel"] boolValue] || [task.state isEqual:@"cancelled"])',
              'else if(NO && ([current[@"cancel"] boolValue] || [task.state isEqual:@"cancelled"]))',
              "mid-advance cancellation never counts as completion"),
+            ("denial", "if (!_boundRoot && (code==EPERM || code==EACCES) &&",
+             "if (NO && !_boundRoot && (code==EPERM || code==EACCES) &&",
+             "denied entry keeps cursor open for readable siblings"),
+            ("strict-fd", "if (!_boundRoot && (code==EPERM || code==EACCES) &&",
+             "if ((code==EPERM || code==EACCES) &&",
+             "bound FD samples fail on denied entries"),
         )
         for name, old, new, message in variants:
+            task_case = name in ("denial", "strict-fd")
             if product.count(old) != 1:
                 raise RuntimeError(f"RED mutation anchor changed: {name}")
             source = pathlib.Path(directory) / (name + ".m")
@@ -54,17 +61,18 @@ def main():
             binary = pathlib.Path(directory) / (name + "-red")
             fixture = pathlib.Path(directory) / (name + "-fixture")
             fixture.mkdir()
-            subprocess.run([*flags, "-I" + str(root), str(root / "tests/scan_history_tests.m"),
+            test = "tests/scan_task_tests.m" if task_case else "tests/scan_history_tests.m"
+            subprocess.run([*flags, "-I" + str(root), str(root / test),
                             str(source), str(root / "AxsCacheKeeperDirectories.m"), "-o", str(binary)],
                            check=True, timeout=60)
             result = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True, timeout=60)
             print(result.stdout, end="")
             print(result.stderr, end="", file=sys.stderr)
-            expected = "FAIL: scan history: " + message
+            expected = ("FAIL: scan tasks: " if task_case else "FAIL: scan history: ") + message
             failures = [line for line in result.stderr.splitlines() if line.startswith("FAIL:")]
             if result.returncode != 1 or failures != [expected]:
                 raise RuntimeError(f"RED {name} must fail only its named assertion; exit={result.returncode}")
-            print(f"Verified scan history RED: {name}", flush=True)
+            print(f"Verified scan RED: {name}", flush=True)
         old = '[recent addObject:axs_cachekeeper_recent_scan_entry(currentHistoryEntry) ?: @{@"updated":updated,@"rows":rows,@"scanDiagnosticsState":@"invalid"}];'
         if product.count(old) != 1:
             raise RuntimeError("RED history omitted-error mutation anchor changed")

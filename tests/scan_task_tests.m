@@ -14,6 +14,58 @@ static NSDictionary *axs_cachekeeper_test_read(NSString *folder, NSString *name)
 static void axs_cachekeeper_test_request(NSString *folder, NSString *token, NSString *bundle, BOOL cancel) {
     axs_cachekeeper_test_check([@{@"token":token,@"bundle":bundle,@"cancel":@(cancel)} writeToFile:[folder stringByAppendingPathComponent:@"request.plist"] atomically:YES],"request write");
 }
+// 仅在测试构建注入一次系统调用错误，其他条目仍用真实目录与 FD。
+static void axs_cachekeeper_test_denied_entry(NSString *base) {
+    NSString *root=[base stringByAppendingPathComponent:@"denied"],*caches=[root stringByAppendingPathComponent:@"Library/Caches"];
+    axs_cachekeeper_test_directory(caches);
+    for(NSString *leaf in @[@"one",@"two",@"three"]) axs_cachekeeper_test_file([caches stringByAppendingPathComponent:leaf],11);
+    NSURL *url=[NSURL fileURLWithPath:caches];
+    AxsCacheKeeperScanCursor *cursor=[[AxsCacheKeeperScanCursor alloc] initWithRoot:url entryLimit:10 depthLimit:4];
+    axs_cachekeeper_scan_test_entry_error(NO,EACCES);
+    [cursor advanceEntries:1 seconds:1];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"running"] && cursor.openDirectoryCount==1 && ![cursor.result[@"complete"] boolValue],"denied entry keeps cursor open for readable siblings");
+    [cursor advanceEntries:10 seconds:1];
+    NSDictionary *diag=cursor.result[@"scanDiagnostics"];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"partial"] && cursor.openDirectoryCount==0 && [cursor.result[@"bytes"] isEqual:@22] &&
+        [diag[@"statErrors"] isEqual:@1] && [diag[@"entriesVisited"] isEqual:@3] && [diag[@"errors"][0][@"stage"] isEqual:@"entryStat"] &&
+        [diag[@"errors"][0][@"reason"] isEqual:@"permissionDenied"] && ![diag[@"measurementComplete"] boolValue],"readable siblings counted once with denied stat visible");
+    cursor=[[AxsCacheKeeperScanCursor alloc] initWithRoot:url entryLimit:10 depthLimit:4];
+    axs_cachekeeper_scan_test_entry_error(NO,EPERM);[cursor advanceEntries:1 seconds:1];[cursor stopWithState:@"cancelled"];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"cancelled"] && !cursor.openDirectoryCount,"cancel still closes cursor after denial");
+    cursor=[[AxsCacheKeeperScanCursor alloc] initWithRoot:url entryLimit:10 depthLimit:4];
+    axs_cachekeeper_scan_test_entry_error(NO,EIO);[cursor advanceEntries:10 seconds:1];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"readError"] && !cursor.openDirectoryCount && [cursor.result[@"bytes"] isEqual:@0],"non-permission IO errors remain terminal");
+    int fd=open(caches.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC);axs_cachekeeper_test_check(fd>=0,"open exact sample root");
+    cursor=[[AxsCacheKeeperScanCursor alloc] initWithRootFD:fd path:url entryLimit:10 depthLimit:4];close(fd);
+    axs_cachekeeper_scan_test_entry_error(NO,EACCES);[cursor advanceEntries:10 seconds:1];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"readError"] && !cursor.openDirectoryCount && [cursor.result[@"bytes"] isEqual:@0],"bound FD samples fail on denied entries");
+    NSString *child=[caches stringByAppendingPathComponent:@"nested"];
+    axs_cachekeeper_test_directory(child);axs_cachekeeper_test_file([child stringByAppendingPathComponent:@"unread"],101);
+    __block NSUInteger observed=0;
+    cursor=[[AxsCacheKeeperScanCursor alloc] initWithRoot:url entryLimit:10 depthLimit:4 metadataObserver:^(const struct stat *info,NSArray<NSData *> *components){
+        (void)components;if(S_ISREG(info->st_mode)) observed+=info->st_size;
+    }];
+    axs_cachekeeper_scan_test_entry_error(YES,EPERM);[cursor advanceEntries:10 seconds:1];
+    diag=cursor.result[@"scanDiagnostics"];
+    axs_cachekeeper_test_check([cursor.state isEqual:@"partial"] && !cursor.openDirectoryCount && observed==33 && [diag[@"enumerationErrors"] isEqual:@1] &&
+        [diag[@"errors"][0][@"stage"] isEqual:@"entryOpen"] && [diag[@"errors"][0][@"errorCode"] isEqual:@(EPERM)],"denied subtree omitted while metadata observer sees siblings");
+    NSString *temp=[root stringByAppendingPathComponent:@"tmp"],*folder=[base stringByAppendingPathComponent:@"denied-service"];
+    axs_cachekeeper_test_directory(temp);axs_cachekeeper_test_file([temp stringByAppendingPathComponent:@"later"],7);axs_cachekeeper_test_directory(folder);
+    AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *bundle){
+        (void)bundle;return @{@"home":[NSURL fileURLWithPath:root],@"groups":@{}};
+    } writer:nil];
+    NSDictionary *batch=@{@"token":@"denied",@"remaining":@[@"denied.app"],@"total":@1,@"completed":@0};
+    axs_cachekeeper_test_check([batch writeToFile:[folder stringByAppendingPathComponent:@"batch.plist"] atomically:YES],"denied batch request");
+    // 先发现容器下的 tmp，再发现 Library/Caches。首根局部失败不能中止第二根。
+    axs_cachekeeper_scan_test_entry_error(NO,EPERM);
+    for(NSUInteger i=0;i<10 && [service tick];i++) {}
+    NSDictionary *record=axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"denied.app"],*saved=axs_cachekeeper_test_read(folder,@"batch.plist");
+    NSMutableDictionary *byPath=[NSMutableDictionary new];for(NSDictionary *row in record[@"rows"]) byPath[row[@"path"]]=row;
+    axs_cachekeeper_test_check([record[@"scanProgress"][@"state"] isEqual:@"partial"] && ![record[@"complete"] boolValue] &&
+        [byPath[@"Library/Caches"][@"bytes"] isEqual:@134] && [byPath[@"Library/Caches"][@"complete"] boolValue] &&
+        [byPath[@"tmp"][@"bytes"] isEqual:@0] && ![byPath[@"tmp"][@"complete"] boolValue] &&
+        [saved[@"scanState"] isEqual:@"partial"] && [saved[@"partialCount"] isEqual:@1] && [saved[@"completed"] isEqual:@1],"batch preserves valid roots and reports partial coverage");
+}
 static IMP axs_cachekeeper_test_cursor_advance;
 static void axs_cachekeeper_test_short_slice(id cursor,SEL selector,NSUInteger entries,NSTimeInterval seconds) {
     // A slow quantum may consume fewer entries than the maximum. Keep real IO
@@ -29,6 +81,7 @@ static NSUInteger axs_cachekeeper_test_wait_batch(AxsCacheKeeperScanService *ser
 }
 int main(int argc, const char **argv) { @autoreleasepool {
     axs_cachekeeper_test_check(argc==2,"fixture argument");NSString *base=[NSString stringWithUTF8String:argv[1]];
+    axs_cachekeeper_test_denied_entry(base);
     NSString *tree=[base stringByAppendingPathComponent:@"tree"];axs_cachekeeper_test_directory(tree);
     unsigned long long expected=0;
     for (NSUInteger i=0;i<60;i++) {NSString *sub=[tree stringByAppendingPathComponent:[NSString stringWithFormat:@"d%lu",(unsigned long)i]];axs_cachekeeper_test_directory(sub);
@@ -94,6 +147,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];
     __block NSUInteger accepted=0;service.acceptedRequest=^(NSString *bundle,BOOL diagnostic){(void)bundle;if(!diagnostic) accepted++;};
     axs_cachekeeper_test_request(folder,@"one",@"large.app",NO);[service tick];NSDictionary *first=axs_cachekeeper_test_read(folder,@"scan.plist");
+    axs_cachekeeper_test_check([first isEqual:axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"large.app"]],"single receipt retains the exact saved snapshot including subsecond time");
     axs_cachekeeper_test_check(accepted==1,"ordinary request acceptance notified once");[service tick];axs_cachekeeper_test_check(accepted==1,"continuation does not refresh process policy");
     axs_cachekeeper_test_check([first[@"scanProgress"][@"state"] isEqual:@"running"] && ![first[@"complete"] boolValue],"first partial receipt remains running");
     axs_cachekeeper_test_request(folder,@"two",@"large.app",NO);[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"token"] isEqual:@"two"],"replacement request never publishes old generation");

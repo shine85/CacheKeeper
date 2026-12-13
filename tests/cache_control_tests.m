@@ -1731,9 +1731,9 @@ int main(int argc, const char *argv[]) {
         require(sourceInspection.complete && [sourceProfile[@"hardLinks"] unsignedIntegerValue]==101 &&
             [sourceProfile[@"linkFilesTruncated"] boolValue] && ![sourceProfile[@"twinCoverageComplete"] boolValue], @"硬链接源文件超 100 截断并标记");
         // 搜索上限和搜索阶段 lstat 失败由 review_followup_tests 的注入入口验证实际搜索路径。
-        NSDictionary *h1=@{@"updated":NSDate.date,@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@1,@"complete":@YES}]};
-        NSDictionary *h2=@{@"updated":NSDate.date,@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@2,@"complete":@YES}]};
-        NSDictionary *h3=@{@"updated":NSDate.date,@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@3,@"complete":@YES}]};
+        NSDictionary *h1=@{@"updated":[NSDate dateWithTimeIntervalSince1970:1],@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@1,@"complete":@YES}]};
+        NSDictionary *h2=@{@"updated":[NSDate dateWithTimeIntervalSince1970:2],@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@2,@"complete":@YES}]};
+        NSDictionary *h3=@{@"updated":[NSDate dateWithTimeIntervalSince1970:3],@"home":@"same",@"rows":@[@{@"path":@"tmp",@"bytes":@3,@"complete":@YES}]};
         require([axs_cachekeeper_growth_evidence(@"tmp",@[h1,h2],h3) containsString:@"持续增长"], @"连续完整快照提供增长旁证");
         NSMutableDictionary *partial=[h2 mutableCopy];partial[@"rows"]=@[@{@"path":@"tmp",@"bytes":@2,@"complete":@NO}];
         require([axs_cachekeeper_growth_evidence(@"tmp",@[h1,partial],h3) containsString:@"需至少"], @"不完整统计不能产生增长结论");

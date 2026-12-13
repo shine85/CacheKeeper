@@ -91,6 +91,29 @@
         XCTAssertNotEqualObjects([cell.detailTextLabel.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL],UIColor.systemRedColor,@"Action status must not inherit the historical red range");
     }
 }
+- (void)testScanDeltaUsesTwoIndependentCompleteSnapshotsFromOneContainer {
+    self.page.token=@"delta";
+    NSDictionary *priorRow=@{@"path":@"Library/Caches",@"bytes":@2097152,@"complete":@YES};
+    NSDictionary *currentRow=@{@"path":@"Library/Caches",@"bytes":@1048576,@"complete":@YES};
+    NSDate *now=[NSDate dateWithTimeIntervalSince1970:1700000100];
+    NSDictionary *prior=@{@"home":@"/same",@"updated":[now dateByAddingTimeInterval:-1],@"rows":@[priorRow]};
+    NSDictionary *current=@{@"home":@"/same",@"updated":now,@"rows":@[currentRow]};
+    NSString *(^detail)(NSDictionary *,NSDictionary *)=^NSString *(NSDictionary *before,NSDictionary *after) {
+        NSMutableDictionary *receipt=[after mutableCopy];receipt[@"previousRows"]=before[@"rows"];
+        receipt[@"recentScans"]=@[before,after];receipt[@"bundle"]=self.page.bundle;receipt[@"token"]=self.page.token;
+        XCTAssertTrue([receipt writeToFile:[self.page file:@"scan.plist"] atomically:YES]);
+        [self.page check];
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]].detailTextLabel.text;
+    };
+    NSString *valid=detail(prior,current);
+    XCTAssertTrue([valid containsString:@"较上次大小快照变化 -1.00 MB"] && [valid containsString:@"需至少"]);
+    NSMutableDictionary *changed=[prior mutableCopy];changed[@"home"]=@"/other";
+    XCTAssertFalse([detail(changed,current) containsString:@"较上次"]);
+    changed[@"home"]=@"/same";changed[@"rows"]=@[@{@"path":@"Library/Caches",@"bytes":@0,@"complete":@NO}];
+    XCTAssertFalse([detail(changed,current) containsString:@"较上次"]);
+    XCTAssertFalse([detail(prior,changed) containsString:@"较上次"]);
+    XCTAssertFalse([detail(current,current) containsString:@"较上次"]);
+}
 - (void)testDisabledAppKeepsHistoricalSummaryAndActionStatus {
     [self axs_cachekeeper_saveCleanupHistory];self.page.actionStatus=@"操作状态：配置已保存";
     NSData *before=[NSData dataWithContentsOfFile:[self.page file:@"appEnabled.plist"]];

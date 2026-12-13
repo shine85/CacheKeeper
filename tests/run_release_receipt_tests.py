@@ -14,6 +14,10 @@ if sys.platform!='darwin' or not compiler:
 source=(ROOT/'AxsCacheKeeperReceipts.m').read_text(encoding='utf-8-sig')
 controls=[('current',source,None)]
 for name,before,after,expected in [
+    ('inherit-old-scope','(sameRound ? previous[@"discoveredPaths"] : nil)','previous[@"discoveredPaths"]',
+     'a new round cannot inherit old paths without observation'),
+    ('lose-queued-withdrawal','if (item[@"invalidateScope"]) {','if (item[@"invalidateScope"]) { [queue removeObjectAtIndex:0];continue;',
+     'retry never brings a retired scope back or erases accounting'),
     ('drop-evidence','if (snapshot[@"releaseEvidence"]) report[@"releaseEvidence"]=snapshot[@"releaseEvidence"];','',
      'terminal evidence survives deduplication without double counting'),
     ('lose-on-status','if (previous[@"releaseEvidence"]) report[@"releaseEvidence"]=previous[@"releaseEvidence"];','',
@@ -61,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix='release-receipts-',dir=ROOT/'tmp') as t
         time_root=output/label;(time_root/'tests').mkdir(parents=True)
         (time_root/'AxsCacheKeeperPresentation.h').write_text(header,encoding='utf-8')
         shutil.copyfile(ROOT/'tests/presentation_tests.m',time_root/'tests/presentation_tests.m')
+        shutil.copyfile(ROOT/'AxsCacheKeeperInspection.h',time_root/'AxsCacheKeeperInspection.h')
         main=time_root/'main.m'
         main.write_text('#import <Foundation/Foundation.h>\nvoid axs_cachekeeper_run_presentation_tests(void);\nint main(void) {@autoreleasepool {axs_cachekeeper_run_presentation_tests();} return 0;}\n',encoding='utf-8')
         binary=time_root/label

@@ -13,9 +13,29 @@ static const NSUInteger AxsCacheKeeperScanDepth=64;
 static const NSUInteger AxsCacheKeeperScanActiveBatch=4;
 static const NSTimeInterval AxsCacheKeeperScanTaskSeconds=300;
 #if defined(AXS_CACHEKEEPER_SCAN_TESTING)
-static int AxsCacheKeeperScanTestCloseError;
+static int AxsCacheKeeperScanTestCloseError,AxsCacheKeeperScanTestEntryError;
+static BOOL AxsCacheKeeperScanTestOpening;
+void axs_cachekeeper_scan_test_entry_error(BOOL opening,int errorCode) {
+    AxsCacheKeeperScanTestOpening=opening;AxsCacheKeeperScanTestEntryError=errorCode;
+}
+static BOOL AxsCacheKeeperScanTestFailEntry(BOOL opening) {
+    if (!AxsCacheKeeperScanTestEntryError || opening!=AxsCacheKeeperScanTestOpening) return NO;
+    errno=AxsCacheKeeperScanTestEntryError;AxsCacheKeeperScanTestEntryError=0;return YES;
+}
 void axs_cachekeeper_scan_test_close_error(int errorCode) { AxsCacheKeeperScanTestCloseError=errorCode; }
 #endif
+static int AxsCacheKeeperScanEntryStat(int parent,const char *name,struct stat *info) {
+#if defined(AXS_CACHEKEEPER_SCAN_TESTING)
+    if (AxsCacheKeeperScanTestFailEntry(NO)) return -1;
+#endif
+    return fstatat(parent,name,info,AT_SYMLINK_NOFOLLOW);
+}
+static int AxsCacheKeeperScanEntryOpen(int parent,const char *name) {
+#if defined(AXS_CACHEKEEPER_SCAN_TESTING)
+    if (AxsCacheKeeperScanTestFailEntry(YES)) return -1;
+#endif
+    return openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
 static int AxsCacheKeeperScanClosedir(DIR *directory) {
     int result=closedir(directory),code=errno;
 #if defined(AXS_CACHEKEEPER_SCAN_TESTING)
@@ -109,7 +129,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 
 @implementation AxsCacheKeeperScanCursor {
     NSURL *_root;NSMutableArray<AxsCacheKeeperScanFrame *> *_stack;
-    NSMutableDictionary *_diagnostics;NSString *_state;struct stat _identity;int _closeErrorCode;BOOL _closed;
+    NSMutableDictionary *_diagnostics;NSString *_state;struct stat _identity;int _closeErrorCode;BOOL _closed,_boundRoot;
     unsigned long long _bytes;NSUInteger _limit,_depth;
     AxsCacheKeeperScanAllocation *_allocation;NSDictionary *_allocationBaseline;
     AxsCacheKeeperScanMetadataObserver _metadataObserver;
@@ -144,7 +164,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 - (instancetype)initWithRoot:(NSURL *)root entryLimit:(NSUInteger)limit depthLimit:(NSUInteger)depth allocation:(AxsCacheKeeperScanAllocation *)allocation metadataObserver:(AxsCacheKeeperScanMetadataObserver)observer rootFD:(int)rootFD hasRootFD:(BOOL)hasRootFD {
     if (!(self=[super init])) return nil;
     _allocation=allocation;_allocationBaseline=[allocation snapshotComplete:NO baseline:nil];
-    _root=root;_limit=limit;_depth=MIN(MAX(depth,(NSUInteger)1),AxsCacheKeeperScanDepth);
+    _root=root;_boundRoot=hasRootFD;_limit=limit;_depth=MIN(MAX(depth,(NSUInteger)1),AxsCacheKeeperScanDepth);
     _stack=[NSMutableArray new];_diagnostics=axs_cachekeeper_scan_diagnostics_new();_state=@"running";
     _metadataObserver=[observer copy];
     struct stat original,opened,current;
@@ -174,17 +194,25 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
     axs_cachekeeper_scan_count(_diagnostics,axs_cachekeeper_cursor_stat_stage(stage) ? @"statErrors" : @"enumerationErrors",1);
     axs_cachekeeper_scan_error(_diagnostics,@"home",stage,
         [state isEqual:@"identityChanged"] ? @"identityChanged" : (code==EACCES || code==EPERM ? @"permissionDenied" : @"readFailure"),@"posix",MAX(0,MIN(code,255)),1);
+    _diagnostics[@"measurementComplete"]=@NO;
+    // 只读计量可以跳过不可访问的子项。绑定 FD 的精确取样和身份复核必须立即失败。
+    if (!_boundRoot && (code==EPERM || code==EACCES) &&
+        ([stage isEqual:@"entryStat"] || [stage isEqual:@"entryOpen"])) return;
     [self stopWithState:state];
+}
+- (int)axs_cachekeeper_recordCloseFailure:(int)code {
+    if(!code) code=EIO;
+    if(!_closeErrorCode) _closeErrorCode=code;
+    axs_cachekeeper_scan_count(_diagnostics,@"enumerationErrors",1);
+    axs_cachekeeper_scan_error(_diagnostics,@"home",@"closeDirectory",@"closeFailure",@"posix",MAX(0,MIN(code,255)),1);
+    _diagnostics[@"measurementComplete"]=@NO;
+    return code;
 }
 - (int)axs_cachekeeper_closeFrame:(AxsCacheKeeperScanFrame *)frame {
     if(!frame || !frame->directory) return 0;
     DIR *directory=frame->directory;frame->directory=NULL;
     if(!AxsCacheKeeperScanClosedir(directory)) return 0;
-    int code=errno ?: EIO;if(!_closeErrorCode) _closeErrorCode=code;
-    axs_cachekeeper_scan_count(_diagnostics,@"enumerationErrors",1);
-    axs_cachekeeper_scan_error(_diagnostics,@"home",@"closeDirectory",@"closeFailure",@"posix",MAX(0,MIN(code,255)),1);
-    _diagnostics[@"measurementComplete"]=@NO;
-    return code;
+    return [self axs_cachekeeper_recordCloseFailure:errno];
 }
 - (int)closeWithErrorCode:(int *)errorCode {
     if(_closed) {if(errorCode) *errorCode=_closeErrorCode;return _closeErrorCode ? -1 : 0;}
@@ -242,7 +270,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
         if([_diagnostics[@"entriesVisited"] unsignedLongLongValue]>=_limit) {[self stopWithState:@"entryLimit"];break;}
         visited++;axs_cachekeeper_scan_count(_diagnostics,@"entriesVisited",1);
         struct stat info;
-        if(fstatat(dirfd(frame->directory),entry->d_name,&info,AT_SYMLINK_NOFOLLOW)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryStat"];break;}
+        if(AxsCacheKeeperScanEntryStat(dirfd(frame->directory),entry->d_name,&info)) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryStat"];continue;}
         NSArray<NSData *> *components=nil;
         if(_metadataObserver) {
             NSData *name=[NSData dataWithBytes:entry->d_name length:strlen(entry->d_name)];
@@ -251,15 +279,19 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
         }
         if(S_ISDIR(info.st_mode)) {
             if(_stack.count>=_depth) {[self stopWithState:@"depthLimit"];break;}
-            int fd=openat(dirfd(frame->directory),entry->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-            if(fd<0) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryOpen"];break;}
+            int fd=AxsCacheKeeperScanEntryOpen(dirfd(frame->directory),entry->d_name);
+            if(fd<0) {[self axs_cachekeeper_fail:@"readError" code:errno stage:@"entryOpen"];continue;}
             struct stat opened;
             if(fstat(fd,&opened)) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"entryRecheck"];break;}
             if(!(_metadataObserver ? AxsCacheKeeperScanUnchanged(&info,&opened) : AxsCacheKeeperScanSame(&info,&opened))) {
                 close(fd);[self axs_cachekeeper_fail:@"identityChanged" code:ESTALE stage:@"entryRecheck"];break;
             }
             DIR *directory=fdopendir(fd);
-            if(!directory) {int code=errno;close(fd);[self axs_cachekeeper_fail:@"readError" code:code stage:@"entryOpen"];break;}
+            if(!directory) {
+                int code=errno;
+                if (close(fd)) {[self axs_cachekeeper_recordCloseFailure:errno];[self stopWithState:@"readError"];break;}
+                [self axs_cachekeeper_fail:@"readError" code:code stage:@"entryOpen"];continue;
+            }
             AxsCacheKeeperScanFrame *child=[AxsCacheKeeperScanFrame new];child->directory=directory;child->identity=opened;
             child.name=[NSData dataWithBytes:entry->d_name length:strlen(entry->d_name)+1];[_stack addObject:child];
             if(_metadataObserver) child.observerComponents=components;
@@ -271,7 +303,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
     } }
     if([_state isEqual:@"running"]) {
         // Recheck after the last entry too; otherwise a rename during a slice could publish success.
-        if([self axs_cachekeeper_validate] && !_stack.count) _state=@"complete";
+        if([self axs_cachekeeper_validate] && !_stack.count) _state=[_diagnostics[@"measurementComplete"] boolValue] ? @"complete" : @"partial";
     }
 }
 - (void)stopWithState:(NSString *)state {
@@ -309,6 +341,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 @property(nonatomic) NSTimeInterval lastPublished;
 @property(nonatomic) BOOL batch;
 - (void)stop:(NSString *)state;
+- (void)updateTraversalState;
 - (NSDictionary *)snapshot;
 @end
 static NSString *AxsCacheKeeperScanMessage(NSString *state) {
@@ -329,6 +362,11 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
         [self.rows addObject:row];self.entries+=[row[@"scanDiagnostics"][@"entriesVisited"] unsignedIntegerValue];self.cursor=nil;
     }
 }
+- (void)updateTraversalState {
+    if (self.index<self.candidates.count) {self.state=@"running";return;}
+    self.state=[self.discovery[@"measurementComplete"] boolValue] ? @"complete" : @"partial";
+    for (NSDictionary *row in self.rows) if (![row[@"complete"] boolValue]) {self.state=@"partial";break;}
+}
 - (NSDictionary *)snapshot {
     NSMutableArray *rows=[self.rows mutableCopy];NSMutableDictionary *diagnostics=[self.discovery mutableCopy];
     if(self.cursor) {
@@ -347,12 +385,13 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSMutableDictionary *currentHistoryEntry=[@{@"updated":updated,@"rows":rows,@"scanDiagnosticsState":@"available",
         @"scanDiagnostics":diagnostics} mutableCopy];
     NSString *home=[self.context[@"home"] path];if(home) currentHistoryEntry[@"home"]=home;
+    NSMutableDictionary *groups=[NSMutableDictionary new];for(NSString *key in self.context[@"groups"]) groups[key]=[self.context[@"groups"][key] path];
+    if (groups.count) currentHistoryEntry[@"groups"]=groups;
     NSMutableArray *recent=[axs_cachekeeper_recent_scans(self.old) mutableCopy];
     if(![self.state isEqual:@"running"]) {
         [recent addObject:axs_cachekeeper_recent_scan_entry(currentHistoryEntry) ?: @{@"updated":updated,@"rows":rows,@"scanDiagnosticsState":@"invalid"}];
         while(recent.count>4) [recent removeObjectAtIndex:0];
     }
-    NSMutableDictionary *groups=[NSMutableDictionary new];for(NSString *key in self.context[@"groups"]) groups[key]=[self.context[@"groups"][key] path];
     return @{@"bundle":self.bundle,@"token":self.token,@"home":home ?: @"",@"groups":groups,
         @"rows":rows,@"previousRows":self.old[@"rows"] ?: @[],@"recentScans":recent,
         @"updated":updated,@"error":message,@"complete":@(complete),@"scanDiagnostics":diagnostics,
@@ -407,11 +446,13 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
 - (BOOL)axs_cachekeeper_write:(NSDictionary *)record name:(NSString *)name {
     if(_writer) return _writer(record,[self path:name]);
     NSError *error=nil;BOOL saved=NO;
-    if([name isEqual:@"snapshots.plist"]) {
+    // 单次回执也必须保留亚秒时间，避免同秒两轮在页面上被合并。
+    BOOL history=[name isEqual:@"snapshots.plist"];
+    if(history || [name isEqual:@"scan.plist"]) {
         NSData *data=[NSPropertyListSerialization dataWithPropertyList:record format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
         saved=data && [data writeToFile:[self path:name] options:NSDataWritingAtomic error:&error];
         // Only persisted bytes are reusable. The next read still compares the actual file.
-        if(saved) {_historyBytes=data;_historyValue=[record copy];}
+        if(saved && history) {_historyBytes=data;_historyValue=[record copy];}
     } else saved=[record writeToURL:[NSURL fileURLWithPath:[self path:name]] error:&error];
     if(!saved) NSLog(@"[CacheKeeper] 计量记录保存失败 (%@/%ld)",error.domain,(long)error.code);return saved;
 }
@@ -511,7 +552,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     if(![task.state isEqual:@"running"]) return;
     if(![[self context:task.bundle] isEqual:task.context]) {[task stop:@"identityChanged"];return;}
     if([self axs_cachekeeper_now]-task.started>AxsCacheKeeperScanTaskSeconds) {[task stop:@"timeLimit"];return;}
-    if(task.index>=task.candidates.count) {task.state=[task.discovery[@"measurementComplete"] boolValue] ? @"complete" : @"partial";return;}
+    if(task.index>=task.candidates.count) {[task updateTraversalState];return;}
     NSDictionary *candidate=task.candidates[task.index];NSURL *root=candidate[@"root"];
     // Discovered roots cannot acquire an intermediate symlink between discovery and opening.
     if(![self axs_cachekeeper_candidate_current:candidate]) {[task stop:@"identityChanged"];return;}
@@ -522,9 +563,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     [self axs_cachekeeper_count:@"slices" amount:1];
     if(![task.cursor.state isEqual:@"running"]) {
         NSString *state=task.cursor.state;[task stop:state];task.index++;
-        if([state isEqual:@"complete"]) {
-            task.state=task.index==task.candidates.count ? ([task.discovery[@"measurementComplete"] boolValue] ? @"complete" : @"partial") : @"running";
-        }
+        if([state isEqual:@"complete"] || [state isEqual:@"partial"]) [task updateTraversalState];
     }
 }
 - (NSDictionary *)currentRequest:(AxsCacheKeeperScanTask *)task {
@@ -552,7 +591,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     for(AxsCacheKeeperScanTask *task in tasks) {
         if(![self current:task] || [bundles containsObject:task.bundle]) continue;
         if(![task.state isEqual:@"saveFailed"] && ![[self context:task.bundle] isEqual:task.context]) [task stop:@"identityChanged"];
-        if([task.state isEqual:@"complete"]) for(NSDictionary *candidate in task.candidates) {
+        if([task.state isEqual:@"complete"] || [task.state isEqual:@"partial"]) for(NSDictionary *candidate in task.candidates) {
             if(![self axs_cachekeeper_candidate_current:candidate]) {[task stop:@"identityChanged"];break;}
         }
         [current addObject:task];[bundles addObject:task.bundle];
@@ -574,7 +613,8 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     BOOL saved=!error && valid && [self write:history name:@"snapshots.plist"];
     for(AxsCacheKeeperScanTask *task in publishing) {
         if(!saved) [task stop:@"saveFailed"];
-        NSDictionary *result=task.snapshot;
+        // 两份回执共享本次发布时间，不能把同一轮当成两个观测点。
+        NSDictionary *result=saved ? history[task.bundle] : task.snapshot;
         BOOL receiptSaved=task.batch || [self write:result name:@"scan.plist"];
         if(!receiptSaved) {
             [task stop:@"saveFailed"];

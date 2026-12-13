@@ -133,11 +133,39 @@ static inline NSString *axs_cachekeeper_presentation_allocation(id value) {
     return [NSString stringWithFormat:@"文件已分配快照：%.2f MB%@；本次检测去重后的目录贡献，共享引用与可回收空间未核实",
         [allocation[@"allocatedBytes"] doubleValue]/1048576.0,coverage];
 }
+static inline BOOL axs_cachekeeper_presentation_denied(NSDictionary *record) {
+    for (NSDictionary *error in record[@"scanDiagnostics"][@"errors"])
+        if ([error[@"reason"] isEqual:@"permissionDenied"]) return YES;
+    return NO;
+}
+static inline NSString *axs_cachekeeper_presentation_scan_record(NSDictionary *record) {
+    NSString *state=record[@"scanProgress"][@"state"];
+    if ([state isEqual:@"running"]) return @"检测记录：进行中";
+    if ([state isEqual:@"cancelled"]) return @"上次检测已取消";
+    if ([state isEqual:@"interrupted"]) return @"上次检测已中断";
+    if ([state isEqual:@"saveFailed"]) return @"上次检测保存失败";
+    if ([state isEqual:@"identityChanged"]) return @"上次检测时目录已变化";
+    if (!state && !record[@"complete"]) return nil;
+    if ((!state || [state isEqual:@"complete"]) && [record[@"complete"] isEqual:@YES] &&
+        (!record[@"scanDiagnostics"] || [record[@"scanDiagnostics"][@"measurementComplete"] isEqual:@YES])) return @"上次检测完整";
+    return axs_cachekeeper_presentation_denied(record) ? @"上次检测不完整 · 部分内容权限不足" : @"上次检测不完整 · 查看详情";
+}
+static inline NSString *axs_cachekeeper_presentation_batch(NSDictionary *batch) {
+    NSString *state=batch[@"scanState"];
+    if (![state isEqual:@"complete"] && ![state isEqual:@"partial"]) return nil;
+    NSUInteger total=[batch[@"total"] unsignedIntegerValue],done=[batch[@"completed"] unsignedIntegerValue];
+    NSUInteger partial=[batch[@"partialCount"] unsignedIntegerValue];
+    if (!total || done!=total || partial>done || (partial>0)!=[state isEqual:@"partial"] || [batch[@"remaining"] count])
+        return @"批量检测计数不一致，请重新检测";
+    return [NSString stringWithFormat:@"上次批量检测共 %lu 个应用，完整 %lu 个，部分 %lu 个",(unsigned long)total,(unsigned long)(done-partial),(unsigned long)partial];
+}
 static inline NSString *axs_cachekeeper_presentation_snapshot(NSDictionary *row, id updated) {
     if (!row[@"bytes"]) return @"大小待检测（自动发现尚无大小快照）";
+    NSString *coverage=[row[@"complete"] boolValue] ? @"" : @"（未统计完整）";
+    if (coverage.length && axs_cachekeeper_presentation_denied(row)) coverage=@"（未统计完整，部分内容权限不足）";
     NSString *logical=[NSString stringWithFormat:@"大小快照（%@）：%.2f MB%@；非实时占用",
         axs_cachekeeper_presentation_time(updated),[row[@"bytes"] doubleValue]/1048576.0,
-        [row[@"complete"] boolValue] ? @"" : @"（未统计完整）"];
+        coverage];
     return row[@"allocationObservation"] ? [logical stringByAppendingFormat:@"\n%@",axs_cachekeeper_presentation_allocation(row[@"allocationObservation"])] : logical;
 }
 static inline NSString *axs_cachekeeper_presentation_receipt(NSDictionary *receipt, NSDictionary *appReport) {

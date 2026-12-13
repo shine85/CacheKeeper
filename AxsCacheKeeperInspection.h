@@ -24,6 +24,8 @@ static inline NSDictionary *axs_cachekeeper_recent_scan_entry(id value) {
         ![value[@"rows"] isKindOfClass:NSArray.class]) return nil;
     NSMutableDictionary *entry=[@{@"updated":value[@"updated"],@"rows":value[@"rows"]} mutableCopy];
     if ([value[@"home"] isKindOfClass:NSString.class]) entry[@"home"]=value[@"home"];
+    if ([value[@"groups"] isKindOfClass:NSDictionary.class] && [value[@"groups"] count]) entry[@"groups"]=value[@"groups"];
+    if ([value[@"complete"] isEqual:@NO]) entry[@"complete"]=@NO;
     id diagnostics=value[@"scanDiagnostics"],state=value[@"scanDiagnosticsState"];
     if (!diagnostics && !state) entry[@"scanDiagnosticsState"]=@"unknown";
     else if ([state isEqual:@"unknown"] && !diagnostics) entry[@"scanDiagnosticsState"]=@"unknown";
@@ -43,6 +45,8 @@ static inline NSArray *axs_cachekeeper_recent_scans(NSDictionary *previous) {
     if ([previous[@"updated"] isKindOfClass:NSDate.class] && [previous[@"rows"] isKindOfClass:NSArray.class]) {
         NSMutableDictionary *current=[@{@"updated":previous[@"updated"],@"rows":previous[@"rows"]} mutableCopy];
         if ([previous[@"home"] isKindOfClass:NSString.class]) current[@"home"]=previous[@"home"];
+        if (previous[@"groups"]) current[@"groups"]=previous[@"groups"];
+        if ([previous[@"complete"] isEqual:@NO] && ![previous[@"scanDiagnostics"][@"measurementComplete"] isEqual:@NO]) current[@"complete"]=@NO;
         if (previous[@"scanDiagnostics"]) {current[@"scanDiagnosticsState"]=@"available";current[@"scanDiagnostics"]=previous[@"scanDiagnostics"];}
         else if ([previous[@"scanDiagnosticsState"] isEqual:@"invalid"]) current[@"scanDiagnosticsState"]=@"invalid";
         NSDictionary *entry=axs_cachekeeper_recent_scan_entry(current);
@@ -52,17 +56,42 @@ static inline NSArray *axs_cachekeeper_recent_scans(NSDictionary *previous) {
     while (recent.count>4) [recent removeObjectAtIndex:0];
     return recent;
 }
-static inline NSString *axs_cachekeeper_growth_evidence(NSString *path, NSArray *history, NSDictionary *current) {
+// 只比较同一容器连续、完整的独立轮次。旧版 Group 记录缺容器映射时不可比较。
+static inline NSArray<NSNumber *> *axs_cachekeeper_comparable_sizes(NSString *path, NSArray *history, NSDictionary *current) {
+    if (![current[@"updated"] isKindOfClass:NSDate.class] || ![current[@"rows"] isKindOfClass:NSArray.class] ||
+        ![current[@"home"] length] || [current[@"complete"] isEqual:@NO] ||
+        (current[@"scanProgress"] && ![current[@"scanProgress"][@"state"] isEqual:@"complete"])) return @[];
+    NSArray *parts=[path componentsSeparatedByString:@"/"];
+    NSString *group=[path hasPrefix:@"Group/"] && parts.count>=3 ? parts[1] : nil;
+    NSMutableDictionary *snapshot=[current mutableCopy];snapshot[@"recentScans"]=history ?: @[];
     NSMutableArray *sizes=[NSMutableArray new];
-    for (NSDictionary *scan in [history arrayByAddingObject:current ?: @{}]) {
-        if (![scan[@"home"] isEqual:current[@"home"]]) { [sizes removeAllObjects];continue; }
+    NSDictionary *previous=nil;
+    for (NSDictionary *scan in axs_cachekeeper_recent_scans(snapshot)) {
+        if ([scan isEqual:previous]) continue;
+        if (previous && [scan[@"updated"] compare:previous[@"updated"]]!=NSOrderedDescending) [sizes removeAllObjects];
+        previous=scan;
         NSDictionary *found=nil;
-        for (NSDictionary *row in scan[@"rows"]) if ([row[@"path"] isEqual:path]) { found=row;break; }
-        if (![found[@"complete"] boolValue]) { [sizes removeAllObjects];continue; }
-        [sizes addObject:found[@"bytes"] ?: @0];
+        for (NSDictionary *row in scan[@"rows"]) if ([row[@"path"] isEqual:path]) {
+            if (found) {found=nil;break;}
+            found=row;
+        }
+        if (![scan[@"home"] isEqual:current[@"home"]] ||
+            (group && (![scan[@"groups"][group] length] || ![scan[@"groups"][group] isEqual:current[@"groups"][group]])) ||
+            [scan[@"complete"] isEqual:@NO] || [scan[@"scanDiagnosticsState"] isEqual:@"invalid"] ||
+            (scan[@"scanDiagnostics"] && ![scan[@"scanDiagnostics"][@"measurementComplete"] boolValue]) ||
+            ![found[@"complete"] isEqual:@YES] || !axs_cachekeeper_scan_integer(found[@"bytes"],9007199254740991ULL)) {
+            [sizes removeAllObjects];continue;
+        }
+        [sizes addObject:found[@"bytes"]];
     }
+    return sizes;
+}
+static inline NSString *axs_cachekeeper_size_trend(NSArray<NSNumber *> *sizes) {
     if (sizes.count<3) return @"趋势：需至少 3 次完整检测；体积变化不等于插件清理量";
     BOOL growing=YES,same=YES;
     for (NSUInteger i=1;i<sizes.count;i++) { growing &= [sizes[i] unsignedLongLongValue]>[sizes[i-1] unsignedLongLongValue];same &= [sizes[i] isEqual:sizes[i-1]]; }
     return [NSString stringWithFormat:@"最近 %lu 次完整检测%@；仅为占用证据，不能判定可删或证明文件未变化",(unsigned long)sizes.count,growing ? @"占用持续增长" : same ? @"总字节数相同" : @"占用有波动"];
+}
+static inline NSString *axs_cachekeeper_growth_evidence(NSString *path, NSArray *history, NSDictionary *current) {
+    return axs_cachekeeper_size_trend(axs_cachekeeper_comparable_sizes(path,history,current));
 }
