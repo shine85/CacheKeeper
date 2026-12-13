@@ -47,6 +47,13 @@ def timeout_wrapper_prefix(executable, *, target=None, self_check=False):
             'done', 'if ! ' + test + '; then exec ' + shlex.quote(shell_path(Path(executable))) + ' "${original[@]}"; fi']
 
 
+def wait_for_signal_helper():
+    """只在 trap 打断 wait 时继续等，保留辅助进程的真实失败码。"""
+    return ['helper_code=0', 'if [[ -n ${signal_helper:-} ]]; then',
+            '  while :; do before=$wait_epoch; wait "$signal_helper"; helper_code=$?',
+            '    ((helper_code>128 && wait_epoch!=before)) || break', '  done', 'fi']
+
+
 def mark_batch_pid(runner):
     text = runner.read_text(encoding='utf-8').replace('set +v\n',
            'set +v\nif [[ ${1:-} != --supervisor && ${1:-} != --subject ]]; then export CK_TEST_BATCH_PID=$$; fi\n', 1)
@@ -587,8 +594,7 @@ class ShellLauncherTests(unittest.TestCase):
                     'while :; do before=$wait_epoch; wait "$child_pid"; code=$?; '
                     '((code>128 && wait_epoch!=before)) || break; done',
                     'if kill -0 "$child_pid" 2>/dev/null; then printf live-child > "$CK_TEST_STOPPED"; exit 77; fi',
-                    'helper_code=0; if [[ -n ${signal_helper:-} ]]; then while :; do before=$wait_epoch; ',
-                    'wait "$signal_helper"; helper_code=$?; ((helper_code>128 && wait_epoch!=before)) || break; done; fi',
+                    *wait_for_signal_helper(),
                     'if [[ -f $output/exit-code.txt || -f $(dirname -- "$output")/exit-code.txt ]]; then',
                     'printf premature > "$CK_TEST_STOPPED"; else printf stopped > "$CK_TEST_STOPPED"; fi',
                     'if ((helper_code!=0)); then printf "%s\n" "$helper_code" > "$CK_TEST_POLL.wrapper-helper-failed"; exit 75; fi',

@@ -9,10 +9,21 @@
 @interface AxsCacheKeeperScanFixture : AxsCacheKeeperActualScanPage
 @property(nonatomic,copy) NSString *axs_cachekeeper_folder,*axs_cachekeeper_lastMessage;
 @property(nonatomic,strong) XCTestExpectation *axs_cachekeeper_appeared;
+@property(atomic,copy) NSDictionary *axs_cachekeeper_currentRelease,*axs_cachekeeper_currentContainers;
+@property(nonatomic,copy) NSString *axs_cachekeeper_openedPath;
 @end
 @implementation AxsCacheKeeperScanFixture
 - (NSString *)file:(NSString *)name {return [self.axs_cachekeeper_folder stringByAppendingPathComponent:name];}
 - (void)message:(NSString *)text {self.axs_cachekeeper_lastMessage=text;}
+- (NSDictionary *)axs_cachekeeper_release_for_bundle:(NSString *)bundle {
+    NSAssert(!NSThread.isMainThread,@"安装身份只能在后台队列复核");
+    return self.axs_cachekeeper_currentRelease ?: @{};
+}
+- (NSDictionary *)axs_cachekeeper_containers_for_bundle:(NSString *)bundle {
+    NSAssert(!NSThread.isMainThread,@"容器只能在后台队列复核");
+    return self.axs_cachekeeper_currentContainers;
+}
+- (void)axs_cachekeeper_open_filza:(NSString *)path { self.axs_cachekeeper_openedPath=path; }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];[self.axs_cachekeeper_appeared fulfill];self.axs_cachekeeper_appeared=nil;
 }
@@ -132,9 +143,13 @@
     NSDictionary *row=@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@1048576,@"complete":@YES};
     NSMutableDictionary *receipt=[@{@"bundle":self.page.bundle,@"rows":@[row],@"scanRelease":old,
         @"home":@"/same",@"complete":@YES,@"updated":NSDate.date} mutableCopy];
-    XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
-    AxsCacheKeeperScanFixture *page=[AxsCacheKeeperScanFixture new];page.axs_cachekeeper_folder=self.folder;
-    page.bundle=self.page.bundle;page.appName=self.page.appName;page.installedRelease=new;[page loadViewIfNeeded];
+    AxsCacheKeeperScanFixture *page=self.page;
+    page.installedRelease=new;page.axs_cachekeeper_currentRelease=new;page.token=@"old";
+    page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:@"/same"]};
+    receipt[@"token"]=page.token;
+    receipt[@"scanProgress"]=[self axs_cachekeeper_progress:@"complete"];receipt[@"scanDiagnostics"]=axs_cachekeeper_scan_diagnostics_new();
+    XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
+    [page check];[self axs_cachekeeper_wait_for_release_queue];
     NSIndexPath *path=[NSIndexPath indexPathForRow:0 inSection:1];
     UITableViewCell *cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
     XCTAssertTrue([cell.detailTextLabel.text containsString:@"版本已变化"]);
@@ -143,11 +158,168 @@
     XCTAssertTrue(page.enableAllButton.enabled);
     XCTAssertNil([page tableView:page.tableView contextMenuConfigurationForRowAtIndexPath:path point:CGPointZero]);
     receipt[@"scanRelease"]=new;receipt[@"token"]=@"refreshed";page.token=receipt[@"token"];
-    XCTAssertTrue([receipt writeToFile:[page file:@"scan.plist"] atomically:YES]);[page check];
+    XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
+    [page check];[self axs_cachekeeper_wait_for_release_queue];
     cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
     XCTAssertFalse([cell.detailTextLabel.text containsString:@"版本已变化"]);
     XCTAssertTrue([(UISwitch *)cell.accessoryView isEnabled]);
     XCTAssertNil(page.axs_cachekeeper_lastMessage);
+}
+- (NSIndexPath *)axs_cachekeeper_visible_directory {
+    NSDictionary *release=@{@"version":@"1.0",@"build":@"1"};
+    NSDictionary *row=@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@1048576,@"complete":@YES};
+    NSDictionary *shared=@{@"path":@"Group/group.test/Library/Caches",@"readOnly":@YES,@"bytes":@524288,@"complete":@YES};
+    NSString *group=[self.folder stringByAppendingPathComponent:@"shared"];
+    self.page.axs_cachekeeper_currentRelease=release;
+    self.page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:self.folder],@"groups":@{@"group.test":[NSURL fileURLWithPath:group]}};
+    self.page.installedRelease=release;self.page.token=@"visible";
+    NSDictionary *receipt=@{@"bundle":self.page.bundle,@"token":self.page.token,@"rows":@[row,shared],@"scanRelease":release,
+        @"scanProgress":[self axs_cachekeeper_progress:@"complete"],@"scanDiagnostics":axs_cachekeeper_scan_diagnostics_new(),
+        @"groups":@{@"group.test":group},@"home":self.folder,@"complete":@YES,@"updated":NSDate.date};
+    XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
+    [self.page check];[self axs_cachekeeper_wait_for_release_queue];
+    NSIndexPath *path=[NSIndexPath indexPathForRow:0 inSection:1];
+    XCTAssertNotNil([self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView);
+    return path;
+}
+- (void)axs_cachekeeper_wait_for_release_queue {
+    XCTestExpectation *drain=[self expectationWithDescription:@"安装身份及目录动作已回到主队列"];
+    dispatch_async(self.page.axs_cachekeeper_releaseQueue,^{dispatch_async(dispatch_get_main_queue(),^{[drain fulfill];});});
+    [self waitForExpectations:@[drain] timeout:5];
+}
+- (void)testVisiblePageRechecksUpgradeWithoutNewScan {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    self.page.axs_cachekeeper_currentRelease=@{@"version":@"1.0",@"build":@"2"};
+    [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"版本已变化"] && [cell.detailTextLabel.text containsString:@"1.00 MB"] &&
+                  !cell.accessoryView && ![self.page tableView:self.page.tableView contextMenuConfigurationForRowAtIndexPath:path point:CGPointZero],
+                  @"VISIBLE_UPGRADE: old directories must remain visible but read-only after a build change");
+    XCTAssertTrue(self.page.enableAllButton.enabled);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
+- (void)testStaleMenuSwitchAndTapRecheckBeforeExecuting {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UISwitch *toggle=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView;
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    NSData *original=[NSData dataWithContentsOfFile:[self.page file:@"appEnabled.plist"]];
+    self.page.axs_cachekeeper_currentRelease=@{};
+    toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+    for (UIAction *action in menu.children) [[UIControl new] sendAction:action];
+    [self.page tableView:self.page.tableView didSelectRowAtIndexPath:path];
+    [self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    XCTAssertEqual(self.page.navigationController.topViewController,self.page);
+    XCTAssertEqualObjects(original,[NSData dataWithContentsOfFile:[self.page file:@"appEnabled.plist"]]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"directories.plist"]]);
+    XCTAssertTrue([[self.page tableView:self.page.tableView cellForRowAtIndexPath:path].detailTextLabel.text containsString:@"版本未确认"]);
+}
+- (void)testCurrentSwitchPersistsAndOldMenuCannotFollowReplacement {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UISwitch *toggle=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView;
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    UIAction *open=(UIAction *)menu.children.lastObject;
+    XCTAssertNotNil(open);if (!open) return;
+    toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects([NSDictionary dictionaryWithContentsOfFile:[self.page file:@"directories.plist"]][self.page.bundle],@[@"Library/Caches"]);
+    [[UIControl new] sendAction:open];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_openedPath,[self.folder stringByAppendingPathComponent:@"Library/Caches"]);
+    self.page.axs_cachekeeper_openedPath=nil;
+    NSMutableDictionary *other=[self.page.axs_cachekeeper_scanSnapshot mutableCopy];other[@"token"]=@"next";other[@"home"]=@"/other";
+    XCTAssertTrue(([@{self.page.bundle:other} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
+    [[UIControl new] sendAction:open];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    XCTAssertNil([self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView);
+}
+- (void)testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UISwitch *toggle=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView;
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    self.page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:@"/new/home"]};
+    toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    [self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"主容器已变化"] && !cell.accessoryView && !self.page.axs_cachekeeper_openedPath &&
+                  ![NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"directories.plist"]],
+                  @"REPLACED_HOME: the old switch and menu may not follow a same-build reinstall");
+    [self.page axs_cachekeeper_enable_all];
+    XCTAssertTrue(axs_cachekeeper_should_prevent([NSDictionary dictionaryWithContentsOfFile:[self.page file:@"appEnabled.plist"]][self.page.bundle]));
+}
+- (void)testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable {
+    NSIndexPath *home=[self axs_cachekeeper_visible_directory];
+    self.page.showOtherData=YES;[self.page axs_cachekeeper_reload];
+    NSIndexPath *group=[NSIndexPath indexPathForRow:1 inSection:3];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:group]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    self.page.axs_cachekeeper_currentContainers=@{@"home":[NSURL fileURLWithPath:self.folder],@"groups":@{@"group.test":[NSURL fileURLWithPath:@"/new/group"]}};
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];[self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:group];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"共享容器已变化"] && !self.page.axs_cachekeeper_openedPath &&
+                  ![self.page tableView:self.page.tableView contextMenuConfigurationForRowAtIndexPath:group point:CGPointZero],
+                  @"REPLACED_GROUP: an old shared directory may not open after remapping");
+    UISwitch *toggle=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:home].accessoryView;
+    XCTAssertNotNil(toggle);
+    toggle.on=YES;[toggle sendActionsForControlEvents:UIControlEventValueChanged];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects([NSDictionary dictionaryWithContentsOfFile:[self.page file:@"directories.plist"]][self.page.bundle],@[@"Library/Caches"]);
+}
+- (void)testBackgroundInvalidatesQueuedActionAndForegroundRechecksContainer {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    self.page.axs_cachekeeper_currentContainers=@{};
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    [self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"主容器未确认"] && !cell.accessoryView);
+}
+- (void)testQueuedActionCannotSurviveLeavingAndReenteringPage {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    UINavigationController *nav=self.page.navigationController;
+    [nav pushViewController:[UIViewController new] animated:NO];[nav popViewControllerAnimated:NO];
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    [self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    XCTAssertEqual(nav.topViewController,self.page);
+}
+- (void)testNonFinalScanRemainsReadOnlyAndInvalidatesEarlierAction {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    [self.page scan];
+    NSMutableDictionary *record=[self.page.axs_cachekeeper_scanSnapshot mutableCopy];
+    record[@"token"]=self.page.token;record[@"scanProgress"]=[self axs_cachekeeper_progress:@"cancelled"];record[@"complete"]=@NO;
+    XCTAssertTrue(([@{self.page.bundle:record} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
+    [self.page check];[self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    XCTAssertNil(cell.accessoryView);
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"检测未完成"] && [cell.detailTextLabel.text containsString:@"1.00 MB"]);
+    XCTAssertTrue(self.page.enableAllButton.enabled);
+}
+- (void)testTurningOffAppCancelsEarlierDirectoryEnable {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    [self.page axs_cachekeeper_enable_all];
+    UISwitch *directory=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:path].accessoryView;
+    XCTAssertNotNil(directory);
+    directory.on=YES;[directory sendActionsForControlEvents:UIControlEventValueChanged];
+    NSIndexPath *masterPath=[NSIndexPath indexPathForRow:0 inSection:0];
+    UISwitch *master=(UISwitch *)[self.page tableView:self.page.tableView cellForRowAtIndexPath:masterPath].accessoryView;
+    XCTAssertTrue(master.on);master.on=NO;[master sendActionsForControlEvents:UIControlEventValueChanged];
+    [self axs_cachekeeper_wait_for_release_queue];
+    NSDictionary *state=[NSDictionary dictionaryWithContentsOfFile:[self.page file:@"appEnabled.plist"]][self.page.bundle];
+    XCTAssertFalse(axs_cachekeeper_app_enabled(state));
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"directories.plist"]]);
 }
 - (void)testDisabledAppKeepsHistoricalSummaryAndActionStatus {
     [self axs_cachekeeper_saveCleanupHistory];self.page.actionStatus=@"操作状态：配置已保存";

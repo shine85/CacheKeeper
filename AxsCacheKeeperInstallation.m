@@ -1,5 +1,5 @@
 #import "AxsCacheKeeperInstallation.h"
-#import "AxsCacheKeeperPolicy.h"
+#import "AxsCacheKeeperDirectories.h"
 #import "AxsCacheKeeperContainerScope.h"
 #import "AxsCacheKeeperImageMachOObservation.h"
 #import <objc/message.h>
@@ -509,6 +509,33 @@ static id axs_cachekeeper_coverage_property(id object, NSString *name, NSString 
     } @catch (NSException *exception) {
         (void)exception;*state=@"invalid";return nil;
     }
+}
+static id axs_cachekeeper_registry_app(NSString *bundle) {
+    if (NSThread.isMainThread || !axs_cachekeeper_bundle_id(bundle)) return nil;
+    Class proxy=NSClassFromString(@"LSApplicationProxy");SEL lookup=NSSelectorFromString(@"applicationProxyForIdentifier:");
+    return [proxy respondsToSelector:lookup] ? ((id(*)(id,SEL,id))objc_msgSend)(proxy,lookup,bundle) : nil;
+}
+NSDictionary *axs_cachekeeper_registry_containers(NSString *bundle) {
+    id app=axs_cachekeeper_registry_app(bundle);
+    if (!app) return nil;
+    NSString *state=nil;
+    id provided=axs_cachekeeper_coverage_property(app,@"dataContainerURL",&state);
+    NSURL *home=axs_cachekeeper_container_url(provided);
+    BOOL rejected=!home && (provided!=nil || [state isEqual:@"invalid"]);
+    NSDictionary *groups=axs_cachekeeper_valid_group_homes(axs_cachekeeper_coverage_property(app,@"groupContainerURLs",&state));
+    NSMutableDictionary *context=[@{@"groups":groups,@"homeWasRejected":@(rejected)} mutableCopy];
+    if (home) context[@"home"]=home;
+    return context;
+}
+NSDictionary *axs_cachekeeper_registry_installation(NSString *bundle,NSDictionary *previous) {
+    id app=axs_cachekeeper_registry_app(bundle);
+    if (!app) return nil;
+    NSString *state=nil;
+    NSURL *url=axs_cachekeeper_coverage_property(app,@"bundleURL",&state);
+    NSString *version=axs_cachekeeper_coverage_property(app,@"shortVersionString",&state);
+    if (previous) return axs_cachekeeper_validate_installation_snapshot_with_context(previous,url,version,
+        AxsCacheKeeperInstallationContextRegistryBundle,nil) ? previous : nil;
+    return axs_cachekeeper_installation_snapshot_with_context(url,bundle,version,AxsCacheKeeperInstallationContextRegistryBundle,nil);
 }
 static NSString *axs_cachekeeper_coverage_url(id value) {
     if (![value isKindOfClass:NSURL.class]) return nil;

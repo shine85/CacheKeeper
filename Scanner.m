@@ -27,12 +27,6 @@ static id AxsCacheKeeperAppProxy(NSString *bundle) {
     Class proxy=NSClassFromString(@"LSApplicationProxy"); SEL selector=NSSelectorFromString(@"applicationProxyForIdentifier:");
     return [proxy respondsToSelector:selector] ? ((id(*)(id,SEL,id))objc_msgSend)(proxy,selector,bundle) : nil;
 }
-static NSURL *axs_cachekeeper_container_url(id value) {
-    NSURL *home=value;
-    if (![home isKindOfClass:NSURL.class] || !home.isFileURL) return nil;
-    home=home.URLByResolvingSymlinksInPath;
-    return [home.path containsString:@"/Containers/Data/Application/"]?home:nil;
-}
 static NSURL *Container(NSString *bundle) {
     return axs_cachekeeper_container_url(SRead(AxsCacheKeeperAppProxy(bundle),@"dataContainerURL"));
 }
@@ -48,17 +42,10 @@ void CKScanRequests(void) {
     dispatch_once(&once,^{
         queue=dispatch_queue_create("dev.local.cachekeeper.scan",DISPATCH_QUEUE_SERIAL);
         service=[[AxsCacheKeeperScanService alloc] initWithFolder:jbroot(@"/var/mobile/Library/CacheKeeper") resolver:^NSDictionary *(NSString *bundle) {
-            id app=AxsCacheKeeperAppProxy(bundle),provided=SRead(app,@"dataContainerURL");
-            NSURL *home=axs_cachekeeper_container_url(provided);
-            NSMutableDictionary *context=[@{@"groups":axs_cachekeeper_valid_group_homes(SRead(app,@"groupContainerURLs")),@"homeWasRejected":@(!home && provided!=nil)} mutableCopy];
-            if(home) context[@"home"]=home;return context;
+            return axs_cachekeeper_registry_containers(bundle);
         } writer:nil];
         service.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *previous) {
-            id app=AxsCacheKeeperAppProxy(bundle);
-            NSURL *url=SRead(app,@"bundleURL");NSString *version=SRead(app,@"shortVersionString");
-            if (previous) return axs_cachekeeper_validate_installation_snapshot_with_context(previous,url,version,
-                AxsCacheKeeperInstallationContextRegistryBundle,nil) ? previous : nil;
-            return axs_cachekeeper_installation_snapshot_with_context(url,bundle,version,AxsCacheKeeperInstallationContextRegistryBundle,nil);
+            return axs_cachekeeper_registry_installation(bundle,previous);
         };
         service.acceptedRequest=^(NSString *bundle,BOOL diagnostic) {
             // Preserve the existing explicit scan's next-cleanup preflight, once per

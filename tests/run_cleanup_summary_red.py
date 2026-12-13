@@ -1,4 +1,4 @@
-"""Run the old summary overwrite against the actual ScanPage UIKit regressions."""
+"""Reproduce lost history and stale directory actions in the actual ScanPage UIKit tests."""
 import json
 import pathlib
 import re
@@ -32,6 +32,14 @@ def main():
             if (self.actionStatus.length) cell.detailTextLabel.text=[self.actionStatus stringByAppendingFormat:@"\\n%@",cell.detailTextLabel.text];
     '''
             source = source.replace(anchor, anchor + old_overwrite)
+            refresh = '[weak axs_cachekeeper_refresh_visible_release];'
+            if source.count(refresh) != 1:
+                raise ValueError("Ambiguous visible release timer control")
+            source = source.replace(refresh, '')
+            checks = 'NSDictionary *notes=[self axs_cachekeeper_container_notes:snapshot current:containers];'
+            if source.count(checks) != 1:
+                raise ValueError('Ambiguous ScanPage container comparison')
+            source = source.replace(checks, '(void)containers;NSDictionary *notes=@{};')
             source = re.sub(r'^#import "\.\./([^"\n]+)"', r'#import "../../\1"', source, flags=re.M)
             for header in ("InspectionPage.h",):
                 source = source.replace(f'#import "{header}"', f'#import "../../Prefs/{header}"')
@@ -51,8 +59,11 @@ def main():
                 subprocess.run(["xcodegen", "generate", "--spec", str(output / "project.yml"),
                                 "--project", str(output), "--project-root", str(output)],
                                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
-            methods = ("testDisabledAppKeepsHistoricalSummaryAndActionStatus",
-                       "testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus")
+            methods = {"testDisabledAppKeepsHistoricalSummaryAndActionStatus": "HISTORY_CONFIGURATION:",
+                       "testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus": "HISTORY_CONFIGURATION:",
+                       "testVisiblePageRechecksUpgradeWithoutNewScan": "VISIBLE_UPGRADE:",
+                       "testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged": "REPLACED_HOME:",
+                       "testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable": "REPLACED_GROUP:"}
             options = ["-project", str(output / "CacheKeeperInputTests.xcodeproj"), "-scheme", "InputHarness",
                        "-destination", f"platform=iOS Simulator,id={sys.argv[1]}", "-derivedDataPath", str(output / "DerivedData"),
                        "-skipPackageUpdates", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-"]
@@ -69,14 +80,16 @@ def main():
                 ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result), "--format", "json"],
                 text=True, timeout=60))
             failures = summary.get("testFailures", [])
-            accepted = (process.returncode == 65 and summary.get("failedTests") == 2 and
-                        summary.get("totalTestCount") == 2 and failures and
-                        all(any(method in str(failure) for method in methods) and
-                            "HISTORY_CONFIGURATION:" in failure.get("failureText", "") for failure in failures))
+            matches = [{method for method, marker in methods.items()
+                        if method in str(failure) and marker in failure.get("failureText", "")}
+                       for failure in failures]
+            accepted = (process.returncode == 65 and summary.get("failedTests") == len(methods) and
+                        summary.get("totalTestCount") == len(methods) and all(len(match) == 1 for match in matches) and
+                        set().union(*matches) == set(methods))
             (artifact / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             if not accepted:
-                raise RuntimeError("Summary RED did not fail solely on both historical configuration assertions")
-            print("PASS: old current-configuration overwrite fails both actual ScanPage regressions", flush=True)
+                raise RuntimeError("Summary RED did not fail solely on the expected history, upgrade and container assertions")
+            print("PASS: old history, version and container behavior reproduces all five ScanPage regressions", flush=True)
         status["state"] = "passed"
     except BaseException as error:
         status.update(state="failed", errorType=type(error).__name__)

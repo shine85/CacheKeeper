@@ -169,21 +169,6 @@ NSArray<NSString *> *axs_cachekeeper_purge_candidates(NSURL *home, NSError **err
     return axs_cachekeeper_scan_directories(home, error);
 }
 
-NSDictionary<NSString *,NSURL *> *axs_cachekeeper_valid_group_homes(NSDictionary *groups) {
-    if (![groups isKindOfClass:NSDictionary.class]) return @{};
-    NSMutableDictionary *result=[NSMutableDictionary new];
-    for (NSString *identifier in groups) {
-        if (!axs_cachekeeper_bundle_id(identifier)) continue;
-        NSURL *url=groups[identifier];
-        if (![url isKindOfClass:NSURL.class] || !url.isFileURL) continue;
-        url=url.URLByResolvingSymlinksInPath;
-        if (![[NSUUID alloc] initWithUUIDString:url.lastPathComponent] ||
-            ![url.URLByDeletingLastPathComponent.path hasSuffix:@"/Containers/Shared/AppGroup"]) continue;
-        result[identifier]=url;
-    }
-    return result;
-}
-
 NSArray<NSDictionary *> *axs_cachekeeper_scan_targets(NSURL *home, NSDictionary *groups, NSError **error) {
     return axs_cachekeeper_scan_targets_diagnostics(home,groups,NO,error,NULL);
 }

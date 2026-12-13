@@ -2,6 +2,7 @@
 #include <roothide.h>
 #include <sys/stat.h>
 #import "../AxsCacheKeeperPolicy.h"
+#import "../AxsCacheKeeperInstallation.h"
 #import "../AxsCacheKeeperRecords.h"
 #import "../AxsCacheKeeperSelection.h"
 #import "../AxsCacheKeeperPresentation.h"
@@ -26,6 +27,12 @@
 @property(nonatomic,copy) NSString *token;
 @property(nonatomic) NSTimeInterval started;
 @property(nonatomic,strong) NSTimer *statusTimer;
+@property(nonatomic,strong) dispatch_queue_t axs_cachekeeper_releaseQueue;
+@property(nonatomic) BOOL axs_cachekeeper_refreshPending;
+@property(nonatomic) NSUInteger axs_cachekeeper_visibleGeneration;
+@property(nonatomic) BOOL axs_cachekeeper_backgrounded;
+@property(nonatomic) BOOL axs_cachekeeper_recordChanged;
+@property(nonatomic,copy) NSDictionary *axs_cachekeeper_containerNotes;
 @property(nonatomic,copy) NSString *scanError;
 @property(nonatomic,strong) NSMutableDictionary *displayCache;
 @property(nonatomic,strong) UIBarButtonItem *scanButton;
@@ -38,7 +45,11 @@
 @property(nonatomic,copy) NSString *actionStatus;
 @property(nonatomic,strong) NSDate *scanUpdated;
 @end
-@implementation CKScanPage
+@implementation CKScanPage {
+    // 只由本页面的串行队列访问，安装指纹不进入展示模型和历史文件。
+    NSDictionary *_axs_cachekeeper_installation;
+    NSString *_axs_cachekeeper_installationBundle;
+}
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 - (NSString *)file:(NSString *)name {return [jbroot(@"/var/mobile/Library/CacheKeeper") stringByAppendingPathComponent:name];}
 - (NSDictionary *)axs_cachekeeper_display:(NSString *)name {
@@ -53,13 +64,29 @@
     return self.displayCache[name];
 }
 - (NSString *)axs_cachekeeper_snapshot_note {
-    if ([self.axs_cachekeeper_scanSnapshot[@"scanProgress"][@"state"] isEqual:@"identityChanged"]) return @"应用或目录已变化，需重新检测";
-    return axs_cachekeeper_scan_release_note(self.axs_cachekeeper_scanSnapshot,self.installedRelease);
+    NSDictionary *record=self.axs_cachekeeper_scanSnapshot;
+    NSString *state=record[@"scanProgress"][@"state"];
+    if ([state isEqual:@"identityChanged"]) return @"应用或目录已变化，需重新检测";
+    if (self.axs_cachekeeper_recordChanged) return @"检测记录已变化或不可读，需重新检测";
+    if (state && ![state isEqual:@"complete"] && ![state isEqual:@"partial"]) return @"检测未完成，仅供查看";
+    NSString *version=axs_cachekeeper_scan_release_note(record,self.installedRelease);
+    if (version) return version;
+    if ([record[@"scanRelease"] count] && (!state || ![record[@"bundle"] isEqual:self.bundle])) return @"检测记录未确认，需重新检测";
+    return self.axs_cachekeeper_containerNotes[@""];
+}
+- (NSString *)axs_cachekeeper_note_for_path:(NSString *)relative {
+    NSString *note=[self axs_cachekeeper_snapshot_note];
+    if (note || ![self.axs_cachekeeper_scanSnapshot[@"scanRelease"] count]) return note;
+    if (!self.axs_cachekeeper_containerNotes) return @"正在核对应用容器";
+    if (![relative hasPrefix:@"Group/"]) return [self.axs_cachekeeper_scanSnapshot[@"home"] length] ? nil : @"主容器未确认，需重新检测";
+    NSArray *parts=[relative componentsSeparatedByString:@"/"];
+    if (parts.count<3 || !axs_cachekeeper_bundle_id(parts[1]) || ![self.axs_cachekeeper_scanSnapshot[@"groups"][parts[1]] length]) return @"共享容器未确认，需重新检测";
+    return self.axs_cachekeeper_containerNotes[parts[1]];
 }
 - (NSString *)axs_cachekeeper_note_for_row:(NSDictionary *)row {
     // 自动回执不含可复核的容器信息，不能据此改写用户选择或拼接绝对路径。
     if ([row[@"automatic"] isEqual:@YES]) return @"上次自动发现，检测目录后可单独设置";
-    return [self axs_cachekeeper_snapshot_note];
+    return [self axs_cachekeeper_note_for_path:row[@"path"]];
 }
 - (void)axs_cachekeeper_reload {
     self.displayCache=nil;
@@ -97,6 +124,7 @@
 }
 - (void)viewDidLoad {
     [super viewDidLoad];self.title=self.appName;
+    self.axs_cachekeeper_releaseQueue=dispatch_queue_create("dev.local.cachekeeper.detail-release",DISPATCH_QUEUE_SERIAL);
     NSError *historyError=nil;
     NSDictionary *history=axs_cachekeeper_read_records([self file:@"snapshots.plist"],&historyError);
     self.rows=axs_cachekeeper_parent_rows(history[self.bundle][@"rows"]);
@@ -123,6 +151,7 @@
     if (![@{@"bundle":self.bundle,@"token":self.token} writeToURL:[NSURL fileURLWithPath:[self file:@"request.plist"]] error:&error]) {
         [self message:[NSString stringWithFormat:@"无法写入检测请求：%@（%@/%ld）。请检查配置目录是否存在、可写后重试。",error.localizedDescription,error.domain,(long)error.code]];return;
     }
+    [self axs_cachekeeper_invalidate_actions];
     self.started=NSProcessInfo.processInfo.systemUptime;
     self.scanButton.enabled=YES;self.scanButton.title=@"停止";
     self.enableAllButton.enabled=NO;
@@ -151,6 +180,7 @@
             self.installedRelease=result[@"scanRelease"];
         self.rows=axs_cachekeeper_parent_rows(result[@"rows"]);
         self.axs_cachekeeper_scanSnapshot=result;
+        self.axs_cachekeeper_recordChanged=NO;self.axs_cachekeeper_containerNotes=nil;
         self.scanError=result[@"error"];
         self.scanUpdated=result[@"updated"];
         if ([result[@"scanProgress"][@"state"] isEqual:@"running"]) {
@@ -160,9 +190,10 @@
             self.scanError=@"30 秒未收到新进度，检测状态未知；可重新发起检测。";
         } else {
             [self.timer invalidate];self.timer=nil;self.scanButton.enabled=YES;self.scanButton.title=@"检测目录";self.title=self.appName;
-        [self axs_cachekeeper_reload];
-        if (self.scanError.length) { [self message:self.scanError];return; }
-        if (!self.rows.count) [self message:@"没有检测到候选目录。请先打开该应用再返回检测，或检查插件是否已加载。"];return;
+            [self axs_cachekeeper_reload];[self axs_cachekeeper_refresh_visible_release];
+            if (self.scanError.length) { [self message:self.scanError];return; }
+            if (!self.rows.count) [self message:@"没有检测到候选目录。请先打开该应用再返回检测，或检查插件是否已加载。"];
+            return;
         }
     }
     if (NSProcessInfo.processInfo.systemUptime-self.started>30) {
@@ -171,13 +202,91 @@
         [self message:self.scanError.length ? self.scanError : @"尚未收到检测进度，状态未知。可重新检测；请检查桌面服务及配置目录访问。"];
     }
 }
+- (NSDictionary *)axs_cachekeeper_release_for_bundle:(NSString *)bundle {
+    NSDictionary *previous=[bundle isEqual:_axs_cachekeeper_installationBundle] ? _axs_cachekeeper_installation : nil;
+    _axs_cachekeeper_installationBundle=[bundle copy];
+    _axs_cachekeeper_installation=previous ? axs_cachekeeper_registry_installation(bundle,previous) : nil;
+    if (!_axs_cachekeeper_installation) _axs_cachekeeper_installation=axs_cachekeeper_registry_installation(bundle,nil);
+    return axs_cachekeeper_scan_release(_axs_cachekeeper_installation);
+}
+- (NSDictionary *)axs_cachekeeper_containers_for_bundle:(NSString *)bundle {
+    return axs_cachekeeper_registry_containers(bundle);
+}
+// 只把失配原因送回页面，当前注册路径留在后台。空键表示整次检测已失效。
+- (NSDictionary *)axs_cachekeeper_container_notes:(NSDictionary *)snapshot current:(NSDictionary *)current {
+    NSString *home=[current[@"home"] path];
+    if ([snapshot[@"home"] length] && !home.length) return @{@"":@"主容器未确认，需重新检测"};
+    if (home.length && ![home isEqual:snapshot[@"home"]]) return @{@"":@"主容器已变化，需重新检测"};
+    NSMutableDictionary *notes=[NSMutableDictionary new];
+    for (NSString *identifier in snapshot[@"groups"]) {
+        if (!axs_cachekeeper_bundle_id(identifier)) continue;
+        NSString *path=[current[@"groups"][identifier] path];
+        if (!path.length) notes[identifier]=@"共享容器未确认，需重新检测";
+        else if (![path isEqual:snapshot[@"groups"][identifier]]) notes[identifier]=@"共享容器已变化，需重新检测";
+    }
+    return notes;
+}
+- (void)axs_cachekeeper_recheck_snapshot:(NSDictionary *)snapshot path:(NSString *)relative generation:(NSUInteger)generation action:(void (^)(CKScanPage *))action {
+    if (!snapshot || !self.statusTimer || self.timer || self.axs_cachekeeper_backgrounded || self.axs_cachekeeper_recordChanged ||
+        generation!=self.axs_cachekeeper_visibleGeneration || snapshot!=self.axs_cachekeeper_scanSnapshot ||
+        ![snapshot[@"bundle"] isEqual:self.bundle] || ![snapshot[@"scanRelease"] count]) return;
+    if (!action && self.axs_cachekeeper_refreshPending) return;
+    if (!action) self.axs_cachekeeper_refreshPending=YES;
+    NSString *bundle=self.bundle,*path=action ? [self file:@"snapshots.plist"] : nil;
+    dispatch_async(self.axs_cachekeeper_releaseQueue,^{
+        @autoreleasepool {
+            // 菜单可能比这一轮检测活得更久，执行前需核对磁盘上的最新记录。
+            BOOL current=!action || [axs_cachekeeper_read_records(path,NULL)[bundle] isEqual:snapshot];
+            NSDictionary *release=[self axs_cachekeeper_release_for_bundle:bundle] ?: @{};
+            NSDictionary *containers=[self axs_cachekeeper_containers_for_bundle:bundle];
+            NSDictionary *notes=[self axs_cachekeeper_container_notes:snapshot current:containers];
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (generation!=self.axs_cachekeeper_visibleGeneration) return;
+                if (!action) self.axs_cachekeeper_refreshPending=NO;
+                if (!self.statusTimer || self.timer || self.axs_cachekeeper_recordChanged ||
+                    snapshot!=self.axs_cachekeeper_scanSnapshot || ![self.bundle isEqual:bundle]) return;
+                BOOL changed=![self.installedRelease isEqual:release] || ![self.axs_cachekeeper_containerNotes isEqual:notes];
+                self.installedRelease=release;self.axs_cachekeeper_containerNotes=notes;
+                self.axs_cachekeeper_recordChanged=!current;
+                if (action && ![self axs_cachekeeper_note_for_path:relative]) {action(self);return;}
+                if (action) self.actionStatus=nil;
+                if (changed || action) [self axs_cachekeeper_reload];
+            });
+        }
+    });
+}
+- (void)axs_cachekeeper_refresh_visible_release {
+    [self axs_cachekeeper_recheck_snapshot:self.axs_cachekeeper_scanSnapshot path:nil generation:self.axs_cachekeeper_visibleGeneration action:nil];
+}
+- (void)axs_cachekeeper_invalidate_actions {
+    self.axs_cachekeeper_visibleGeneration++;self.axs_cachekeeper_refreshPending=NO;
+    self.axs_cachekeeper_containerNotes=nil;
+}
+- (void)axs_cachekeeper_background:(NSNotification *)notification {
+    self.axs_cachekeeper_backgrounded=YES;[self axs_cachekeeper_invalidate_actions];
+}
+- (void)axs_cachekeeper_became_active:(NSNotification *)notification {
+    self.axs_cachekeeper_backgrounded=NO;[self axs_cachekeeper_invalidate_actions];
+    [self axs_cachekeeper_reload];[self axs_cachekeeper_refresh_visible_release];
+}
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated]; [self axs_cachekeeper_reload];
+    if (self.statusTimer) return;
+    self.axs_cachekeeper_backgrounded=NO;
     __weak typeof(self) weak=self;
-    if (!self.statusTimer) self.statusTimer=[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer){[weak axs_cachekeeper_reload];}];
+    self.statusTimer=[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer){
+        if (weak.axs_cachekeeper_backgrounded) return;
+        [weak axs_cachekeeper_reload];[weak axs_cachekeeper_refresh_visible_release];
+    }];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(axs_cachekeeper_background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(axs_cachekeeper_became_active:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self axs_cachekeeper_refresh_visible_release];
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];[self.statusTimer invalidate];self.statusTimer=nil;
+    [self axs_cachekeeper_invalidate_actions];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 - (void)dealloc { [self.timer invalidate];[self.statusTimer invalidate]; }
 - (void)message:(NSString *)text {
@@ -247,30 +356,36 @@
     return nil;
 }
 - (UIContextMenuConfiguration *)tableView:(UITableView *)table contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
-    NSDictionary *row=[self axs_cachekeeper_row_at:path];
-    NSString *relative=row[@"path"];
-    if (!relative || [self axs_cachekeeper_note_for_row:row]) return nil;
-    NSString *displayPath=relative;
-    NSDictionary *history=[self axs_cachekeeper_display:@"snapshots.plist"][self.bundle];
-    NSString *home=history[@"home"];
+    UIMenu *menu=[self axs_cachekeeper_menu_for_row:[self axs_cachekeeper_row_at:path]];
+    if (!menu) return nil;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *suggested) {return menu;}];
+}
+- (void)axs_cachekeeper_inspect:(NSString *)relative snapshot:(NSDictionary *)snapshot generation:(NSUInteger)generation {
+    [self axs_cachekeeper_recheck_snapshot:snapshot path:relative generation:generation action:^(CKScanPage *page) {
+        [page.navigationController pushViewController:[[AxsCacheKeeperInspectionPage alloc] initWithBundle:page.bundle path:relative] animated:YES];
+    }];
+}
+- (UIMenu *)axs_cachekeeper_menu_for_row:(NSDictionary *)row {
+    NSDictionary *snapshot=self.axs_cachekeeper_scanSnapshot;
+    NSString *relative=row[@"path"],*displayPath=relative,*home=snapshot[@"home"];
+    if (self.timer || !relative || [self axs_cachekeeper_note_for_row:row]) return nil;
     if ([relative hasPrefix:@"Group/"]) {
         NSArray *parts=[relative componentsSeparatedByString:@"/"];
         if (parts.count<3) return nil;
-        home=history[@"groups"][parts[1]];
+        home=snapshot[@"groups"][parts[1]];
         relative=[[parts subarrayWithRange:NSMakeRange(2,parts.count-2)] componentsJoinedByString:@"/"];
     }
-    if (!axs_cachekeeper_relative_path(relative)) return nil;
-    if (!home.length || ![history isEqual:self.axs_cachekeeper_scanSnapshot]) return nil;
+    if (!home.length || !axs_cachekeeper_relative_path(relative)) return nil;
     NSString *fullPath=[home stringByAppendingPathComponent:relative];
-    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *suggested) {
-        UIAction *open = [UIAction actionWithTitle:@"在 Filza 中打开目录" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *action) {
-            [self axs_cachekeeper_open_filza:fullPath];
-        }];
-        UIAction *inspect=[UIAction actionWithTitle:@"深度检测／查看档案" image:[UIImage systemImageNamed:@"doc.text.magnifyingglass"] identifier:nil handler:^(UIAction *action) {
-            [self.navigationController pushViewController:[[AxsCacheKeeperInspectionPage alloc] initWithBundle:self.bundle path:displayPath] animated:YES];
-        }];
-        return [UIMenu menuWithTitle:@"" children:@[inspect,open]];
+    NSUInteger generation=self.axs_cachekeeper_visibleGeneration;
+    __weak typeof(self) weak=self;
+    UIAction *open=[UIAction actionWithTitle:@"在 Filza 中打开目录" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *action) {
+        [weak axs_cachekeeper_recheck_snapshot:snapshot path:displayPath generation:generation action:^(CKScanPage *page) { [page axs_cachekeeper_open_filza:fullPath]; }];
     }];
+    UIAction *inspect=[UIAction actionWithTitle:@"深度检测／查看档案" image:[UIImage systemImageNamed:@"doc.text.magnifyingglass"] identifier:nil handler:^(UIAction *action) {
+        [weak axs_cachekeeper_inspect:displayPath snapshot:snapshot generation:generation];
+    }];
+    return [UIMenu menuWithTitle:@"" children:@[inspect,open]];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 4; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
@@ -505,21 +620,29 @@
         (sizes.lastObject.longLongValue-sizes[sizes.count-2].longLongValue)/1048576.0];
     NSString *trend=axs_cachekeeper_size_trend(sizes);
     cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@\n%@\n%@\n点击查看档案／补测大小",size,axs_cachekeeper_directory_description(relative),state,trend];
-    if (manageable) {
-        UISwitch *toggle=[UISwitch new];toggle.on=enabled;toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
-        [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
-    } else if (judged) {
-        UISwitch *toggle=[UISwitch new];toggle.on=YES;toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
-        [toggle addTarget:self action:@selector(axs_cachekeeper_log_toggle:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
-    } else if ([axs_cachekeeper_directory_kind(relative) isEqual:@"unknown"]) {
-        // 未定级未知目录的逐项保留开关：默认开（参与自动内容审查），关则整目录保留。
+    if (manageable || judged || [axs_cachekeeper_directory_kind(relative) isEqual:@"unknown"]) {
         BOOL excluded=axs_cachekeeper_row_selected(relative,axs_cachekeeper_exclusions(viewState));
-        UISwitch *toggle=[UISwitch new];toggle.on=!excluded;toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
-        [toggle addTarget:self action:@selector(axs_cachekeeper_exclude_toggle:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=toggle;
+        UISwitch *toggle=[UISwitch new];toggle.on=manageable ? enabled : (judged || !excluded);
+        toggle.enabled=!self.timer;toggle.accessibilityIdentifier=relative;
+        NSDictionary *snapshot=self.axs_cachekeeper_scanSnapshot;
+        __weak typeof(self) weak=self;
+        NSUInteger generation=self.axs_cachekeeper_visibleGeneration;
+        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            BOOL on=[(UISwitch *)action.sender isOn];
+            [weak axs_cachekeeper_recheck_snapshot:snapshot path:relative generation:generation action:^(CKScanPage *page) {
+                [page axs_cachekeeper_save_directory:relative enabled:on manageable:manageable judged:judged];
+            }];
+        }] forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView=toggle;
     }
     return cell;
 }
 - (void)master:(UISwitch *)toggle {
+    // 单项开启也会启用 APP，不能让较早排队的写入撤销用户刚刚关闭的总开关。
+    if (!toggle.on) {
+        [self axs_cachekeeper_invalidate_actions];
+        [self axs_cachekeeper_refresh_visible_release];
+    }
     self.actionStatus=nil;
     NSMutableDictionary *selected=axs_cachekeeper_edit_configuration([self file:@"directories.plist"]);
     NSMutableDictionary *states=axs_cachekeeper_edit_configuration([self file:@"appEnabled.plist"]);
@@ -529,15 +652,22 @@
     else axs_cachekeeper_notify_preferences();
     [self axs_cachekeeper_reload];
 }
-- (void)save:(NSString *)relative enabled:(BOOL)enabled {
-    NSString *error=axs_cachekeeper_update_selection(jbroot(@"/var/mobile/Library/CacheKeeper"),self.bundle,@[relative],enabled);
+- (void)axs_cachekeeper_save_directory:(NSString *)relative enabled:(BOOL)enabled manageable:(BOOL)manageable judged:(BOOL)judged {
+    NSString *folder=[self file:@"appEnabled.plist"].stringByDeletingLastPathComponent;
+    NSString *error=nil,*status=nil;
+    if (manageable) {
+        error=axs_cachekeeper_update_selection(folder,self.bundle,@[relative],enabled);
+        status=enabled ? @"已开启该缓存目录并保存" : @"已关闭该目录，自动发现不会重新开启";
+    } else if (judged) {
+        error=axs_cachekeeper_set_log_path(folder,self.bundle,relative,enabled);
+        status=enabled ? @"已定级为日志目录；完全退出后按日志规则清理" : @"已取消日志目录定级；恢复为用途未知，按内容审查处理";
+    } else {
+        error=axs_cachekeeper_set_excluded_path(folder,self.bundle,relative,!enabled);
+        status=enabled ? @"已恢复该目录的自动内容审查" : @"已保留该目录，不自动清理";
+    }
     if (error) [self message:error]; else axs_cachekeeper_notify_preferences();
-    self.actionStatus=error ?: (enabled ? @"已开启该缓存目录并保存" : @"已关闭该目录，自动发现不会重新开启");
+    self.actionStatus=error ?: status;
     [self axs_cachekeeper_reload];
-}
-- (void)toggle:(UISwitch *)toggle {
-    if (self.timer) { [self axs_cachekeeper_reload];return; }
-    [self save:toggle.accessibilityIdentifier enabled:toggle.on];
 }
 - (void)axs_cachekeeper_enable_all {
     if (self.timer) return;
@@ -592,26 +722,12 @@
     else axs_cachekeeper_notify_preferences();
     self.actionStatus=nil;[self axs_cachekeeper_reload];
 }
-- (void)axs_cachekeeper_log_toggle:(UISwitch *)toggle {
-    if (self.timer) { [self axs_cachekeeper_reload];return; }
-    NSString *error=axs_cachekeeper_set_log_path(jbroot(@"/var/mobile/Library/CacheKeeper"),self.bundle,toggle.accessibilityIdentifier,toggle.on);
-    if (error) [self message:error]; else axs_cachekeeper_notify_preferences();
-    self.actionStatus=error ?: (toggle.on ? @"已定级为日志目录；完全退出后按日志规则清理" : @"已取消日志目录定级；恢复为用途未知，按内容审查处理");
-    [self axs_cachekeeper_reload];
-}
-- (void)axs_cachekeeper_exclude_toggle:(UISwitch *)toggle {
-    if (self.timer) { [self axs_cachekeeper_reload];return; }
-    NSString *error=axs_cachekeeper_set_excluded_path(jbroot(@"/var/mobile/Library/CacheKeeper"),self.bundle,toggle.accessibilityIdentifier,!toggle.on);
-    if (error) [self message:error]; else axs_cachekeeper_notify_preferences();
-    self.actionStatus=error ?: (toggle.on ? @"已恢复该目录的自动内容审查" : @"已保留该目录，不自动清理");
-    [self axs_cachekeeper_reload];
-}
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
     [table deselectRowAtIndexPath:path animated:YES];
     if (path.section==0) return;
     NSDictionary *row=[self axs_cachekeeper_row_at:path];
     if (row && [self axs_cachekeeper_note_for_row:row]) return;
-    if (row) { [self.navigationController pushViewController:[[AxsCacheKeeperInspectionPage alloc] initWithBundle:self.bundle path:row[@"path"]] animated:YES];return; }
+    if (row) { [self axs_cachekeeper_inspect:row[@"path"] snapshot:self.axs_cachekeeper_scanSnapshot generation:self.axs_cachekeeper_visibleGeneration];return; }
     if (path.section==2 && path.row==0) { self.showUnknownData=!self.showUnknownData;[self axs_cachekeeper_reload]; }
     if (path.section==3 && path.row==0) {
         self.showOtherData=!self.showOtherData;

@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class CleanupSummaryDiagnosticsTests(unittest.TestCase):
-    def execute(self, failure=None, accepted=True):
+    def execute(self, failure=None, accepted=True, omitted=None):
         spec = importlib.util.spec_from_file_location('cleanup_summary_diagnostics', ROOT / 'tests/run_cleanup_summary_red.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -42,10 +42,18 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
             def summary(command, **kwargs):
                 if failure == 'summary':
                     raise subprocess.TimeoutExpired(command, kwargs['timeout'])
-                return json.dumps({'failedTests': 2, 'totalTestCount': 2, 'testFailures': [
+                failures = [
                     {'testName': method, 'failureText': 'HISTORY_CONFIGURATION:' if accepted else 'unrelated failure'}
                     for method in ('testDisabledAppKeepsHistoricalSummaryAndActionStatus',
-                                   'testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus')]})
+                                   'testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus')]
+                for method, marker in (
+                    ('testVisiblePageRechecksUpgradeWithoutNewScan', 'VISIBLE_UPGRADE:'),
+                    ('testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged', 'REPLACED_HOME:'),
+                    ('testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable', 'REPLACED_GROUP:'),
+                ):
+                    if marker != omitted:
+                        failures.append({'testName': method, 'failureText': marker})
+                return json.dumps({'failedTests': len(failures), 'totalTestCount': len(failures), 'testFailures': failures})
 
             with patch.object(module.subprocess, 'run', side_effect=run), \
                     patch.object(module.subprocess, 'check_output', side_effect=summary):
@@ -53,7 +61,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
                     error = subprocess.CalledProcessError if failure == 'build' else subprocess.TimeoutExpired
                     with self.assertRaises(error):
                         module.main()
-                elif not accepted:
+                elif not accepted or omitted:
                     with self.assertRaisesRegex(RuntimeError, 'did not fail solely'):
                         module.main()
                 else:
@@ -61,7 +69,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
             rounds = [path for path in artifact.iterdir() if path.is_dir()]
             self.assertEqual(len(rounds), 1, 'this round must retain diagnostics before temporary build cleanup')
             report = json.loads((rounds[0] / 'status.json').read_text(encoding='utf-8'))
-            self.assertEqual(report['state'], 'passed' if not failure and accepted else 'failed')
+            self.assertEqual(report['state'], 'passed' if not failure and accepted and not omitted else 'failed')
             expected_logs = ['generate.log'] + ([] if failure == 'generate' else ['build.log'])
             if failure not in ('generate', 'build'):
                 expected_logs.append('red.log')
@@ -75,6 +83,9 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
     def test_test_timeout_keeps_closed_logs(self): self.execute('test')
     def test_summary_timeout_keeps_closed_logs(self): self.execute('summary')
     def test_unrelated_test_failure_remains_failed(self): self.execute(accepted=False)
+    def test_missing_upgrade_control_fails(self): self.execute(omitted='VISIBLE_UPGRADE:')
+    def test_missing_home_control_fails(self): self.execute(omitted='REPLACED_HOME:')
+    def test_missing_group_control_fails(self): self.execute(omitted='REPLACED_GROUP:')
     def test_exact_negative_control_preserves_this_round(self): self.execute()
 
 

@@ -5,7 +5,7 @@
 
 static const NSUInteger AxsCacheKeeperScanErrorLimit=16;
 
-// 安装快照仅在扫描队列中使用，历史只存两个公开版本字段。空字典表示无法核对版本。
+// 安装快照仅在后台队列的内存中使用，历史只存两个公开版本字段。空字典表示无法核对版本。
 static inline NSDictionary *axs_cachekeeper_scan_release(id entry) {
     if (![entry isKindOfClass:NSDictionary.class] ||
         (entry[@"installationState"] && ![entry[@"installationState"] isEqual:@"verified"])) return @{};

@@ -28,6 +28,11 @@ BOOL axs_cachekeeper_validate_installation_snapshot(NSDictionary *snapshot, NSUR
                                                      NSString *currentSystemShortVersion, NSError **error);
 BOOL axs_cachekeeper_validate_installation_snapshot_with_context(NSDictionary *snapshot, NSURL *currentBundleURL,
     NSString *currentSystemShortVersion, AxsCacheKeeperInstallationContext context, NSError **error);
+// On a worker queue, resolve a single registry entry. Passing a prior snapshot
+// only validates it, never silently substitutes another installation.
+NSDictionary *axs_cachekeeper_registry_installation(NSString *bundle, NSDictionary *previous);
+// Same normalized container URLs for scanning and detail actions. Worker queue only.
+NSDictionary *axs_cachekeeper_registry_containers(NSString *bundle);
 // Independent background-only Mach-O metadata observation. Reuses the existing snapshot FD/path
 // contract; UUID equality does not authenticate loaded mapping backing or grant execution.
 NSDictionary *axs_cachekeeper_installation_image_observation(NSDictionary *snapshot,NSURL *currentBundleURL,
