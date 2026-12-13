@@ -30,6 +30,18 @@ void axs_cachekeeper_run_presentation_tests(void) {
         NSMutableDictionary *missing=[three mutableCopy];[missing removeObjectForKey:key];
         pcheck(!axs_cachekeeper_comparable_sizes(@"tmp",@[one,two,three],missing).count,@"不能用历史末项代替缺失的本轮");
     }
+    NSDictionary *installed=@{@"version":@"1.0",@"build":@"2"};
+    NSMutableDictionary *priorBuild=[two mutableCopy],*currentBuild=[three mutableCopy];
+    priorBuild[@"scanRelease"]=@{@"version":@"1.0",@"build":@"1"};currentBuild[@"scanRelease"]=installed;
+    pcheck([axs_cachekeeper_scan_release_note(priorBuild,installed) containsString:@"版本已变化"] &&
+        !axs_cachekeeper_scan_release_note(currentBuild,installed),@"构建升级后不能把已停用应用的旧快照显示成当前检测");
+    pcheck(axs_cachekeeper_comparable_sizes(@"tmp",@[priorBuild],currentBuild).count==1 &&
+        axs_cachekeeper_comparable_sizes(@"tmp",@[two],currentBuild).count==1,@"不同构建或旧版未标版本的大小不得混算");
+    priorBuild[@"scanRelease"]=installed;
+    pcheck(axs_cachekeeper_comparable_sizes(@"tmp",@[priorBuild],currentBuild).count==2,@"相同构建的独立读数可比较");
+    priorBuild[@"scanRelease"]=@{};currentBuild[@"scanRelease"]=@{};
+    pcheck(!axs_cachekeeper_comparable_sizes(@"tmp",@[priorBuild],currentBuild).count &&
+        [axs_cachekeeper_scan_release_note(priorBuild,installed) containsString:@"未确认"],@"版本未知的两轮不能视作同一构建");
     NSString *shared=@"Group/group.app/Library/Caches";
     NSDictionary *(^groupRound)(NSUInteger,NSString *)=^NSDictionary *(NSUInteger index,NSString *home) {
         return @{@"updated":[old dateByAddingTimeInterval:index],@"home":@"/same",@"groups":home ? @{@"group.app":home} : @{},

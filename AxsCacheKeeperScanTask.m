@@ -329,6 +329,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 @property(nonatomic,copy) NSString *error;
 @property(nonatomic,strong) NSDictionary *context;
 @property(nonatomic,strong) NSDictionary *old;
+@property(nonatomic,strong) NSDictionary *installation;
 @property(nonatomic,strong) NSDictionary *discovery;
 @property(nonatomic,strong) NSArray *candidates;
 @property(nonatomic,strong) NSMutableArray *rows;
@@ -347,7 +348,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSDictionary *messages=@{@"running":@"正在分片计量，当前容量为部分结果",@"partial":@"部分目录无法完整计量，结果不完整",
         @"cancelled":@"检测已取消，保留部分结果",@"superseded":@"已由新请求替换，旧任务停止",@"interrupted":@"检测因服务重启中断，请重新检测",
-        @"identityChanged":@"容器或目录在计量期间变化，已停止，需重新检测",@"entryLimit":@"达到条目总上限，保留部分结果",
+        @"identityChanged":@"安装、容器或目录在计量期间变化，已停止，需重新检测",@"entryLimit":@"达到条目总上限，保留部分结果",
         @"depthLimit":@"达到目录深度/句柄上限，保留部分结果",@"timeLimit":@"达到本次任务总时间上限，保留部分结果",
         @"readError":@"目录读取失败，保留部分结果",@"saveFailed":@"检测结果保存失败；本次计量已停止，未记为完成"};
     return messages[state] ?: @"";
@@ -387,23 +388,28 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSString *home=[self.context[@"home"] path];if(home) currentHistoryEntry[@"home"]=home;
     NSMutableDictionary *groups=[NSMutableDictionary new];for(NSString *key in self.context[@"groups"]) groups[key]=[self.context[@"groups"][key] path];
     if (groups.count) currentHistoryEntry[@"groups"]=groups;
+    if (self.installation) currentHistoryEntry[@"scanRelease"]=axs_cachekeeper_scan_release(self.installation);
     NSMutableArray *recent=[axs_cachekeeper_recent_scans(self.old) mutableCopy];
     if(![self.state isEqual:@"running"]) {
         [recent addObject:axs_cachekeeper_recent_scan_entry(currentHistoryEntry) ?: @{@"updated":updated,@"rows":rows,@"scanDiagnosticsState":@"invalid"}];
         while(recent.count>4) [recent removeObjectAtIndex:0];
     }
-    return @{@"bundle":self.bundle,@"token":self.token,@"home":home ?: @"",@"groups":groups,
-        @"rows":rows,@"previousRows":self.old[@"rows"] ?: @[],@"recentScans":recent,
+    BOOL comparable=home.length && [home isEqual:self.old[@"home"]] && [groups isEqual:self.old[@"groups"] ?: @{}] &&
+        axs_cachekeeper_scan_same_release(currentHistoryEntry,self.old);
+    NSMutableDictionary *result=[@{@"bundle":self.bundle,@"token":self.token,@"home":home ?: @"",@"groups":groups,
+        @"rows":rows,@"previousRows":comparable ? (self.old[@"rows"] ?: @[]) : @[],@"recentScans":recent,
         @"updated":updated,@"error":message,@"complete":@(complete),@"scanDiagnostics":diagnostics,
         @"allocationObservation":[self.allocation snapshotComplete:complete baseline:nil],
         @"scanProgress":@{@"state":self.state,@"slices":@(self.slices),@"entriesVisited":diagnostics[@"entriesVisited"],
             @"rootsCompleted":@(self.index),@"rootsTotal":@(self.candidates.count),@"entryLimit":@(AxsCacheKeeperScanTaskEntries),
-            @"sliceEntryLimit":@(AxsCacheKeeperScanSliceEntries),@"maxOpenDirectories":@(AxsCacheKeeperScanDepth),@"wallTimeLimitSeconds":@(AxsCacheKeeperScanTaskSeconds)}};
+            @"sliceEntryLimit":@(AxsCacheKeeperScanSliceEntries),@"maxOpenDirectories":@(AxsCacheKeeperScanDepth),@"wallTimeLimitSeconds":@(AxsCacheKeeperScanTaskSeconds)}} mutableCopy];
+    if (currentHistoryEntry[@"scanRelease"]) result[@"scanRelease"]=currentHistoryEntry[@"scanRelease"];
+    return result;
 }
 @end
 
 @implementation AxsCacheKeeperScanService {
-    NSString *_folder,*_singleToken,*_batchToken;NSDictionary *(^_resolver)(NSString *);BOOL (^_writer)(NSDictionary *,NSString *);
+    NSString *_folder,*_singleToken,*_singleBundle,*_batchToken;NSDictionary *(^_resolver)(NSString *);BOOL (^_writer)(NSDictionary *,NSString *);
     AxsCacheKeeperScanTask *_single;NSMutableArray<AxsCacheKeeperScanTask *> *_batchTasks;
     NSUInteger _turn;BOOL _recovered;NSDictionary *_pendingBatch;
     NSData *_historyBytes;NSDictionary *_historyValue;NSUInteger _historyDecodeCount;
@@ -517,7 +523,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     for(NSString *bundle in saved) {NSDictionary *result=[self interrupted:saved[bundle]];if(result!=saved[bundle]) {history[bundle]=result;changed=YES;}}
     if(changed && ![self write:history name:@"snapshots.plist"]) return NO;
     NSDictionary *scan=axs_cachekeeper_read_records([self path:@"scan.plist"],&error);if(error) return NO;
-    if(scan) {NSDictionary *result=[self interrupted:scan];if(result!=scan && ![self write:result name:@"scan.plist"]) return NO;_singleToken=scan[@"token"];}
+    if(scan) {NSDictionary *result=[self interrupted:scan];if(result!=scan && ![self write:result name:@"scan.plist"]) return NO;_singleToken=scan[@"token"];_singleBundle=scan[@"bundle"];}
     NSDictionary *batch=axs_cachekeeper_read_input([self path:@"batch.plist"],&error);if(error) return NO;
     if([batch[@"scanState"] isEqual:@"running"] && [batch[@"remaining"] count]) {
         NSMutableDictionary *next=[batch mutableCopy];next[@"scanState"]=@"interrupted";next[@"error"]=AxsCacheKeeperScanMessage(@"interrupted");
@@ -529,6 +535,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     _performanceHasWork=YES;
     AxsCacheKeeperScanTask *task=[AxsCacheKeeperScanTask new];task.bundle=bundle;task.token=token;task.batch=batch;task.state=@"running";
     task.started=[self axs_cachekeeper_now];task.rows=[NSMutableArray new];task.allocation=[[AxsCacheKeeperScanAllocation alloc] initWithLimit:65536];task.context=[self context:bundle];
+    if (self.installationProvider) task.installation=self.installationProvider(bundle,nil) ?: @{};
     NSError *error=nil;NSDictionary *history=[self axs_cachekeeper_readHistory:&error];task.old=history[bundle];
     if(error) {task.error=@"历史记录不可读，已保留原文件";task.discovery=axs_cachekeeper_scan_diagnostics_new();task.candidates=@[];[task stop:@"saveFailed"];return task;}
     NSDictionary *diagnostics=nil;
@@ -590,10 +597,6 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     NSMutableSet *bundles=[NSMutableSet new],*savedTasks=[NSMutableSet new];
     for(AxsCacheKeeperScanTask *task in tasks) {
         if(![self current:task] || [bundles containsObject:task.bundle]) continue;
-        if(![task.state isEqual:@"saveFailed"] && ![[self context:task.bundle] isEqual:task.context]) [task stop:@"identityChanged"];
-        if([task.state isEqual:@"complete"] || [task.state isEqual:@"partial"]) for(NSDictionary *candidate in task.candidates) {
-            if(![self axs_cachekeeper_candidate_current:candidate]) {[task stop:@"identityChanged"];break;}
-        }
         [current addObject:task];[bundles addObject:task.bundle];
     }
     if(!current.count) return savedTasks;
@@ -603,6 +606,13 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     // retains its own request identity, even when the history commit is shared.
     NSMutableArray<AxsCacheKeeperScanTask *> *publishing=[NSMutableArray new];BOOL valid=YES;
     for(AxsCacheKeeperScanTask *task in current) {
+        // 读历史期间容器和候选根都可能变化。最后再读请求，保留替换与停止的优先级。
+        if (task.installation.count && ([task.state isEqual:@"complete"] || [task.state isEqual:@"partial"]) &&
+            (!self.installationProvider || !self.installationProvider(task.bundle,task.installation))) [task stop:@"identityChanged"];
+        if (![task.state isEqual:@"saveFailed"] && ![[self context:task.bundle] isEqual:task.context]) [task stop:@"identityChanged"];
+        if ([task.state isEqual:@"complete"] || [task.state isEqual:@"partial"]) for (NSDictionary *candidate in task.candidates) {
+            if (![self axs_cachekeeper_candidate_current:candidate]) {[task stop:@"identityChanged"];break;}
+        }
         NSDictionary *request=[self currentRequest:task];
         if(!request) continue;
         if([request[@"cancel"] boolValue]) [task stop:@"cancelled"];
@@ -666,8 +676,8 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     if(!_recovered) {_recovered=[self recover];if(!_recovered) return NO;}
     NSDictionary *request=axs_cachekeeper_read_input([self path:@"request.plist"],NULL);
     if(_single && (![request[@"token"] isEqual:_single.token] || ![request[@"bundle"] isEqual:_single.bundle])) {[self retire:_single];_single=nil;}
-    if(request && ![request[@"token"] isEqual:_singleToken]) {
-        _singleToken=request[@"token"];
+    if(request && (![request[@"token"] isEqual:_singleToken] || ![request[@"bundle"] isEqual:_singleBundle])) {
+        _singleToken=request[@"token"];_singleBundle=request[@"bundle"];
         // Single requests own this app while active. Discard its old batch cursor;
         // the batch member stays pending and starts afresh after the single finishes.
         for(AxsCacheKeeperScanTask *task in [_batchTasks copy]) if([task.bundle isEqual:request[@"bundle"]]) {

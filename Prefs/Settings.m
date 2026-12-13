@@ -7,6 +7,7 @@
 #import "../AxsCacheKeeperAppList.h"
 #import "../AxsCacheKeeperInstallation.h"
 #import "../AxsCacheKeeperPresentation.h"
+#import "../AxsCacheKeeperScanDiagnostics.h"
 #import "SearchInput.h"
 #import "SearchDiagnostics.h"
 #import "SearchNavigation.h"
@@ -29,6 +30,7 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
 @interface CKScanPage : UITableViewController
 @property(nonatomic,copy) NSString *bundle;
 @property(nonatomic,copy) NSString *appName;
+@property(nonatomic,copy) NSDictionary *installedRelease;
 @end
 
 // 分类 Tab：0 已开启，1 用户应用（App Store），2 巨魔应用（TrollStore），3 收藏应用。
@@ -240,7 +242,11 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     if (!toggle.enabled) record=@"配置读取失败 · 暂不可修改";
     else if (self.sourceErrors[[NSString stringWithFormat:@"Status/%@.auto.plist",app[@"id"]]]) record=@"清理记录读取失败";
     NSString *detail=record ? [bundleLine stringByAppendingFormat:@"\n%@",record] : bundleLine;
-    NSString *scan=self.sourceErrors[@"snapshots.plist"] ? @"检测记录读取失败" : axs_cachekeeper_presentation_scan_record(self.scanHistory[app[@"id"]]);
+    NSDictionary *snapshot=self.scanHistory[app[@"id"]];
+    NSString *scan=axs_cachekeeper_presentation_scan_record(snapshot);
+    NSString *note=axs_cachekeeper_scan_release_note(snapshot,self.sourceErrors[@"applications"] ? @{} : app);
+    if (note) scan=scan && ![snapshot[@"complete"] boolValue] ? [note stringByAppendingFormat:@" · %@",scan] : note;
+    if (self.sourceErrors[@"snapshots.plist"]) scan=@"检测记录读取失败";
     content.secondaryText=scan ? [detail stringByAppendingFormat:@"\n%@",scan] : detail;
     cell.contentConfiguration=content;
     cell.accessibilityHint=@"轻点查看应用详情；右侧开关控制是否启用";
@@ -677,6 +683,7 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     if ((NSUInteger)path.section >= self.sections.count || (NSUInteger)path.row >= [self.sections[path.section][@"apps"] count]) return;
     NSDictionary *app=self.sections[path.section][@"apps"][path.row];
     CKScanPage *page=[CKScanPage new];page.bundle=app[@"id"];page.appName=app[@"name"];
+    page.installedRelease=self.sourceErrors[@"applications"] ? @{} : axs_cachekeeper_scan_release(app);
     [self.navigationController pushViewController:page animated:YES];
 }
 - (void)changed:(UISwitch *)toggle {

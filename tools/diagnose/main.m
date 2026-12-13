@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const int AxsCacheKeeperDiagnoseCapacityMinutes=30;
+
 // The worker is already detached when this optional, interactive notice is read.
 // Losing the terminal or reaching the deadline must never terminate that worker.
 static void AxsCacheKeeperDiagnoseShowNotice(int descriptor,char *buffer,size_t used,size_t capacity,double duration) {
@@ -92,6 +94,15 @@ static int AxsCacheKeeperDiagnoseBackground(int argc,char *argv[],BOOL verifying
                     if(!isPreparing && !isStarted){invalid=YES;break;}
                     fwrite(response,1,length,stdout);fflush(stdout);
                     if(verifying && [message[@"message"] isKindOfClass:NSString.class])fprintf(stderr,"%s\n",[message[@"message"] UTF8String]);
+                    if(isStarted && verifying && [message[@"completionMarker"] isKindOfClass:NSString.class]) {
+                        NSString *marker=message[@"completionMarker"],*folder=marker.stringByDeletingLastPathComponent;
+                        NSString *window=fmod(duration,60)==0 ? [NSString stringWithFormat:@"%.0f 分钟",duration/60] :
+                            [NSString stringWithFormat:@"%g 秒",duration];
+                        fprintf(stderr,"后台观察 %s，之后容量统计最多 %d 分钟。终端返回后采集仍可继续，无需重复运行。\n",
+                            window.UTF8String,AxsCacheKeeperDiagnoseCapacityMinutes);
+                        fprintf(stderr,"请等本轮 %s/%s/%s 出现，再发同目录的 report.json。\n",
+                            folder.stringByDeletingLastPathComponent.lastPathComponent.UTF8String,folder.lastPathComponent.UTF8String,marker.lastPathComponent.UTF8String);
+                    }
                     if(isStarted && verifying && [message[@"observationTargets"] isKindOfClass:NSArray.class])
                         watchNotice=[message[@"observationTargets"] count]>0 || [message[@"readyTargets"] count]>0;
                     preparing|=isPreparing;complete=isStarted;
@@ -134,7 +145,7 @@ int main(int argc,char *argv[]) {
         if(verifyTool){
             NSString *tool=[NSString stringWithUTF8String:verifyTool];if(!tool)return 10;
             return axs_cachekeeper_diagnose_collect_with_preparation(base,jbroot(@"/var/mobile/Library/CacheKeeper"),
-                @[@"/var/mobile/Library/Logs/CrashReporter",@"/Library/Logs/CrashReporter"],seconds,1800,
+                @[@"/var/mobile/Library/Logs/CrashReporter",@"/Library/Logs/CrashReporter"],seconds,AxsCacheKeeperDiagnoseCapacityMinutes*60,
                 ^NSDictionary *(NSError **error){return axs_cachekeeper_diagnose_system_plan(error);},
                 ^NSDictionary *(NSString *directory){return axs_cachekeeper_verify_session(tool,directory,
                     @AXS_CACHEKEEPER_DIAGNOSE_SOURCE,@AXS_CACHEKEEPER_DIAGNOSE_VERSION,@"ios-system-hook",45);},ready);

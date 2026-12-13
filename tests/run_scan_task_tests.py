@@ -48,12 +48,21 @@ def main():
             ("denial", "if (!_boundRoot && (code==EPERM || code==EACCES) &&",
              "if (NO && !_boundRoot && (code==EPERM || code==EACCES) &&",
              "denied entry keeps cursor open for readable siblings"),
+            ("publish-home", 'if (![task.state isEqual:@"saveFailed"] && ![[self context:task.bundle] isEqual:task.context])',
+             'if (NO && ![task.state isEqual:@"saveFailed"] && ![[self context:task.bundle] isEqual:task.context])',
+             "home replaced during history read invalidates terminal sample"),
+            ("publish-cache", 'if (![self axs_cachekeeper_candidate_current:candidate])',
+             'if (NO && ![self axs_cachekeeper_candidate_current:candidate])',
+             "cache replaced during history read invalidates terminal sample"),
+            ("upgrade", "!self.installationProvider(task.bundle,task.installation)",
+             "(!self.installationProvider(task.bundle,task.installation) && NO)",
+             "upgrade during traversal invalidates terminal sample"),
             ("strict-fd", "if (!_boundRoot && (code==EPERM || code==EACCES) &&",
              "if ((code==EPERM || code==EACCES) &&",
              "bound FD samples fail on denied entries"),
         )
         for name, old, new, message in variants:
-            task_case = name in ("denial", "strict-fd")
+            task_case = name in ("denial", "strict-fd", "upgrade", "publish-home", "publish-cache")
             if product.count(old) != 1:
                 raise RuntimeError(f"RED mutation anchor changed: {name}")
             source = pathlib.Path(directory) / (name + ".m")

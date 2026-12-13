@@ -114,6 +114,41 @@
     XCTAssertFalse([detail(prior,changed) containsString:@"较上次"]);
     XCTAssertFalse([detail(current,current) containsString:@"较上次"]);
 }
+- (void)testForeignReceiptWithSameTokenDoesNotHideMatchingHistory {
+    [self.page scan];
+    [self axs_cachekeeper_receipt:@"saveFailed" error:@"本次未完成"];
+    NSMutableDictionary *saved=[[NSDictionary dictionaryWithContentsOfFile:[self.page file:@"scan.plist"]] mutableCopy];
+    saved[@"scanProgress"]=[self axs_cachekeeper_progress:@"cancelled"];saved[@"error"]=@"当前应用已停止";
+    XCTAssertTrue(([@{self.page.bundle:saved} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
+    saved[@"bundle"]=@"dev.local.another";saved[@"error"]=@"其他应用";
+    XCTAssertTrue([saved writeToFile:[self.page file:@"scan.plist"] atomically:YES]);
+    [self.page check];
+    XCTAssertNil(self.page.timer);
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_lastMessage,@"当前应用已停止");
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_scanSnapshot[@"bundle"],self.page.bundle);
+}
+- (void)testUpgradeKeepsPriorSizeReadOnlyUntilNewScan {
+    NSDictionary *old=@{@"version":@"1.0",@"build":@"1"},*new=@{@"version":@"1.0",@"build":@"2"};
+    NSDictionary *row=@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@1048576,@"complete":@YES};
+    NSMutableDictionary *receipt=[@{@"bundle":self.page.bundle,@"rows":@[row],@"scanRelease":old,
+        @"home":@"/same",@"complete":@YES,@"updated":NSDate.date} mutableCopy];
+    XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:[self.page file:@"snapshots.plist"] atomically:YES]));
+    AxsCacheKeeperScanFixture *page=[AxsCacheKeeperScanFixture new];page.axs_cachekeeper_folder=self.folder;
+    page.bundle=self.page.bundle;page.appName=self.page.appName;page.installedRelease=new;[page loadViewIfNeeded];
+    NSIndexPath *path=[NSIndexPath indexPathForRow:0 inSection:1];
+    UITableViewCell *cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"版本已变化"]);
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"1.00 MB"]);
+    XCTAssertNil(cell.accessoryView);
+    XCTAssertTrue(page.enableAllButton.enabled);
+    XCTAssertNil([page tableView:page.tableView contextMenuConfigurationForRowAtIndexPath:path point:CGPointZero]);
+    receipt[@"scanRelease"]=new;receipt[@"token"]=@"refreshed";page.token=receipt[@"token"];
+    XCTAssertTrue([receipt writeToFile:[page file:@"scan.plist"] atomically:YES]);[page check];
+    cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
+    XCTAssertFalse([cell.detailTextLabel.text containsString:@"版本已变化"]);
+    XCTAssertTrue([(UISwitch *)cell.accessoryView isEnabled]);
+    XCTAssertNil(page.axs_cachekeeper_lastMessage);
+}
 - (void)testDisabledAppKeepsHistoricalSummaryAndActionStatus {
     [self axs_cachekeeper_saveCleanupHistory];self.page.actionStatus=@"操作状态：配置已保存";
     NSData *before=[NSData dataWithContentsOfFile:[self.page file:@"appEnabled.plist"]];
@@ -219,6 +254,40 @@
     XCTAssertEqualObjects(before,[NSData dataWithContentsOfFile:[self.page file:@"appEnabled.plist"]]);
     XCTAssertEqualObjects(saved,[NSData dataWithContentsOfFile:file]);
     XCTAssertEqual(self.page.navigationController.topViewController,self.page);
+}
+- (void)testOneClickIgnoresHistoricalAndDiscoveredRowsAndKeepsExplicitExclusions {
+    XCTAssertTrue(self.page.enableAllButton.enabled);
+    XCTAssertEqual(self.page.cacheRows.count,0u);
+    [self.page axs_cachekeeper_enable_all];
+    NSString *settings=[self.page file:@"appEnabled.plist"],*directories=[self.page file:@"directories.plist"];
+    NSDictionary *initial=[NSDictionary dictionaryWithContentsOfFile:settings][self.page.bundle];
+    XCTAssertTrue(axs_cachekeeper_should_prevent(initial) && axs_cachekeeper_auto_discover(initial));
+    XCTAssertFalse(axs_cachekeeper_webkit_disk_cache_enabled(initial));
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:directories]);
+    NSString *report=[self.page file:[NSString stringWithFormat:@"Status/%@.auto.plist",self.page.bundle]];
+    XCTAssertTrue(([@{@"discoveredPaths":@[@"tmp"]} writeToFile:report atomically:YES]));
+    self.page.rows=@[@{@"path":@"Library/Caches",@"manageable":@YES}];
+    NSDictionary *disabled=@{@"enabled":@NO,@"excludedPaths":@[@"tmp"],@"webKitDiskCache":@YES};
+    XCTAssertTrue(([@{self.page.bundle:disabled} writeToFile:settings atomically:YES]));
+    [self.page axs_cachekeeper_reload];
+    NSUInteger discovered=[self.page.cacheRows indexOfObjectPassingTest:^BOOL(NSDictionary *row,NSUInteger index,BOOL *stop) {
+        (void)index;(void)stop;return [row[@"path"] isEqual:@"tmp"];
+    }];
+    XCTAssertNotEqual(discovered,NSNotFound);
+    if (discovered!=NSNotFound) {
+        NSIndexPath *path=[NSIndexPath indexPathForRow:discovered inSection:1];
+        UITableViewCell *historical=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+        XCTAssertTrue([historical.detailTextLabel.text containsString:@"上次自动发现"]);
+        XCTAssertNil(historical.accessoryView);
+        XCTAssertNil([self.page tableView:self.page.tableView contextMenuConfigurationForRowAtIndexPath:path point:CGPointZero]);
+    }
+    [self.page axs_cachekeeper_enable_all];
+    NSDictionary *saved=[NSDictionary dictionaryWithContentsOfFile:settings][self.page.bundle];
+    XCTAssertTrue(axs_cachekeeper_should_prevent(saved) && axs_cachekeeper_webkit_disk_cache_enabled(saved));
+    XCTAssertEqualObjects(saved[@"excludedPaths"],disabled[@"excludedPaths"]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:directories]);
+    XCTAssertTrue([self.page.actionStatus containsString:@"保留"]);
+    XCTAssertFalse([self.page.actionStatus containsString:@"个缓存目录"]);
 }
 - (void)testNormalConfigurationHasNoDevelopmentCollectionEntry {
     XCTAssertNil(self.page.navigationItem.leftBarButtonItem);

@@ -144,7 +144,7 @@ static inline NSString *axs_cachekeeper_presentation_scan_record(NSDictionary *r
     if ([state isEqual:@"cancelled"]) return @"上次检测已取消";
     if ([state isEqual:@"interrupted"]) return @"上次检测已中断";
     if ([state isEqual:@"saveFailed"]) return @"上次检测保存失败";
-    if ([state isEqual:@"identityChanged"]) return @"上次检测时目录已变化";
+    if ([state isEqual:@"identityChanged"]) return @"上次检测时应用或目录已变化";
     if (!state && !record[@"complete"]) return nil;
     if ((!state || [state isEqual:@"complete"]) && [record[@"complete"] isEqual:@YES] &&
         (!record[@"scanDiagnostics"] || [record[@"scanDiagnostics"][@"measurementComplete"] isEqual:@YES])) return @"上次检测完整";

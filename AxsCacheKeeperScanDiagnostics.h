@@ -5,6 +5,29 @@
 
 static const NSUInteger AxsCacheKeeperScanErrorLimit=16;
 
+// 安装快照仅在扫描队列中使用，历史只存两个公开版本字段。空字典表示无法核对版本。
+static inline NSDictionary *axs_cachekeeper_scan_release(id entry) {
+    if (![entry isKindOfClass:NSDictionary.class] ||
+        (entry[@"installationState"] && ![entry[@"installationState"] isEqual:@"verified"])) return @{};
+    for (NSString *key in @[@"version",@"build"]) {
+        NSString *part=entry[key];
+        if (![part isKindOfClass:NSString.class] || !part.length || part.length>128 ||
+            [part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound) return @{};
+    }
+    return @{@"version":entry[@"version"],@"build":entry[@"build"]};
+}
+static inline BOOL axs_cachekeeper_scan_same_release(NSDictionary *left,NSDictionary *right) {
+    NSDictionary *a=left[@"scanRelease"],*b=right[@"scanRelease"];
+    if (!a && !b) return YES; // 旧版历史内部仍可查看，不能与新版记录混算。
+    return a.count && [a isEqual:b];
+}
+static inline NSString *axs_cachekeeper_scan_release_note(NSDictionary *record,NSDictionary *app) {
+    if (!record.count || !app) return nil;
+    NSDictionary *current=axs_cachekeeper_scan_release(app);
+    if (!current.count || ![record[@"scanRelease"] count]) return @"历史检测版本未确认";
+    return [current isEqual:record[@"scanRelease"]] ? nil : @"应用版本已变化，需重新检测";
+}
+
 static inline NSDictionary *axs_cachekeeper_scan_progress_projection(id value) {
     if (![value isKindOfClass:NSDictionary.class] ||
         ![@[@"running",@"complete",@"partial",@"cancelled",@"superseded",@"interrupted",@"identityChanged",@"entryLimit",@"depthLimit",@"timeLimit",@"readError",@"saveFailed"] containsObject:value[@"state"] ?: NSNull.null]) return nil;

@@ -404,21 +404,33 @@ int main(int argc, const char *argv[]) {
             @{@"path":@"Group/group.example/Library/Caches",@"manageable":@YES},
             @{@"path":@"Library/Logs",@"manageable":@NO}];
         NSArray *enableAll=axs_cachekeeper_enableable_paths(detectedRows);
-        require([enableAll isEqual:@[@"Library/Caches",@"tmp"]], @"一键开启仅选择可管理父目录，拒绝共享和受保护目录");
+        require([enableAll isEqual:@[@"Library/Caches",@"tmp"]], @"显式批选仅包含可管理父目录，拒绝共享和受保护目录");
         NSString *preferences=[fixture stringByAppendingPathComponent:@"preferences"];
         require([fm createDirectoryAtPath:preferences withIntermediateDirectories:YES attributes:nil error:nil], @"创建配置测试目录");
         NSString *statesPath=[preferences stringByAppendingPathComponent:@"appEnabled.plist"];
         NSString *directoriesPath=[preferences stringByAppendingPathComponent:@"directories.plist"];
+        NSDictionary *firstSelection=nil,*firstStates=nil;
+        require(!axs_cachekeeper_one_click(preferences,bundle) && ![fm fileExistsAtPath:directoriesPath] &&
+            axs_cachekeeper_cleanup_inputs(directoriesPath,statesPath,bundle,&firstSelection,&firstStates) && !firstSelection &&
+            axs_cachekeeper_should_prevent(firstStates[bundle]) && axs_cachekeeper_auto_discover(firstStates[bundle]), @"首次一键可通过清理前配置复核，无需已有配置或检测记录");
+        NSError *firstError=nil;
+        NSArray *firstFound=axs_cachekeeper_discover_cache_roots([NSURL fileURLWithPath:home],&firstError);
+        NSArray *firstPaths=axs_cachekeeper_effective_paths(firstSelection[bundle],firstStates[bundle],firstFound);
+        require(!firstError && [firstPaths containsObject:@"tmp"] && ![firstPaths containsObject:@"Library/Application Support"],
+            @"首次一键由真实容器发现目录，不借用历史路径");
+        NSData *firstSaved=[NSData dataWithContentsOfFile:statesPath];
+        require([@{bundle:@42} writeToFile:directoriesPath atomically:YES] && axs_cachekeeper_one_click(preferences,@"first.other")!=nil &&
+            [[NSData dataWithContentsOfFile:statesPath] isEqual:firstSaved], @"目录配置损坏时一键不创建其他应用状态");
         NSDictionary *otherState=@{@"enabled":@NO,@"mode":@"auto",@"urlCache":@NO};
         require([@{bundle:@{@"enabled":@NO,@"mode":@"clean",@"urlCache":@YES},@"com.tencent.xin":otherState} writeToFile:statesPath atomically:YES], @"建立已有模式与特殊 APP 配置");
         require([@{@"com.tencent.xin":@[@"Library/Caches"]} writeToFile:directoriesPath atomically:YES], @"建立其他 APP 目录配置");
-        require(!axs_cachekeeper_update_selection(preferences,bundle,enableAll,YES), @"一键开启保存成功");
+        require(!axs_cachekeeper_update_selection(preferences,bundle,enableAll,YES), @"显式批选保存成功");
         NSDictionary *savedStates=[NSDictionary dictionaryWithContentsOfFile:statesPath];
         NSDictionary *savedDirectories=[NSDictionary dictionaryWithContentsOfFile:directoriesPath];
-        require(axs_cachekeeper_app_enabled(savedStates[bundle]) && [savedDirectories[bundle] isEqual:enableAll], @"一键开启同时打开本 APP 总开关与所选目录");
+        require(axs_cachekeeper_app_enabled(savedStates[bundle]) && [savedDirectories[bundle] isEqual:enableAll], @"显式批选同时打开本 APP 总开关与所选目录");
         require([savedStates[bundle][@"mode"] isEqual:@"clean"] && [savedStates[bundle][@"urlCache"] boolValue] &&
             [savedStates[@"com.tencent.xin"] isEqual:otherState], @"保留当前模式、网络选项和其他 APP 状态");
-        require(!axs_cachekeeper_one_click(preferences,bundle,detectedRows), @"一键配置自动管理");
+        require(!axs_cachekeeper_one_click(preferences,bundle), @"一键配置自动管理");
         savedStates=[NSDictionary dictionaryWithContentsOfFile:statesPath];
         require([savedStates[bundle][@"mode"] isEqual:@"auto"] && axs_cachekeeper_should_prevent(savedStates[bundle]) &&
             axs_cachekeeper_auto_discover(savedStates[bundle]), @"一键开启自动模式、网络限制和新增缓存发现");
@@ -459,6 +471,14 @@ int main(int argc, const char *argv[]) {
         require(knownRows.count==2 && axs_cachekeeper_manageable_rows(knownRows).count==2, @"已发现但手动排除的目录仍可显示并重新开启");
         require(axs_cachekeeper_can_clean(@{},@{bundle:automaticState},bundle) &&
             !axs_cachekeeper_can_clean(@{},@{bundle:axs_cachekeeper_app_state(automaticState,NO)},bundle), @"自动发现为唯一来源时允许快捷请求，关闭总开关仍拒绝");
+        NSData *manualBefore=[NSData dataWithContentsOfFile:directoriesPath];
+        require(!axs_cachekeeper_one_click(preferences,bundle) && !axs_cachekeeper_one_click(preferences,@"first.use"), @"无检测记录也能一键开启");
+        NSDictionary *activated=[NSDictionary dictionaryWithContentsOfFile:statesPath];
+        require(axs_cachekeeper_should_prevent(activated[@"first.use"]) && axs_cachekeeper_auto_discover(activated[@"first.use"]) &&
+            !axs_cachekeeper_webkit_disk_cache_enabled(activated[@"first.use"]) && [activated[@"com.tencent.xin"] isEqual:otherState] &&
+            [[NSData dataWithContentsOfFile:directoriesPath] isEqual:manualBefore], @"一键只保存用户预设，不重写目录或其他应用");
+        require([activated[bundle][@"excludedPaths"] containsObject:@"Library/Caches"] &&
+            [axs_cachekeeper_effective_paths(@[@"tmp"],activated[bundle],discovered) isEqual:@[@"tmp"]], @"一键保留已明确关闭的目录");
         NSDictionary *excludeChild=@{@"enabled":@YES,@"autoDiscover":@YES,@"excludedPaths":@[@"Library/Caches/video"]};
         require([axs_cachekeeper_effective_paths(@[@"Library/Caches"],excludeChild,@[@"Library/Caches"]) isEqual:@[@"Library/Caches"]], @"排除子目录时父根保留，文件级排除裁剪子树（任务 6：不丢合法同级范围）");
         require(![axs_cachekeeper_effective_paths(@[@"Library/Caches/video"],excludeChild,@[]) count], @"排除子树本身仍被移除");
@@ -484,6 +504,8 @@ int main(int argc, const char *argv[]) {
         require(axs_cachekeeper_update_selection(preferences,bundle,@[@"Documents"],YES)!=nil &&
             [[NSData dataWithContentsOfFile:directoriesPath] isEqual:beforeInvalid], @"非法目录不改变现有配置");
         require([@"broken state" writeToFile:statesPath atomically:YES encoding:NSUTF8StringEncoding error:nil], @"损坏状态夹具");
+        require(axs_cachekeeper_one_click(preferences,bundle)!=nil &&
+            [[NSString stringWithContentsOfFile:statesPath encoding:NSUTF8StringEncoding error:nil] isEqual:@"broken state"],@"一键不覆盖损坏配置");
         require(axs_cachekeeper_update_selection(preferences,bundle,enableAll,YES)!=nil &&
             [[NSData dataWithContentsOfFile:directoriesPath] isEqual:beforeInvalid], @"损坏配置时不写入部分选择");
 

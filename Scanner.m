@@ -53,6 +53,13 @@ void CKScanRequests(void) {
             NSMutableDictionary *context=[@{@"groups":axs_cachekeeper_valid_group_homes(SRead(app,@"groupContainerURLs")),@"homeWasRejected":@(!home && provided!=nil)} mutableCopy];
             if(home) context[@"home"]=home;return context;
         } writer:nil];
+        service.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *previous) {
+            id app=AxsCacheKeeperAppProxy(bundle);
+            NSURL *url=SRead(app,@"bundleURL");NSString *version=SRead(app,@"shortVersionString");
+            if (previous) return axs_cachekeeper_validate_installation_snapshot_with_context(previous,url,version,
+                AxsCacheKeeperInstallationContextRegistryBundle,nil) ? previous : nil;
+            return axs_cachekeeper_installation_snapshot_with_context(url,bundle,version,AxsCacheKeeperInstallationContextRegistryBundle,nil);
+        };
         service.acceptedRequest=^(NSString *bundle,BOOL diagnostic) {
             // Preserve the existing explicit scan's next-cleanup preflight, once per
             // accepted request. Diagnostic-only requests remain strictly read-only.

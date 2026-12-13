@@ -62,7 +62,7 @@ static inline NSArray<NSDictionary *> *axs_cachekeeper_display_rows(NSArray *row
 }
 
 // 只更新当前 APP；自动发现的实时结果由引擎计算，不回写用户选择。
-static inline NSString *axs_cachekeeper_save_selection(NSString *folder, NSString *bundle, NSArray *changes, BOOL enable, BOOL oneClick) {
+static inline NSString *axs_cachekeeper_update_selection(NSString *folder, NSString *bundle, NSArray *changes, BOOL enable) {
     if (!axs_cachekeeper_bundle_id(bundle) || ![changes isKindOfClass:NSArray.class] || !changes.count) return @"没有可开启的缓存目录。";
     for (id path in changes) if (!axs_cachekeeper_cache_path(path)) return @"选择包含只读或受保护目录，未应用。";
     NSString *directoryFile=[folder stringByAppendingPathComponent:@"directories.plist"];
@@ -88,7 +88,6 @@ static inline NSString *axs_cachekeeper_save_selection(NSString *folder, NSStrin
         }
     } else [exclusions addObjectsFromArray:changes];
     state[@"excludedPaths"]=axs_cachekeeper_parent_paths(exclusions);
-    if (oneClick) { state[@"mode"]=@"auto";state[@"urlCache"]=@YES;state[@"autoDiscover"]=@YES; }
     directories[bundle]=axs_cachekeeper_cache_paths(paths);
     if (![directories writeToFile:directoryFile atomically:YES]) return @"目录选择保存失败。";
     states[bundle]=state;
@@ -102,11 +101,19 @@ static inline NSString *axs_cachekeeper_save_selection(NSString *folder, NSStrin
         return @"保存后回读不一致，请检查配置访问；未确认设置已应用。";
     return nil;
 }
-static inline NSString *axs_cachekeeper_update_selection(NSString *folder, NSString *bundle, NSArray *changes, BOOL enable) {
-    return axs_cachekeeper_save_selection(folder,bundle,changes,enable,NO);
-}
-static inline NSString *axs_cachekeeper_one_click(NSString *folder, NSString *bundle, NSArray *rows) {
-    return axs_cachekeeper_save_selection(folder,bundle,axs_cachekeeper_enableable_paths(rows),YES,YES);
+// 检测快照与历史发现都可能来自旧安装。只写预设，实际范围由引擎在当前容器按排除项计算。
+static inline NSString *axs_cachekeeper_one_click(NSString *folder, NSString *bundle) {
+    if (!axs_cachekeeper_bundle_id(bundle)) return @"应用标识无效，未应用。";
+    NSString *stateFile=[folder stringByAppendingPathComponent:@"appEnabled.plist"];
+    NSMutableDictionary *states=axs_cachekeeper_edit_configuration(stateFile);
+    if (!states || !axs_cachekeeper_edit_configuration([folder stringByAppendingPathComponent:@"directories.plist"]))
+        return @"原配置不可读或目录记录损坏，已停止保存。";
+    NSMutableDictionary *state=axs_cachekeeper_app_state(states[bundle],YES);
+    state[@"mode"]=@"auto";state[@"urlCache"]=@YES;state[@"autoDiscover"]=@YES;
+    states[bundle]=state;
+    if (![states writeToFile:stateFile atomically:YES]) return @"APP 设置保存失败。";
+    if (![axs_cachekeeper_read_input(stateFile,NULL)[bundle] isEqual:state]) return @"保存后回读不一致，未确认设置已应用。";
+    return nil;
 }
 // 日志目录定级（逐 APP、逐目录的用户判定，只写状态文件）：定级要求路径通过
 // axs_cachekeeper_log_path_valid；取消定级对已存路径无条件放行。永不由一键开启/自动发现调用。
@@ -130,7 +137,7 @@ static inline NSString *axs_cachekeeper_set_log_path(NSString *folder, NSString 
     return nil;
 }
 // 未知目录逐项保留（只写状态文件）：关 = 加入排除清单，退出时不做内容审查；开 = 移出清单，恢复自动审查。
-// 保留不走 save_selection（其只接受标准缓存路径），与定级开关同一写入规矩：回读验证。
+// 保留不走 update_selection（其只接受标准缓存路径），与定级开关同一写入规矩：回读验证。
 static inline NSString *axs_cachekeeper_set_excluded_path(NSString *folder, NSString *bundle, NSString *path, BOOL exclude) {
     if (!axs_cachekeeper_bundle_id(bundle) || !axs_cachekeeper_relative_path(path)) return @"目录路径无效，未应用。";
     if (exclude && !axs_cachekeeper_log_path_valid(path)) return @"该目录不属于可保留的用途未知目录，未应用。";

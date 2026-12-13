@@ -23,6 +23,7 @@ static inline NSDictionary *axs_cachekeeper_recent_scan_entry(id value) {
     if (![value isKindOfClass:NSDictionary.class] || ![value[@"updated"] isKindOfClass:NSDate.class] ||
         ![value[@"rows"] isKindOfClass:NSArray.class]) return nil;
     NSMutableDictionary *entry=[@{@"updated":value[@"updated"],@"rows":value[@"rows"]} mutableCopy];
+    if (value[@"scanRelease"]) entry[@"scanRelease"]=axs_cachekeeper_scan_release(value[@"scanRelease"]);
     if ([value[@"home"] isKindOfClass:NSString.class]) entry[@"home"]=value[@"home"];
     if ([value[@"groups"] isKindOfClass:NSDictionary.class] && [value[@"groups"] count]) entry[@"groups"]=value[@"groups"];
     if ([value[@"complete"] isEqual:@NO]) entry[@"complete"]=@NO;
@@ -45,6 +46,7 @@ static inline NSArray *axs_cachekeeper_recent_scans(NSDictionary *previous) {
     if ([previous[@"updated"] isKindOfClass:NSDate.class] && [previous[@"rows"] isKindOfClass:NSArray.class]) {
         NSMutableDictionary *current=[@{@"updated":previous[@"updated"],@"rows":previous[@"rows"]} mutableCopy];
         if ([previous[@"home"] isKindOfClass:NSString.class]) current[@"home"]=previous[@"home"];
+        if (previous[@"scanRelease"]) current[@"scanRelease"]=previous[@"scanRelease"];
         if (previous[@"groups"]) current[@"groups"]=previous[@"groups"];
         if ([previous[@"complete"] isEqual:@NO] && ![previous[@"scanDiagnostics"][@"measurementComplete"] isEqual:@NO]) current[@"complete"]=@NO;
         if (previous[@"scanDiagnostics"]) {current[@"scanDiagnosticsState"]=@"available";current[@"scanDiagnostics"]=previous[@"scanDiagnostics"];}
@@ -75,7 +77,7 @@ static inline NSArray<NSNumber *> *axs_cachekeeper_comparable_sizes(NSString *pa
             if (found) {found=nil;break;}
             found=row;
         }
-        if (![scan[@"home"] isEqual:current[@"home"]] ||
+        if (!axs_cachekeeper_scan_same_release(scan,current) || ![scan[@"home"] isEqual:current[@"home"]] ||
             (group && (![scan[@"groups"][group] length] || ![scan[@"groups"][group] isEqual:current[@"groups"][group]])) ||
             [scan[@"complete"] isEqual:@NO] || [scan[@"scanDiagnosticsState"] isEqual:@"invalid"] ||
             (scan[@"scanDiagnostics"] && ![scan[@"scanDiagnostics"][@"measurementComplete"] boolValue]) ||

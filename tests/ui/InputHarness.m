@@ -278,6 +278,7 @@ static NSDictionary *axs_cachekeeper_test_region_evidence(CKSettings *settings,U
 @interface CKScanPage : UITableViewController
 @property(nonatomic,copy) NSString *bundle;
 @property(nonatomic,copy) NSString *appName;
+@property(nonatomic,copy) NSDictionary *installedRelease;
 @end
 @implementation CKScanPage
 @end

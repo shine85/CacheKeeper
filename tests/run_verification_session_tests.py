@@ -295,13 +295,19 @@ def main():
         assert messages[1]['readyTargets'] == [], messages[1]
         assert '可以开始操作' not in launched.stderr and '请勿做功能验收' in launched.stderr
         report = Path(messages[1]['report'])
+        marker = Path(messages[1]['completionMarker'])
+        assert marker == report.with_name('完成.txt')
+        assert '后台观察 1 秒' in launched.stderr and '容量统计最多 30 分钟' in launched.stderr, launched.stderr
+        assert f'{reports.name}/{report.parent.name}/完成.txt' in launched.stderr and '同目录的 report.json' in launched.stderr
+        assert '无需重复运行' in launched.stderr and '采集已完成' not in launched.stderr
         current = json.loads(report.read_text())
         assert current['phase'] == 'observing' and current['processWindow']['samples'], current
         deadline = time.monotonic() + 20
-        while current['state'] == 'running' and time.monotonic() < deadline:
+        while (current['state'] == 'running' or not marker.is_file()) and time.monotonic() < deadline:
             time.sleep(.1)
             current = json.loads(report.read_text())
         assert current['state'] == 'partial' and current['phase'] == 'finished', current
+        assert marker.is_file() and 'partial' in marker.read_text(encoding='utf-8')
         assert current['networkVerification']['state'] == 'failed', current
         assert current['functionalAcceptanceAllowed'] is False, current
         assert current['stateTimeline']['collectionActiveThroughCapacity'] is True, current['stateTimeline']

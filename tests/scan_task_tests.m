@@ -79,9 +79,41 @@ static NSUInteger axs_cachekeeper_test_wait_batch(AxsCacheKeeperScanService *ser
     }
     return ticks;
 }
+// 只在任务已接受、计量结束且读完历史后换容器或目录，覆盖写入前的最后一次复核。
+static void axs_cachekeeper_test_publication_identity(NSString *base,BOOL swapHome) {
+    NSString *folder=[base stringByAppendingPathComponent:swapHome ? @"publish-home" : @"publish-cache"];
+    __block NSString *root=[folder stringByAppendingPathComponent:@"home"];
+    NSString *cache=[root stringByAppendingPathComponent:@"Library/Caches"];
+    axs_cachekeeper_test_directory(cache);axs_cachekeeper_test_file([cache stringByAppendingPathComponent:@"item"],53);
+    NSString *replacement=[folder stringByAppendingPathComponent:@"replacement"];
+    axs_cachekeeper_test_directory([replacement stringByAppendingPathComponent:@"Library/Caches"]);
+    axs_cachekeeper_test_check([@{} writeToFile:[folder stringByAppendingPathComponent:@"snapshots.plist"] atomically:YES],"initial publication history");
+    AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *bundle){
+        (void)bundle;return @{@"home":[NSURL fileURLWithPath:root],@"groups":@{}};
+    } writer:nil];
+    __block BOOL accepted=NO,changed=NO;
+    service.acceptedRequest=^(NSString *bundle,BOOL diagnostic){(void)bundle;(void)diagnostic;accepted=YES;};
+    service.axs_cachekeeper_didReadHistory=^{
+        if (!accepted || changed) return;
+        changed=YES;
+        if (swapHome) root=replacement;
+        else {
+            axs_cachekeeper_test_check([NSFileManager.defaultManager moveItemAtPath:cache toPath:[folder stringByAppendingPathComponent:@"prior"] error:NULL],"retain original cache directory");
+            axs_cachekeeper_test_directory(cache);
+        }
+    };
+    axs_cachekeeper_test_request(folder,@"publish",@"publish.app",NO);[service tick];
+    NSDictionary *record=axs_cachekeeper_test_read(folder,@"scan.plist");
+    axs_cachekeeper_test_check(changed && [record[@"scanProgress"][@"rootsCompleted"] unsignedIntegerValue]==1 &&
+        [record isEqual:axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"publish.app"]],"publication change follows traversal and reaches both receipts");
+    axs_cachekeeper_test_check([record[@"scanProgress"][@"state"] isEqual:@"identityChanged"] && [record[@"complete"] isEqual:@NO] &&
+        [record[@"scanDiagnostics"][@"measurementComplete"] isEqual:@NO],swapHome ? "home replaced during history read invalidates terminal sample" : "cache replaced during history read invalidates terminal sample");
+}
 int main(int argc, const char **argv) { @autoreleasepool {
     axs_cachekeeper_test_check(argc==2,"fixture argument");NSString *base=[NSString stringWithUTF8String:argv[1]];
     axs_cachekeeper_test_denied_entry(base);
+    axs_cachekeeper_test_publication_identity(base,YES);
+    axs_cachekeeper_test_publication_identity(base,NO);
     NSString *tree=[base stringByAppendingPathComponent:@"tree"];axs_cachekeeper_test_directory(tree);
     unsigned long long expected=0;
     for (NSUInteger i=0;i<60;i++) {NSString *sub=[tree stringByAppendingPathComponent:[NSString stringWithFormat:@"d%lu",(unsigned long)i]];axs_cachekeeper_test_directory(sub);
@@ -143,6 +175,39 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSString *small=[base stringByAppendingPathComponent:@"small"];axs_cachekeeper_test_directory([small stringByAppendingPathComponent:@"Library/Caches"]);axs_cachekeeper_test_file([small stringByAppendingPathComponent:@"Library/Caches/x"],5);
     __block NSString *resolved=home;
     NSDictionary *(^resolver)(NSString *)=^NSDictionary *(NSString *bundle){return @{@"home":[NSURL fileURLWithPath:[bundle isEqual:@"small.app"] ? small : resolved],@"groups":@{}};};
+    // 未开启管理也能检测。安装只在开始和终态核一次，内部指纹不能进入 plist。
+    axs_cachekeeper_test_check(!axs_cachekeeper_record_valid(@{@"scanRelease":@{@"version":@"1",@"build":@"2",@"fingerprint":@"private"}},0) &&
+        !axs_cachekeeper_record_valid(@{@"scanRelease":@{@"version":@"1"}},0) &&
+        !axs_cachekeeper_record_valid(@{@"scanRelease":@[@"1",@"2"]},0) &&
+        axs_cachekeeper_record_valid(@{@"scanRelease":@{}},0),"saved scan release accepts only version and build or explicit unknown");
+    NSString *upgrade=[base stringByAppendingPathComponent:@"upgrade"];axs_cachekeeper_test_directory(upgrade);
+    __block NSDictionary *installed=@{@"version":@"1.0",@"build":@"11",@"installationState":@"verified",@"fingerprint":@"private-id"};
+    AxsCacheKeeperScanService *checkRelease=[[AxsCacheKeeperScanService alloc] initWithFolder:upgrade resolver:resolver writer:nil];
+    __block NSUInteger checks=0;
+    checkRelease.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *previous) {
+        (void)bundle;checks++;return !previous || previous==installed ? installed : nil;
+    };
+    axs_cachekeeper_test_request(upgrade,@"before",@"small.app",NO);[checkRelease tick];
+    NSDictionary *beforeRelease=axs_cachekeeper_test_read(upgrade,@"scan.plist");
+    axs_cachekeeper_test_check(checks==2 && [beforeRelease[@"scanRelease"] isEqual:@{@"version":@"1.0",@"build":@"11"}] &&
+        [[beforeRelease[@"recentScans"] lastObject][@"scanRelease"] isEqual:beforeRelease[@"scanRelease"]] &&
+        ![beforeRelease.description containsString:@"private-id"],"disabled scan binds public release only");
+    axs_cachekeeper_test_request(upgrade,@"updating",@"large.app",NO);[checkRelease tick];
+    installed=@{@"version":@"1.0",@"build":@"12",@"installationState":@"verified"};
+    NSTimeInterval upgradeDeadline=NSProcessInfo.processInfo.systemUptime+10;
+    while (NSProcessInfo.processInfo.systemUptime<upgradeDeadline && [checkRelease tick]) {}
+    NSDictionary *interrupted=axs_cachekeeper_test_read(upgrade,@"scan.plist");
+    axs_cachekeeper_test_check(checks==4 && [interrupted[@"scanProgress"][@"state"] isEqual:@"identityChanged"] &&
+        [interrupted[@"complete"] isEqual:@NO],"upgrade during traversal invalidates terminal sample");
+    axs_cachekeeper_test_request(upgrade,@"after",@"small.app",NO);[checkRelease tick];
+    NSDictionary *afterRelease=axs_cachekeeper_test_read(upgrade,@"snapshots.plist")[@"small.app"];
+    axs_cachekeeper_test_check([afterRelease[@"scanRelease"][@"build"] isEqual:@"12"] && ![afterRelease[@"previousRows"] count] &&
+        [afterRelease[@"recentScans"] count]==2,"upgraded build keeps history without borrowing old rows");
+    installed=nil;
+    axs_cachekeeper_test_request(upgrade,@"unknown",@"small.app",NO);[checkRelease tick];
+    NSDictionary *unbound=axs_cachekeeper_test_read(upgrade,@"scan.plist");
+    axs_cachekeeper_test_check([unbound[@"scanRelease"] isEqual:@{}] && [unbound[@"complete"] isEqual:@YES] &&
+        ![unbound[@"previousRows"] count],"unknown version retains independent capacity only");
     NSString *folder=[base stringByAppendingPathComponent:@"service"];axs_cachekeeper_test_directory(folder);
     AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];
     __block NSUInteger accepted=0;service.acceptedRequest=^(NSString *bundle,BOOL diagnostic){(void)bundle;if(!diagnostic) accepted++;};
@@ -153,6 +218,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     axs_cachekeeper_test_request(folder,@"two",@"large.app",NO);[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"token"] isEqual:@"two"],"replacement request never publishes old generation");
     axs_cachekeeper_test_request(folder,@"two",@"large.app",YES);[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"scanProgress"][@"state"] isEqual:@"cancelled"],"cancel request publishes explicit terminal");
     axs_cachekeeper_test_request(folder,@"identity",@"large.app",NO);[service tick];resolved=small;[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"scanProgress"][@"state"] isEqual:@"identityChanged"],"container replacement stops prior bytes");resolved=home;
+    axs_cachekeeper_test_request(folder,@"identity",@"small.app",NO);[service tick];
+    NSDictionary *sameToken=axs_cachekeeper_test_read(folder,@"scan.plist");
+    axs_cachekeeper_test_check([sameToken[@"bundle"] isEqual:@"small.app"] && [sameToken[@"complete"] boolValue],"same token in another app is a separate request");
+    service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];
+    axs_cachekeeper_test_request(folder,@"identity",@"large.app",NO);[service tick];
+    axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"bundle"] isEqual:@"large.app"],"recovery deduplicates by app and token");
     axs_cachekeeper_test_request(folder,@"restart",@"large.app",NO);[service tick];service=nil;
     service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"scanProgress"][@"state"] isEqual:@"interrupted"],"restart invalidates persisted running cursor");
     __block BOOL failHistory=YES;

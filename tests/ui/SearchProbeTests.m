@@ -1274,16 +1274,18 @@
     [self waitForExpectations:@[visible] timeout:10];
     XCTAssertEqual(settings.navigationItem.rightBarButtonItems.count,1u);
     XCTAssertEqualObjects(settings.navigationItem.rightBarButtonItems.firstObject.title,@"检测全部");
-    NSDictionary *app=@{@"id":@"test.simplified.navigation",@"name":@"测试 APP"};
+    NSDictionary *app=@{@"id":@"test.simplified.navigation",@"name":@"测试 APP",@"version":@"1.0",@"build":@"2",@"installationState":@"verified"};
     [settings setValue:@[@{@"apps":@[app]}] forKey:@"sections"];
     UITableView *table=[settings valueForKey:@"table"];
-    [settings setValue:@{app[@"id"]:@{@"complete":@NO,@"scanDiagnostics":@{@"errors":@[@{@"reason":@"permissionDenied"}]}}} forKey:@"scanHistory"];
+    [settings setValue:@{app[@"id"]:@{@"complete":@NO,@"scanRelease":@{@"version":@"1.0",@"build":@"1"},@"scanDiagnostics":@{@"errors":@[@{@"reason":@"permissionDenied"}]}}} forKey:@"scanHistory"];
     [settings setValue:@{@"scanState":@"partial",@"total":@4,@"completed":@4,@"partialCount":@1} forKey:@"batchSnapshot"];
     [settings setValue:nil forKey:@"appsError"];
     [settings setValue:@{} forKey:@"sourceErrors"];
     UITableViewCell *cell=[(id<UITableViewDataSource>)settings tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
     UIListContentConfiguration *content=(UIListContentConfiguration *)cell.contentConfiguration;
     XCTAssertTrue([content.secondaryText containsString:@"权限不足"]);
+    XCTAssertTrue([content.secondaryText containsString:@"版本已变化"]);
+    XCTAssertFalse([(UISwitch *)cell.accessoryView isOn]);
     XCTAssertTrue([[(id<UITableViewDataSource>)settings tableView:table titleForFooterInSection:0] containsString:@"完整 3 个，部分 1 个"]);
     XCTestExpectation *pushed=[self expectationWithDescription:@"real app row opens details"];
     self.navigationFinished=pushed;self.expectedControllerClass=NSClassFromString(@"CKScanPage");
@@ -1291,6 +1293,7 @@
     [self waitForExpectations:@[pushed] timeout:10];
     XCTAssertEqualObjects([nav.topViewController valueForKey:@"bundle"],app[@"id"]);
     XCTAssertEqualObjects([nav.topViewController valueForKey:@"appName"],app[@"name"]);
+    XCTAssertEqualObjects(([nav.topViewController valueForKey:@"installedRelease"]),(@{@"version":@"1.0",@"build":@"2"}));
     XCTestExpectation *popped=[self expectationWithDescription:@"details return to ordinary root"];
     self.navigationFinished=popped;self.expectedControllerClass=CKSettings.class;
     [nav popViewControllerAnimated:YES];[self waitForExpectations:@[popped] timeout:10];

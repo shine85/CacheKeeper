@@ -9,6 +9,7 @@
 static inline BOOL axs_cachekeeper_record_valid(id value, NSUInteger depth) {
     if (depth>8 || ![value isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *record=value;
+    if (record[@"scanRelease"] && ![axs_cachekeeper_scan_release(record[@"scanRelease"]) isEqual:record[@"scanRelease"]]) return NO;
     if (record[@"allocationObservation"] && !axs_cachekeeper_allocation_projection(record[@"allocationObservation"])) return NO;
     if (record[@"scanProgress"] && (!axs_cachekeeper_scan_progress_projection(record[@"scanProgress"]) ||
         !record[@"scanDiagnostics"] || !record[@"complete"] || !record[@"updated"])) return NO;

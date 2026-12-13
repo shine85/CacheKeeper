@@ -17,6 +17,7 @@
 @interface CKScanPage : UITableViewController
 @property(nonatomic,copy) NSString *bundle;
 @property(nonatomic,copy) NSString *appName;
+@property(nonatomic,copy) NSDictionary *installedRelease;
 @property(nonatomic,strong) NSArray *rows;
 @property(nonatomic,strong) NSDictionary *axs_cachekeeper_scanSnapshot;
 @property(nonatomic,strong) NSDictionary *axs_cachekeeper_savedInjectionConditions;
@@ -51,17 +52,26 @@
     }
     return self.displayCache[name];
 }
+- (NSString *)axs_cachekeeper_snapshot_note {
+    if ([self.axs_cachekeeper_scanSnapshot[@"scanProgress"][@"state"] isEqual:@"identityChanged"]) return @"应用或目录已变化，需重新检测";
+    return axs_cachekeeper_scan_release_note(self.axs_cachekeeper_scanSnapshot,self.installedRelease);
+}
+- (NSString *)axs_cachekeeper_note_for_row:(NSDictionary *)row {
+    // 自动回执不含可复核的容器信息，不能据此改写用户选择或拼接绝对路径。
+    if ([row[@"automatic"] isEqual:@YES]) return @"上次自动发现，检测目录后可单独设置";
+    return [self axs_cachekeeper_snapshot_note];
+}
 - (void)axs_cachekeeper_reload {
     self.displayCache=nil;
     [self axs_cachekeeper_refresh_injection_conditions];
     NSDictionary *report=[self axs_cachekeeper_display:[@"Status/" stringByAppendingFormat:@"%@.auto.plist",self.bundle]];
-    NSArray *rows=axs_cachekeeper_display_rows(self.rows,report[@"discoveredPaths"]);
+    NSArray *rows=axs_cachekeeper_display_rows(self.rows,[self axs_cachekeeper_snapshot_note] ? nil : report[@"discoveredPaths"]);
     NSDictionary *directories=[self axs_cachekeeper_display:@"directories.plist"];
     NSDictionary *states=[self axs_cachekeeper_display:@"appEnabled.plist"];
     self.cacheRows=axs_cachekeeper_prioritized_rows(rows,directories[self.bundle],states[self.bundle]);
     self.otherRows=axs_cachekeeper_known_readonly_rows(rows);
     self.unknownRows=axs_cachekeeper_unknown_rows(rows);
-    self.enableAllButton.enabled=!self.timer && self.cacheRows.count>0;
+    self.enableAllButton.enabled=!self.timer;
     [self.tableView reloadData];
 }
 - (void)axs_cachekeeper_refresh_injection_conditions {
@@ -121,6 +131,9 @@
     self.timer=[NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer *timer){[weak check];}];
     [self axs_cachekeeper_reload];
 }
+- (BOOL)axs_cachekeeper_matches_request:(NSDictionary *)record {
+    return [record[@"token"] isEqual:self.token] && [record[@"bundle"] isEqual:self.bundle];
+}
 - (void)check {
     NSError *readError=nil;
     NSDictionary *result=axs_cachekeeper_read_records([self file:@"scan.plist"],&readError);
@@ -129,9 +142,13 @@
     // or if the dedicated receipt write failed but the history failure marker succeeded.
     NSDictionary *history=axs_cachekeeper_read_records([self file:@"snapshots.plist"],NULL);
     NSDictionary *saved=history[self.bundle];
-    if ([saved[@"token"] isEqual:self.token] &&
-        (![result[@"token"] isEqual:self.token] || [saved[@"scanProgress"][@"state"] isEqual:@"saveFailed"])) result=saved;
-    if ([result[@"token"] isEqual:self.token]) {
+    if ([self axs_cachekeeper_matches_request:saved] &&
+        (![self axs_cachekeeper_matches_request:result] || [saved[@"scanProgress"][@"state"] isEqual:@"saveFailed"])) result=saved;
+    if ([self axs_cachekeeper_matches_request:result]) {
+        // 详情页停留期间也可能升级。仅本次请求经终态复核后的版本可替换列表快照。
+        NSString *state=result[@"scanProgress"][@"state"];
+        if (([state isEqual:@"complete"] || [state isEqual:@"partial"]) && [result[@"scanRelease"] count])
+            self.installedRelease=result[@"scanRelease"];
         self.rows=axs_cachekeeper_parent_rows(result[@"rows"]);
         self.axs_cachekeeper_scanSnapshot=result;
         self.scanError=result[@"error"];
@@ -230,8 +247,9 @@
     return nil;
 }
 - (UIContextMenuConfiguration *)tableView:(UITableView *)table contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
-    NSString *relative=[self axs_cachekeeper_row_at:path][@"path"];
-    if (!relative) return nil;
+    NSDictionary *row=[self axs_cachekeeper_row_at:path];
+    NSString *relative=row[@"path"];
+    if (!relative || [self axs_cachekeeper_note_for_row:row]) return nil;
     NSString *displayPath=relative;
     NSDictionary *history=[self axs_cachekeeper_display:@"snapshots.plist"][self.bundle];
     NSString *home=history[@"home"];
@@ -242,7 +260,7 @@
         relative=[[parts subarrayWithRange:NSMakeRange(2,parts.count-2)] componentsJoinedByString:@"/"];
     }
     if (!axs_cachekeeper_relative_path(relative)) return nil;
-    if (!home.length) return nil;
+    if (!home.length || ![history isEqual:self.axs_cachekeeper_scanSnapshot]) return nil;
     NSString *fullPath=[home stringByAppendingPathComponent:relative];
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *suggested) {
         UIAction *open = [UIAction actionWithTitle:@"在 Filza 中打开目录" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *action) {
@@ -271,7 +289,7 @@
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (section==0) {
-        NSString *controls=@"一键开启 = 自动模式 + 标准 NSURLCache 限制 + 新增缓存自动发现。图片写入限制仅覆盖已适配的 SDWebImage 磁盘写入路径；网页缓存回收需单独开启。限制磁盘缓存可能增加流量和重复加载。";
+        NSString *controls=@"一键开启会启用自动模式、标准 NSURLCache 限制和自动发现，保留手动排除。无需先检测目录。图片写入限制仅覆盖已适配的 SDWebImage 磁盘写入路径；网页缓存回收需单独开启。限制磁盘缓存可能增加流量和重复加载。";
         if (![self.bundle isEqualToString:@"app.swiftgram.ios"]) return controls;
         return [controls stringByAppendingString:@"\n\n手动清理 Swiftgram 聊天媒体缓存：返回应用列表，长按 Swiftgram 并点「启动」。在 Swiftgram 13.0（319）中，进入「设置 → 数据与存储 → 存储用量（Storage Usage）」，选择要清理的媒体并确认。返回此页后可点「检测目录」刷新大小。"];
     }
@@ -293,6 +311,8 @@
         NSString *summaryText = axs_cachekeeper_summary(nil,report);
         if (!toggle.on) summaryText=[summaryText stringByAppendingString:@"\n未开启；打开总开关、单项开启或一键开启后才生效"];
         else if (!axs_cachekeeper_selected_paths(selected,states,self.bundle).count && !axs_cachekeeper_auto_discover(states[self.bundle])) summaryText=[summaryText stringByAppendingString:@"\n总开关已开启；未选择文件清理目录，网络缓存按独立选项执行"];
+        NSString *note=[self axs_cachekeeper_snapshot_note];
+        if (note) summaryText=[note stringByAppendingFormat:@"\n%@",summaryText];
         if (self.actionStatus.length) summaryText=[self.actionStatus stringByAppendingFormat:@"\n%@",summaryText];
         NSMutableAttributedString *summaryStyled = [[NSMutableAttributedString alloc] initWithString:summaryText];
         NSRange totalLine = [summaryText rangeOfString:@"累计清理 "];
@@ -433,10 +453,17 @@
     if (!row) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text=self.timer ? @"正在检测缓存目录…" : @"尚无可管理缓存目录";
-        cell.detailTextLabel.text=@"先使用一次目标 APP 并退出，再点“检测目录”；其他业务数据不会自动当成缓存";
+        cell.detailTextLabel.text=@"可以直接一键开启。使用目标 APP 后点“检测目录”查看大小。";
         cell.detailTextLabel.numberOfLines=0;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
     NSString *relative=row[@"path"];
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.textLabel.text=[relative isEqual:@"Library/Caches"]?@"Library/Caches · 标准缓存":relative;cell.textLabel.numberOfLines=0;cell.detailTextLabel.numberOfLines=0;
+    NSString *note=[self axs_cachekeeper_note_for_row:row];
+    if (note) {
+        cell.detailTextLabel.text=[NSString stringWithFormat:@"%@\n%@",note,axs_cachekeeper_presentation_snapshot(row,self.scanUpdated)];
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
+    }
     NSDictionary *config=[self axs_cachekeeper_display:@"directories.plist"];
     BOOL enabled=NO, partial=NO;
     NSDictionary *master=[self axs_cachekeeper_display:@"appEnabled.plist"];
@@ -447,8 +474,6 @@
     for (NSString *selected in effective) if ([selected hasPrefix:[relative stringByAppendingString:@"/"]]) partial=YES;
     NSDictionary *snapshot=self.axs_cachekeeper_scanSnapshot;
     NSArray<NSNumber *> *sizes=axs_cachekeeper_comparable_sizes(relative,snapshot[@"recentScans"],snapshot);
-    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    cell.textLabel.text=[relative isEqual:@"Library/Caches"]?@"Library/Caches · 标准缓存":relative;cell.textLabel.numberOfLines=0;cell.detailTextLabel.numberOfLines=0;
     BOOL masterOn=axs_cachekeeper_app_enabled(master[self.bundle]);
     BOOL manageable=axs_cachekeeper_row_manageable(row);
     BOOL judged=[axs_cachekeeper_log_paths(viewState) containsObject:relative];
@@ -516,9 +541,9 @@
 }
 - (void)axs_cachekeeper_enable_all {
     if (self.timer) return;
-    NSString *error=axs_cachekeeper_one_click(jbroot(@"/var/mobile/Library/CacheKeeper"),self.bundle,self.cacheRows);
+    NSString *error=axs_cachekeeper_one_click([self file:@"appEnabled.plist"].stringByDeletingLastPathComponent,self.bundle);
     if (error) [self message:error]; else axs_cachekeeper_notify_preferences();
-    self.actionStatus=error ?: [NSString stringWithFormat:@"已保存：%lu 个缓存目录 · 自动模式 · 网络限制开启 · 新缓存自动纳入",(unsigned long)axs_cachekeeper_enableable_paths(self.cacheRows).count];
+    self.actionStatus=error ?: @"已保存自动模式和标准 NSURLCache 限制。自动发现使用当前容器，保留手动排除。";
     [self axs_cachekeeper_reload];
 }
 - (void)axs_cachekeeper_save_mode:(NSString *)mode {
@@ -585,6 +610,7 @@
     [table deselectRowAtIndexPath:path animated:YES];
     if (path.section==0) return;
     NSDictionary *row=[self axs_cachekeeper_row_at:path];
+    if (row && [self axs_cachekeeper_note_for_row:row]) return;
     if (row) { [self.navigationController pushViewController:[[AxsCacheKeeperInspectionPage alloc] initWithBundle:self.bundle path:row[@"path"]] animated:YES];return; }
     if (path.section==2 && path.row==0) { self.showUnknownData=!self.showUnknownData;[self axs_cachekeeper_reload]; }
     if (path.section==3 && path.row==0) {
