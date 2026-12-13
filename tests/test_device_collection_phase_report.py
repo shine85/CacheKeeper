@@ -20,6 +20,61 @@ class PhaseTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix='phase-',dir=ROOT/'tmp');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
     def write(self,name,value):
         path=self.root/(name+'.json');path.write_text(json.dumps(value),encoding='utf-8');return path
+    def test_phone_cleanup_producers_use_new_terminal_rounds_only(self):
+        def row(key, when, version):
+            return dict(roundID=key, finishedAt=when, endReason=2, removed=3, bytes=40, coverageComplete=True,
+                        context=dict(state='recorded', packageVersion=version, mode='clean'))
+        def app(name, rounds, compact=False):
+            key='cleanupSummary' if compact else 'cleanupHistory'
+            schema='sourceSchemaVersion' if compact else 'schemaVersion'
+            history={schema:1,'rounds':rounds,'state':'recorded','capacity':16,'truncatedCount':0}
+            return dict(bundle=name, cleanup=dict(state='available',data={key:history,'updated':110,
+                        'cleanupContext':dict(packageVersion='0.7.2-300.1')}))
+        old=row('OLD_PRIVATE_ID',103,'0.7.2-300.1')
+        new=row('NEW_PRIVATE_ID',108,'0.7.2-272.1')
+        current=row('current',110,'0.7.2-300.1')
+        report=dict(toolVersion='0.7.2-300.1',phase='finished',state='partial',finishedAt=111,
+            savedBefore=dict(state='complete',capturedAt=100,apps=[app('example.one',[old]),app('example.two',[])]),
+            savedAfter=dict(state='complete',capturedAt=110,apps=[app('example.one',[old,new],True),app('example.two',[current,row('late',111,'0.7.2-300.1')])]))
+        def check():return phase._phone_summary(report,'a'*64,gurd_only=False)['cleanupProducers']
+        observed=check()
+        self.assertEqual(observed['versions'],{'0.7.2-272.1':1,'0.7.2-300.1':1})
+        self.assertEqual((observed['matchingRounds'],observed['differentRounds'],observed['appsWithNewRounds']),(1,1,2))
+        self.assertEqual((observed['comparedApps'],observed['uncomparedApps']),(2,0))
+        self.assertNotIn('PRIVATE_ID',json.dumps(observed))
+        self.assertNotIn('example.',json.dumps(observed))
+        for field,value in [('phase','observing'),('state','running'),('finishedAt',109)]:
+            with self.subTest(field=field):
+                self.assertEqual(phase._phone_cleanup_producers({**report,field:value})['state'],'unavailable')
+        for field,value in [('state','partial'),('omittedApps',1),('requestedApps',3)]:
+            with self.subTest(field=field):
+                snap={**report['savedAfter'],field:value}
+                self.assertEqual(phase._phone_cleanup_producers({**report,'savedAfter':snap})['state'],'unavailable')
+        for record in [{**new,'endReason':False},{**new,'endReason':7},{**new,'roundID':'bad id'},
+                       {**new,'releaseEvidence':{'state':'recording'}}]:
+            report['savedAfter']['apps'][0]=app('example.one',[record])
+            self.assertEqual(check()['uncomparedApps'],1)
+        report['savedAfter']['apps'][0]=app('example.one',[new],True)
+        report['savedAfter']['apps'][0]['cleanup']['data']['cleanupSummary']['earlierRoundsOmitted']=17
+        self.assertEqual(check()['uncomparedApps'],1)
+        for invalid in [False,None,'108',float('nan'),0]:
+            report['savedAfter']['apps'][0]=app('example.one',[row('invalid',invalid,'0.7.2-272.1')])
+            self.assertEqual(check()['uncomparedApps'],1)
+            self.assertEqual(check()['matchingRounds'],1)
+        report['savedAfter']['apps'][0]=app('example.one',[new,new])
+        self.assertEqual(check()['differentRounds'],0)
+        self.assertEqual(check()['uncomparedApps'],1)
+        report['savedAfter']['apps'][0]['cleanup']['data']={'latestCleanupRound':new}
+        self.assertEqual(check()['uncomparedApps'],1)
+        report['savedAfter']['apps'][0]=app('example.one',[row('bad',104,'PRIVATE_ID')])
+        self.assertEqual(check()['unknownVersionRounds'],1)
+        self.assertNotIn('PRIVATE_ID',json.dumps(check()))
+        report['savedBefore']['apps']=[app('example.one',[]),app('example.one',[])]
+        self.assertEqual(check()['state'],'unavailable')
+        report['savedBefore']['apps'].pop()
+        report['savedBefore']['capturedAt']=110
+        self.assertEqual(check()['state'],'unavailable')
+
     def test_phone_report_cli_reads_both_behaviors_from_one_file(self):
         from tests.test_gurd_operation_pair import report as gurd_fixture
         from tests.test_mihome_image_recovery import report as mihome_fixture

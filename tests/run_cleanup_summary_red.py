@@ -36,7 +36,7 @@ def main():
             if source.count(refresh) != 1:
                 raise ValueError("Ambiguous visible release timer control")
             source = source.replace(refresh, '')
-            checks = 'NSDictionary *notes=[self axs_cachekeeper_container_notes:snapshot current:containers];'
+            checks = 'NSDictionary *notes=[self axs_cachekeeper_container_notes:next current:containers];'
             if source.count(checks) != 1:
                 raise ValueError('Ambiguous ScanPage container comparison')
             source = source.replace(checks, '(void)containers;NSDictionary *notes=@{};')
@@ -66,6 +66,7 @@ def main():
             methods = {"testDisabledAppKeepsHistoricalSummaryAndActionStatus": "HISTORY_CONFIGURATION:",
                        "testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus": "HISTORY_CONFIGURATION:",
                        "testVisiblePageRechecksUpgradeWithoutNewScan": "VISIBLE_UPGRADE:",
+                       "testOpenPageAdoptsNewBatchAndRevokesPriorMenu": "BATCH_REFRESH:",
                        "testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged": "REPLACED_HOME:",
                        "testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable": "REPLACED_GROUP:",
                        "testSamePathGroupReplacementRevokesOnlySharedMenu": "SAME_PATH_GROUP:",

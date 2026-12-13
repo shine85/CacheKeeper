@@ -210,7 +210,9 @@ static NSDictionary *axs_cachekeeper_title_resource_claim(NSArray<NSDictionary *
     }
     NSString *footer=[NSString stringWithFormat:@"当前 %lu 个应用 · 点击查看详情\n仅对已开启的应用执行缓存控制。", (unsigned long)shown];
     NSString *batch=axs_cachekeeper_presentation_batch(self.batchSnapshot);
-    return batch ? [batch stringByAppendingFormat:@"\n%@",footer] : footer;
+    if (!batch) return footer;
+    NSString *panel=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
+    return [NSString stringWithFormat:@"%@\n上次响应 · %@\n%@",batch,axs_cachekeeper_presentation_service(self.batchSnapshot,panel),footer];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *app = self.sections[path.section][@"apps"][path.row];

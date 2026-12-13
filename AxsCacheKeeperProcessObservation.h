@@ -25,4 +25,8 @@
 // 执行活动和用户重检共用修订号；同实例再次活动也使旧静默/未知登记失效。
 + (NSUInteger)revisionForBundle:(NSString *)bundle;
 + (void)requestRecheckForBundle:(NSString *)bundle;
+// 快捷清理只消费本次发现对应的请求，旧轮结束不能撤销之后的点击。
++ (void)axs_cachekeeper_request_manual_cleanup:(NSString *)bundle;
++ (NSUInteger)axs_cachekeeper_pending_manual_cleanup:(NSString *)bundle;
++ (void)axs_cachekeeper_finish_manual_discovery:(NSString *)bundle request:(NSUInteger)request;
 @end

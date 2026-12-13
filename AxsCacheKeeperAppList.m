@@ -51,8 +51,7 @@ static BOOL axs_cachekeeper_source_schema(id value, NSString *name) {
         errors[name]=@"来源不是普通文件";
         return self.values[name] ?: empty;
     }
-    NSArray *stamp=@[@(info.st_dev),@(info.st_ino),@(info.st_size),
-        @(info.st_mtimespec.tv_sec),@(info.st_mtimespec.tv_nsec),@(info.st_ctimespec.tv_sec),@(info.st_ctimespec.tv_nsec)];
+    NSArray *stamp=axs_cachekeeper_record_stamp(&info);
     if ([stamp isEqual:self.stamps[name]]) return self.values[name] ?: empty;
     NSError *error=nil;
     id value=[AxsCacheKeeperAppList axs_cachekeeper_read_source_at_path:path name:name error:&error];

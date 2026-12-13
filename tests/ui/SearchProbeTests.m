@@ -1278,7 +1278,7 @@
     [settings setValue:@[@{@"apps":@[app]}] forKey:@"sections"];
     UITableView *table=[settings valueForKey:@"table"];
     [settings setValue:@{app[@"id"]:@{@"complete":@NO,@"scanRelease":@{@"version":@"1.0",@"build":@"1"},@"scanDiagnostics":@{@"errors":@[@{@"reason":@"permissionDenied"}]}}} forKey:@"scanHistory"];
-    [settings setValue:@{@"scanState":@"partial",@"total":@4,@"completed":@4,@"partialCount":@1} forKey:@"batchSnapshot"];
+    [settings setValue:@{@"scanState":@"partial",@"total":@4,@"completed":@4,@"partialCount":@1,@"scanServiceVersion":@"0.7.2-272.1"} forKey:@"batchSnapshot"];
     [settings setValue:nil forKey:@"appsError"];
     [settings setValue:@{} forKey:@"sourceErrors"];
     UITableViewCell *cell=[(id<UITableViewDataSource>)settings tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
@@ -1287,6 +1287,7 @@
     XCTAssertTrue([content.secondaryText containsString:@"版本已变化"]);
     XCTAssertFalse([(UISwitch *)cell.accessoryView isOn]);
     XCTAssertTrue([[(id<UITableViewDataSource>)settings tableView:table titleForFooterInSection:0] containsString:@"完整 3 个，部分 1 个"]);
+    XCTAssertTrue([[(id<UITableViewDataSource>)settings tableView:table titleForFooterInSection:0] containsString:@"0.7.2-272.1"]);
     UITableViewCell *(^appCell)(void)=^UITableViewCell *{
         return [(id<UITableViewDataSource>)settings tableView:table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
     };

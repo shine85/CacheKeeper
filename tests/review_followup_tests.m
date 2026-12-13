@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "../AxsCacheKeeperPolicy.h"
+#import "../AxsCacheKeeperDirectories.h"
 #import "../AxsCacheKeeperRecords.h"
 #import "../AxsCacheKeeperCleanupRules.h"
 #import "../AxsCacheKeeperSweep.h"
@@ -22,6 +23,11 @@ static NSString *ckdir(NSString *parent,NSString *relative) {
 static void ckput(NSString *path,NSString *contents) {
     ckcheck([contents writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil],@"写入夹具文件");
 }
+static NSArray<NSString *> *ckfailedDiscovery(NSURL *home,NSError **error) {
+    (void)home;
+    *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:EACCES userInfo:nil];
+    return @[];
+}
 static void ckfinish(AxsCacheKeeperSweep *sweep) {
     for (NSUInteger n=0;n<10000 && !sweep.complete && !sweep.cancelled;n++) [sweep advance:8 shouldContinue:^BOOL {return YES;}];
     ckcheck(sweep.complete && !sweep.cancelled,@"清理范围应完成");
@@ -41,6 +47,55 @@ void axs_cachekeeper_run_review_followup_tests(NSString *fixture) {
         return [[AxsCacheKeeperSweep alloc] initWithRoot:root bundle:bundle version:version containerPath:home state:state clock:^NSTimeInterval {return future;}];
     };
     [AxsCacheKeeperCleanupRules removeAllRulesForTesting];
+
+    // 预检后原路径被重建，旧轮不得进入新容器。重新发现后才能处理新文件。
+    NSString *live=ckdir(fixture,@"container-reuse"),*retired=[fixture stringByAppendingPathComponent:@"retired-container"];
+    NSString *cache=ckdir(live,@"Library/Caches"),*file=[cache stringByAppendingPathComponent:@"sample.dat"];
+    NSDictionary *scope=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:live];
+    ckput(file,@"before");ckput([live stringByAppendingPathComponent:@"keep"],@"necessary");
+    ckcheck(scope && [scope isEqual:[AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:live]] &&
+        ![AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:file],@"容器内容变化不换代，普通文件不能成为数据容器");
+    NSDictionary *rootsBefore=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:nil scope:scope revision:0 manual:NO now:100 reader:axs_cachekeeper_discover_cache_roots];
+    NSDictionary *candidatesBefore=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:nil scope:scope revision:0 manual:NO now:100 reader:axs_cachekeeper_purge_candidates];
+    ckdir(live,@"tmp");ckdir(live,@"Library/NewResource");
+    ckcheck([rootsBefore[@"paths"] isEqual:@[@"Library/Caches"]] &&
+        [AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:rootsBefore scope:scope revision:0 manual:NO now:129.99 reader:axs_cachekeeper_discover_cache_roots]==rootsBefore,@"同一代 30 秒内复用发现结果");
+    NSDictionary *afterExit=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:rootsBefore scope:scope revision:1 manual:NO now:101 reader:axs_cachekeeper_discover_cache_roots];
+    NSDictionary *manualCandidates=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:candidatesBefore scope:scope revision:0 manual:YES now:101 reader:axs_cachekeeper_purge_candidates];
+    ckcheck([afterExit[@"paths"] containsObject:@"tmp"] && [manualCandidates[@"paths"] containsObject:@"Library/NewResource"],@"执行代次变化和手动重查立即发现新目录");
+    for (NSNumber *timestamp in @[@99,@130]) {
+        NSDictionary *expired=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:rootsBefore scope:scope revision:0 manual:NO now:timestamp.doubleValue reader:axs_cachekeeper_discover_cache_roots];
+        ckcheck([expired[@"paths"] containsObject:@"tmp"],@"时钟回退或满 30 秒必须重查");
+    }
+    NSDictionary *readFailed=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:afterExit scope:scope revision:2 manual:NO now:102 reader:ckfailedDiscovery];
+    ckcheck([readFailed[@"paths"] isEqual:afterExit[@"paths"]] && [readFailed[@"error"] length],@"同一容器发现失败保留已知范围和错误");
+    AxsCacheKeeperCleanupJob *(^makeJob)(void)=^{
+        AxsCacheKeeperSweep *item=[[AxsCacheKeeperSweep alloc] initWithRoot:cache bundle:bundle version:@"1" containerPath:live state:@{} clock:^NSTimeInterval{return future;}];
+        return [[AxsCacheKeeperCleanupJob alloc] initWithSweeps:@[item] signature:@"unchanged" instance:@"" clock:^NSTimeInterval{return 100;}];
+    };
+    AxsCacheKeeperCleanupJob *containerJob=makeJob();
+    __block NSError *gateError=nil;
+    BOOL (^matches)(void)=^BOOL{return [AxsCacheKeeperCleanupSchedule axs_cachekeeper_validate_scope:scope home:live error:&gateError];};
+    for (NSUInteger i=0;i<100 && containerJob.phase==AxsCacheKeeperCleanupPhaseChecking;i++) [containerJob advanceCycleWithPerRootLimit:8 gate:matches];
+    ckcheck(containerJob.phase==AxsCacheKeeperCleanupPhaseReady && !containerJob.removed,@"原容器预检后尚未删除");
+    ckcheck([fm moveItemAtPath:live toPath:retired error:NULL] && ![AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:live],@"容器缺失不能继续旧任务");
+    ckdir(live,@"Library/Caches");ckput(file,@"after");
+    NSString *required=[ckdir(live,@"Documents") stringByAppendingPathComponent:@"draft"];
+    ckput(required,@"keep");
+    NSDictionary *replacement=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:live];
+    ckcheck(replacement && !matches(),@"同路径物理替换必须使旧范围失效");
+    [containerJob advanceCycleWithPerRootLimit:8 gate:matches];
+    ckcheck(containerJob.endReason==AxsCacheKeeperCleanupEndReasonCancelled && !containerJob.removed && [fm fileExistsAtPath:file] &&
+        [fm fileExistsAtPath:[retired stringByAppendingPathComponent:@"Library/Caches/sample.dat"]],@"旧轮停止且两个容器均保留");
+    ckcheck(gateError.localizedDescription.length>0,@"生产分片校验必须返回容器换代原因");
+    NSDictionary *newRoots=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:afterExit scope:replacement revision:1 manual:NO now:102 reader:axs_cachekeeper_discover_cache_roots];
+    NSDictionary *failedNew=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:afterExit scope:replacement revision:1 manual:NO now:102 reader:ckfailedDiscovery];
+    ckcheck([newRoots[@"paths"] isEqual:@[@"Library/Caches"]] && ![failedNew[@"paths"] count] && [failedNew[@"error"] length],@"换代后不复用旧发现，失败也不能带入旧目录");
+    AxsCacheKeeperCleanupJob *fresh=makeJob();
+    for (NSUInteger i=0;i<100 && fresh.phase!=AxsCacheKeeperCleanupPhaseFinished;i++)
+        [fresh advanceCycleWithPerRootLimit:8 gate:^BOOL{return [AxsCacheKeeperCleanupSchedule axs_cachekeeper_validate_scope:replacement home:live error:NULL];}];
+    ckcheck(fresh.endReason==AxsCacheKeeperCleanupEndReasonCompleted && fresh.removed==1 && ![fm fileExistsAtPath:file] &&
+        [[NSString stringWithContentsOfFile:required encoding:NSUTF8StringEncoding error:NULL] isEqual:@"keep"],@"重新预检后只清新容器标准缓存，保留草稿");
 
     // A malformed exclusion must revoke cleanup, not silently become an empty exclusion list.
     NSString *configHome=ckdir(home,@"configuration-boundary");
@@ -273,6 +328,23 @@ void axs_cachekeeper_run_review_followup_tests(NSString *fixture) {
     [AxsCacheKeeperProcessObservation requestRecheckForBundle:bundle];
     ckcheck(![AxsCacheKeeperProcessObservation allowsSuspendedCleanupForBundle:bundle identity:@"I" atMonotonicTime:359] &&
         [AxsCacheKeeperProcessObservation allowsSuspendedCleanupForBundle:bundle identity:@"I" atMonotonicTime:360],@"挂起期间重检仍需满60秒且不改变真实挂起起点");
+
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_request_manual_cleanup:bundle];
+    NSUInteger firstRequest=[AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle];
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_request_manual_cleanup:bundle];
+    NSUInteger nextRequest=[AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle];
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_finish_manual_discovery:bundle request:firstRequest];
+    ckcheck(firstRequest && nextRequest>firstRequest && nextRequest==[AxsCacheKeeperProcessObservation revisionForBundle:bundle] &&
+        [AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle]==nextRequest,@"前次发现的迟到回调不能清掉后一次快捷清理");
+    NSString *emptyHome=ckdir(fixture,@"no-cache");
+    NSDictionary *emptyDiscovery=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:nil
+        scope:[AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:emptyHome] revision:nextRequest manual:YES now:100 reader:axs_cachekeeper_discover_cache_roots];
+    ckcheck(![emptyDiscovery[@"paths"] count] && ![emptyDiscovery[@"error"] length],@"没有可处理目录也完成发现");
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_finish_manual_discovery:bundle request:nextRequest];
+    ckcheck(![AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle],@"空范围请求只消费一次");
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_request_manual_cleanup:bundle];
+    [AxsCacheKeeperProcessObservation beginCycleWithEnabledBundles:[NSSet set] configurationReadable:YES];
+    ckcheck(![AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle],@"停用撤销待处理的快捷清理");
 
     // 孪生搜索真实推进到注入上限；单条 lstat 失败时零匹配也必须覆盖不完整。
     NSString *source=ckdir(home,@"twins-source"),*search=ckdir(home,@"twins-search");

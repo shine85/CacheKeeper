@@ -1,5 +1,7 @@
 #import "AxsCacheKeeperCleanupSchedule.h"
 #import "AxsCacheKeeperCleanupJob.h"
+#import "AxsCacheKeeperScanDiagnostics.h"
+#import "AxsCacheKeeperPolicy.h"
 #import "AxsCacheKeeperSweep.h"
 #import "AxsCacheKeeperReceipts.h"
 #include <errno.h>
@@ -11,6 +13,28 @@ static NSArray *AxsCacheKeeperRangeStamp(struct stat info) {
 }
 
 @implementation AxsCacheKeeperCleanupSchedule
++ (NSDictionary *)axs_cachekeeper_container_scope_for_home:(NSString *)home {
+    if (!home.isAbsolutePath) return nil;
+    NSData *identity=axs_cachekeeper_scan_root_key([NSURL fileURLWithPath:home isDirectory:YES]);
+    return identity.length ? @{@"home":home,@"identity":identity} : nil;
+}
++ (BOOL)axs_cachekeeper_validate_scope:(NSDictionary *)scope home:(NSString *)home error:(NSError **)error {
+    if ([scope isEqual:[self axs_cachekeeper_container_scope_for_home:home]]) return YES;
+    if (error) *error=[NSError errorWithDomain:@"dev.local.cachekeeper.cleanup" code:1
+        userInfo:@{NSLocalizedDescriptionKey:@"数据容器已变化或无法核实，已停止本轮清理"}];
+    return NO;
+}
++ (NSDictionary *)axs_cachekeeper_discovery:(NSDictionary *)known scope:(NSDictionary *)scope revision:(NSUInteger)revision
+    manual:(BOOL)manual now:(NSTimeInterval)now reader:(AxsCacheKeeperDiscoveryReader)reader {
+    BOOL sameScope=[known[@"scope"] isEqual:scope];
+    NSTimeInterval elapsed=now-[known[@"time"] doubleValue];
+    if (sameScope && !manual && [known[@"revision"] isEqual:@(revision)] && elapsed>=0 && elapsed<30) return known;
+    NSError *error=nil;
+    NSArray *paths=reader([NSURL fileURLWithPath:scope[@"home"] isDirectory:YES],&error) ?: @[];
+    // 读取失败保留同一容器已发现的范围，同时上报错误。旧容器的目录绝不能带入新容器。
+    if (error && sameScope) paths=axs_cachekeeper_parent_paths([paths arrayByAddingObjectsFromArray:known[@"paths"]]);
+    return @{@"scope":scope,@"revision":@(revision),@"time":@(now),@"paths":paths,@"error":error.localizedDescription ?: @""};
+}
 + (NSDictionary *)registrationForSweep:(AxsCacheKeeperSweep *)sweep signature:(NSString *)signature now:(NSTimeInterval)now {
     // 删除会推进目录基线，可能包含未观察的新条目；下个短周期完整观察后再登记。
     if (!sweep.complete || sweep.cancelled || sweep.removed || !sweep.coverageComplete || !sweep.measurementComplete ||

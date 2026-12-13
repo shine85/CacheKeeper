@@ -25,7 +25,28 @@ static NSMutableDictionary<NSString *, NSNumber *> *AxsCacheKeeperRevisions(void
     return revisions;
 }
 
+static NSMutableDictionary<NSString *, NSNumber *> *AxsCacheKeeperManualRequests(void) {
+    static NSMutableDictionary *requests;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ requests=[NSMutableDictionary new]; });
+    return requests;
+}
+
 @implementation AxsCacheKeeperProcessObservation
+
++ (void)axs_cachekeeper_request_manual_cleanup:(NSString *)bundle {
+    if (!bundle.length) return;
+    [self requestRecheckForBundle:bundle];
+    AxsCacheKeeperManualRequests()[bundle]=AxsCacheKeeperRevisions()[bundle];
+}
++ (NSUInteger)axs_cachekeeper_pending_manual_cleanup:(NSString *)bundle {
+    NSAssert([NSThread isMainThread], @"AxsCacheKeeperProcessObservation 仅限主线程调用");
+    return bundle.length ? [AxsCacheKeeperManualRequests()[bundle] unsignedIntegerValue] : 0;
+}
++ (void)axs_cachekeeper_finish_manual_discovery:(NSString *)bundle request:(NSUInteger)request {
+    if (request && request==[self axs_cachekeeper_pending_manual_cleanup:bundle])
+        [AxsCacheKeeperManualRequests() removeObjectForKey:bundle];
+}
 
 + (void)requestRecheckForBundle:(NSString *)bundle {
     NSAssert([NSThread isMainThread], @"AxsCacheKeeperProcessObservation 仅限主线程调用");
@@ -69,6 +90,7 @@ static NSMutableDictionary<NSString *, NSNumber *> *AxsCacheKeeperRevisions(void
     [AxsCacheKeeperSuspendedRecords() removeAllObjects];
     [AxsCacheKeeperExecutingIdentities() removeAllObjects];
     [AxsCacheKeeperRevisions() removeAllObjects];
+    [AxsCacheKeeperManualRequests() removeAllObjects];
 }
 
 + (void)beginCycleWithEnabledBundles:(NSSet<NSString *> *)enabledBundles configurationReadable:(BOOL)readable {
@@ -81,7 +103,10 @@ static NSMutableDictionary<NSString *, NSNumber *> *AxsCacheKeeperRevisions(void
     for (NSString *bundle in [AxsCacheKeeperExecutingIdentities().allKeys copy])
         if (![enabledBundles containsObject:bundle]) [AxsCacheKeeperExecutingIdentities() removeObjectForKey:bundle];
     for (NSString *bundle in [AxsCacheKeeperRevisions().allKeys copy])
-        if (![enabledBundles containsObject:bundle]) [AxsCacheKeeperRevisions() removeObjectForKey:bundle];
+        if (![enabledBundles containsObject:bundle]) {
+            [AxsCacheKeeperRevisions() removeObjectForKey:bundle];
+            [AxsCacheKeeperManualRequests() removeObjectForKey:bundle];
+        }
 }
 
 + (NSString *)lastExecutingIdentityForBundle:(NSString *)bundle {

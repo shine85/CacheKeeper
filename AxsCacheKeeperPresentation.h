@@ -64,7 +64,7 @@ static inline NSString *axs_cachekeeper_presentation_saved_runtime(NSDictionary 
     NSString *time=axs_cachekeeper_presentation_time(record[@"updated"]);
     if (!runtime) return [NSString stringWithFormat:@"%@（%@）；不能验证当前模式",record[@"runtimeInfo"] ? @"来源版本无效" : @"来源版本未记录",time];
     NSString *version=runtime[@"packageVersion"];
-    BOOL validPanel=axs_cachekeeper_runtime_info_projection(@{@"schemaVersion":@1,@"packageVersion":panelVersion ?: @"",@"firstObserved":@1})!=nil;
+    BOOL validPanel=axs_cachekeeper_runtime_version_valid(panelVersion);
     if (!validPanel) return [NSString stringWithFormat:@"来源 %@（%@）；面板版本未知，不能验证当前模式",version,time];
     if (![version isEqual:panelVersion]) return [NSString stringWithFormat:@"旧版记录 %@（%@）；不能验证当前模式",version,time];
     return [NSString stringWithFormat:@"同版历史记录 %@（%@）；当前模式效果仍需核验",version,time];
@@ -149,6 +149,14 @@ static inline NSString *axs_cachekeeper_presentation_scan_record(NSDictionary *r
     if ((!state || [state isEqual:@"complete"]) && [record[@"complete"] isEqual:@YES] &&
         (!record[@"scanDiagnostics"] || [record[@"scanDiagnostics"][@"measurementComplete"] isEqual:@YES])) return @"上次检测完整";
     return axs_cachekeeper_presentation_denied(record) ? @"上次检测不完整 · 部分内容权限不足" : @"上次检测不完整 · 查看详情";
+}
+// 检测记录只对应响应当时的桌面插件，不能证明 APP 内的限写已经生效。
+static inline NSString *axs_cachekeeper_presentation_service(NSDictionary *record,NSString *panelVersion) {
+    NSString *version=record[@"scanServiceVersion"];
+    if (!axs_cachekeeper_runtime_version_valid(version)) return @"检测服务版本未确认。更新后请重载桌面再检测";
+    if (!axs_cachekeeper_runtime_version_valid(panelVersion)) return [NSString stringWithFormat:@"检测服务 %@，面板版本未知",version];
+    if ([version isEqual:panelVersion]) return [NSString stringWithFormat:@"检测服务 %@，与面板一致",version];
+    return [NSString stringWithFormat:@"检测服务 %@，与面板 %@ 不一致。请重载桌面后重新检测",version,panelVersion];
 }
 static inline NSString *axs_cachekeeper_presentation_batch(NSDictionary *batch) {
     NSString *state=batch[@"scanState"];

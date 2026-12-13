@@ -48,6 +48,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
                                    'testEnabledAppWithoutDirectoriesKeepsHistoricalSummaryAndActionStatus')]
                 for method, marker in (
                     ('testVisiblePageRechecksUpgradeWithoutNewScan', 'VISIBLE_UPGRADE:'),
+                    ('testOpenPageAdoptsNewBatchAndRevokesPriorMenu', 'BATCH_REFRESH:'),
                     ('testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged', 'REPLACED_HOME:'),
                     ('testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable', 'REPLACED_GROUP:'),
                     ('testSamePathGroupReplacementRevokesOnlySharedMenu', 'SAME_PATH_GROUP:'),
@@ -85,6 +86,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
     def test_test_timeout_keeps_closed_logs(self): self.execute('test')
     def test_summary_timeout_keeps_closed_logs(self): self.execute('summary')
     def test_unrelated_test_failure_remains_failed(self): self.execute(accepted=False)
+    def test_missing_batch_control_fails(self): self.execute(omitted='BATCH_REFRESH:')
     def test_missing_upgrade_control_fails(self): self.execute(omitted='VISIBLE_UPGRADE:')
     def test_missing_home_control_fails(self): self.execute(omitted='REPLACED_HOME:')
     def test_missing_group_control_fails(self): self.execute(omitted='REPLACED_GROUP:')

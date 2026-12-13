@@ -4,6 +4,12 @@
 #import "AxsCacheKeeperInspectionStatus.h"
 #import "AxsCacheKeeperAllocation.h"
 
+// 同一标记只复用展示数据。执行目录操作前仍需读取实际文件。
+static inline NSArray *axs_cachekeeper_record_stamp(const struct stat *info) {
+    return @[@(info->st_dev),@(info->st_ino),@(info->st_size),
+        @(info->st_mtimespec.tv_sec),@(info->st_mtimespec.tv_nsec),@(info->st_ctimespec.tv_sec),@(info->st_ctimespec.tv_nsec)];
+}
+
 // Validate fields consumed by history and report readers before subscripting or messaging them.
 // Unknown fields are preserved for forward compatibility; malformed known fields reject the file.
 static inline BOOL axs_cachekeeper_record_valid(id value, NSUInteger depth) {

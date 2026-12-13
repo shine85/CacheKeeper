@@ -323,6 +323,7 @@ NSDictionary *axs_cachekeeper_scan_allocation_test_stats(const struct stat *samp
 @end
 
 @interface AxsCacheKeeperScanTask : NSObject
+@property(nonatomic,copy) NSString *serviceVersion;
 @property(nonatomic,copy) NSString *bundle;
 @property(nonatomic,copy) NSString *token;
 @property(nonatomic,copy) NSString *state;
@@ -409,6 +410,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
             @"rootsCompleted":@(self.index),@"rootsTotal":@(self.candidates.count),@"entryLimit":@(AxsCacheKeeperScanTaskEntries),
             @"sliceEntryLimit":@(AxsCacheKeeperScanSliceEntries),@"maxOpenDirectories":@(AxsCacheKeeperScanDepth),@"wallTimeLimitSeconds":@(AxsCacheKeeperScanTaskSeconds)}} mutableCopy];
     result[@"scanRoots"]=currentHistoryEntry[@"scanRoots"];
+    if (self.serviceVersion) result[@"scanServiceVersion"]=self.serviceVersion;
     if (currentHistoryEntry[@"scanRelease"]) result[@"scanRelease"]=currentHistoryEntry[@"scanRelease"];
     return result;
 }
@@ -442,6 +444,8 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
 - (BOOL)write:(NSDictionary *)record name:(NSString *)name {
     if([name isEqual:@"batch.plist"]) {
         NSMutableDictionary *dated=[record mutableCopy];dated[@"updated"]=NSDate.date;
+        // 恢复中断时沿用原记录，不能把旧工作的来源改写成重启后的版本。
+        if (![dated[@"scanState"] isEqual:@"interrupted"]) dated[@"scanServiceVersion"]=self.serviceVersion;
         if([dated[@"scanState"] isEqual:@"running"] && !dated[@"started"]) dated[@"started"]=dated[@"updated"];
         if([@[@"complete",@"partial",@"cancelled",@"saveFailed"] containsObject:dated[@"scanState"] ?: @""]) dated[@"finished"]=dated[@"updated"];
         record=dated;
@@ -535,6 +539,7 @@ static NSString *AxsCacheKeeperScanMessage(NSString *state) {
     _performanceHasWork=YES;
     AxsCacheKeeperScanTask *task=[AxsCacheKeeperScanTask new];task.bundle=bundle;task.token=token;task.batch=batch;task.state=@"running";
     task.started=[self axs_cachekeeper_now];task.rows=[NSMutableArray new];task.allocation=[[AxsCacheKeeperScanAllocation alloc] initWithLimit:65536];task.context=[self context:bundle];
+    task.serviceVersion=self.serviceVersion;
     if (self.installationProvider) task.installation=self.installationProvider(bundle,nil) ?: @{};
     NSError *error=nil;NSDictionary *history=[self axs_cachekeeper_readHistory:&error];task.old=history[bundle];
     if(error) {task.error=@"历史记录不可读，已保留原文件";task.discovery=axs_cachekeeper_scan_diagnostics_new();task.candidates=@[];[task stop:@"saveFailed"];return task;}

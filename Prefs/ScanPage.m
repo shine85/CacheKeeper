@@ -32,6 +32,7 @@
 @property(nonatomic) NSUInteger axs_cachekeeper_visibleGeneration;
 @property(nonatomic) BOOL axs_cachekeeper_backgrounded;
 @property(nonatomic) BOOL axs_cachekeeper_recordChanged;
+@property(nonatomic,copy) NSArray *axs_cachekeeper_historyStamp;
 @property(nonatomic,copy) NSDictionary *axs_cachekeeper_containerNotes;
 @property(nonatomic,copy) NSString *scanError;
 @property(nonatomic,strong) NSMutableDictionary *displayCache;
@@ -97,7 +98,7 @@
     if ([state isEqual:@"identityChanged"]) return @"应用或目录已变化，需重新检测";
     if (self.axs_cachekeeper_recordChanged) return @"检测记录已变化或不可读，需重新检测";
     if (state && ![state isEqual:@"complete"] && ![state isEqual:@"partial"]) return @"检测未完成，仅供查看";
-    NSString *version=axs_cachekeeper_scan_release_note(record,self.installedRelease);
+    NSString *version=axs_cachekeeper_scan_release_note(record,self.installedRelease ?: (state ? @{} : nil));
     if (version) return version;
     if ([record[@"scanRelease"] count] && (!state || ![record[@"bundle"] isEqual:self.bundle])) return @"检测记录未确认，需重新检测";
     return self.axs_cachekeeper_containerNotes[@""];
@@ -152,15 +153,21 @@
         }
     });
 }
+- (void)axs_cachekeeper_apply_snapshot:(NSDictionary *)record {
+    self.axs_cachekeeper_scanSnapshot=record;
+    self.rows=axs_cachekeeper_parent_rows(record[@"rows"]);
+    self.scanUpdated=record[@"updated"];self.scanError=record[@"error"];
+    self.axs_cachekeeper_historyStamp=nil;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];self.title=self.appName;
     self.axs_cachekeeper_releaseQueue=dispatch_queue_create("dev.local.cachekeeper.detail-release",DISPATCH_QUEUE_SERIAL);
     NSError *historyError=nil;
     NSDictionary *history=axs_cachekeeper_read_records([self file:@"snapshots.plist"],&historyError);
-    self.rows=axs_cachekeeper_parent_rows(history[self.bundle][@"rows"]);
-    self.axs_cachekeeper_scanSnapshot=history[self.bundle];
-    self.scanError=historyError.localizedDescription ?: history[self.bundle][@"error"];
-    self.scanUpdated=history[self.bundle][@"updated"];
+    NSDictionary *saved=history[self.bundle];
+    if (saved[@"bundle"] && ![saved[@"bundle"] isEqual:self.bundle]) self.axs_cachekeeper_recordChanged=YES;
+    else [self axs_cachekeeper_apply_snapshot:saved];
+    if (historyError) self.axs_cachekeeper_recordChanged=YES;
     self.scanButton=[[UIBarButtonItem alloc] initWithTitle:@"检测目录" style:UIBarButtonItemStylePlain target:self action:@selector(scan)];
     self.enableAllButton=[[UIBarButtonItem alloc] initWithTitle:@"一键开启" style:UIBarButtonItemStylePlain target:self action:@selector(axs_cachekeeper_enable_all)];
     self.enableAllButton.accessibilityLabel=@"开启自动模式、网络磁盘缓存限制与新增缓存自动发现";
@@ -208,11 +215,9 @@
         NSString *state=result[@"scanProgress"][@"state"];
         if (([state isEqual:@"complete"] || [state isEqual:@"partial"]) && [result[@"scanRelease"] count])
             self.installedRelease=result[@"scanRelease"];
-        self.rows=axs_cachekeeper_parent_rows(result[@"rows"]);
-        self.axs_cachekeeper_scanSnapshot=result;
-        self.axs_cachekeeper_recordChanged=NO;self.axs_cachekeeper_containerNotes=nil;
-        self.scanError=result[@"error"];
-        self.scanUpdated=result[@"updated"];
+        [self axs_cachekeeper_invalidate_actions];
+        [self axs_cachekeeper_apply_snapshot:result];
+        self.axs_cachekeeper_recordChanged=NO;
         if ([result[@"scanProgress"][@"state"] isEqual:@"running"]) {
             self.title=[NSString stringWithFormat:@"已计量 %@ 项…",result[@"scanProgress"][@"entriesVisited"]];
             [self axs_cachekeeper_reload];
@@ -270,29 +275,44 @@
     return notes;
 }
 - (void)axs_cachekeeper_recheck_snapshot:(NSDictionary *)snapshot path:(NSString *)relative generation:(NSUInteger)generation action:(void (^)(CKScanPage *))action {
-    if (!snapshot || !self.statusTimer || self.timer || self.axs_cachekeeper_backgrounded || self.axs_cachekeeper_recordChanged ||
-        generation!=self.axs_cachekeeper_visibleGeneration || snapshot!=self.axs_cachekeeper_scanSnapshot ||
-        ![snapshot[@"bundle"] isEqual:self.bundle] || ![snapshot[@"scanRelease"] count]) return;
+    if (!self.statusTimer || self.timer || self.axs_cachekeeper_backgrounded || !self.bundle.length ||
+        generation!=self.axs_cachekeeper_visibleGeneration || snapshot!=self.axs_cachekeeper_scanSnapshot) return;
+    if (action && (self.axs_cachekeeper_recordChanged || ![snapshot[@"bundle"] isEqual:self.bundle] || ![snapshot[@"scanRelease"] count])) return;
     if (!action && self.axs_cachekeeper_refreshPending) return;
     if (!action) self.axs_cachekeeper_refreshPending=YES;
-    NSString *bundle=self.bundle,*path=action ? [self file:@"snapshots.plist"] : nil;
+    NSString *bundle=self.bundle,*path=[self file:@"snapshots.plist"];
+    NSArray *prior=self.axs_cachekeeper_historyStamp;
     dispatch_async(self.axs_cachekeeper_releaseQueue,^{
         @autoreleasepool {
-            // 菜单可能比这一轮检测活得更久，执行前需核对磁盘上的最新记录。
-            BOOL current=!action || [axs_cachekeeper_read_records(path,NULL)[bundle] isEqual:snapshot];
-            NSDictionary *release=[self axs_cachekeeper_release_for_bundle:bundle] ?: @{};
-            NSDictionary *containers=[self axs_cachekeeper_containers_for_bundle:bundle];
-            NSDictionary *notes=[self axs_cachekeeper_container_notes:snapshot current:containers];
+            struct stat info;
+            NSArray *stamp=(!stat(path.fileSystemRepresentation,&info) && S_ISREG(info.st_mode)) ? axs_cachekeeper_record_stamp(&info) : nil;
+            NSError *error=nil;
+            NSDictionary *saved=action || ![stamp isEqual:prior] ? axs_cachekeeper_read_records(path,&error)[bundle] : snapshot;
+            BOOL same=saved==snapshot || [saved isEqual:snapshot];
+            BOOL valid=!error && (!saved || [saved[@"bundle"] isEqual:bundle]);
+            // 单次保存失败时，历史文件可能仍是前一轮，不能用旧结果覆盖失败提示。
+            BOOL failed=[snapshot[@"scanProgress"][@"state"] isEqual:@"saveFailed"];
+            NSComparisonResult order=snapshot[@"updated"] ? [saved[@"updated"] compare:snapshot[@"updated"]] : NSOrderedDescending;
+            BOOL replace=!same && valid && [saved[@"token"] length] && saved[@"scanProgress"] &&
+                (order==NSOrderedDescending || (order==NSOrderedSame && !failed));
+            NSDictionary *next=replace ? saved : snapshot;
+            BOOL stale=!valid || (!same && !replace);
+            NSDictionary *release=[next[@"scanRelease"] count] ? [self axs_cachekeeper_release_for_bundle:bundle] ?: @{} : nil;
+            NSDictionary *containers=release ? [self axs_cachekeeper_containers_for_bundle:bundle] : nil;
+            NSDictionary *notes=[self axs_cachekeeper_container_notes:next current:containers];
             dispatch_async(dispatch_get_main_queue(),^{
                 if (generation!=self.axs_cachekeeper_visibleGeneration) return;
                 if (!action) self.axs_cachekeeper_refreshPending=NO;
-                if (!self.statusTimer || self.timer || self.axs_cachekeeper_recordChanged ||
-                    snapshot!=self.axs_cachekeeper_scanSnapshot || ![self.bundle isEqual:bundle]) return;
-                BOOL changed=![self.installedRelease isEqual:release] || ![self.axs_cachekeeper_containerNotes isEqual:notes];
-                self.installedRelease=release;self.axs_cachekeeper_containerNotes=notes;
-                self.axs_cachekeeper_recordChanged=!current;
-                if (action && ![self axs_cachekeeper_note_for_path:relative]) {action(self);return;}
-                if (action) self.actionStatus=nil;
+                if (!self.statusTimer || self.timer || snapshot!=self.axs_cachekeeper_scanSnapshot || ![self.bundle isEqual:bundle]) return;
+                BOOL changed=replace || self.axs_cachekeeper_recordChanged!=stale || (release && ![self.installedRelease isEqual:release]) ||
+                    ![self.axs_cachekeeper_containerNotes isEqual:notes];
+                if (replace || stale!=self.axs_cachekeeper_recordChanged) [self axs_cachekeeper_invalidate_actions];
+                if (replace) [self axs_cachekeeper_apply_snapshot:next];
+                self.axs_cachekeeper_historyStamp=stale ? nil : stamp;
+                if (release) self.installedRelease=release;
+                self.axs_cachekeeper_containerNotes=notes;self.axs_cachekeeper_recordChanged=stale;
+                if (action && same && !stale && ![self axs_cachekeeper_note_for_path:relative]) {action(self);return;}
+                if (action || replace) self.actionStatus=nil;
                 if (changed || action) [self axs_cachekeeper_reload];
             });
         }
@@ -440,7 +460,11 @@
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     if (section==0) return @"缓存控制";
     if (section==1) {
-        return [NSString stringWithFormat:@"可管理缓存 · 已选置顶 · %lu 个父目录\n大小快照：%@（点击检测目录刷新）",(unsigned long)self.cacheRows.count,self.scanUpdated ? axs_cachekeeper_time_string(self.scanUpdated) : @"尚未检测"];
+        NSString *header=[NSString stringWithFormat:@"可管理缓存 · 已选置顶 · %lu 个父目录\n大小快照：%@（点击检测目录刷新）",(unsigned long)self.cacheRows.count,self.scanUpdated ? axs_cachekeeper_time_string(self.scanUpdated) : @"尚未检测"];
+        NSDictionary *record=self.axs_cachekeeper_scanSnapshot;
+        if (!record.count) return header;
+        NSString *panel=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
+        return [header stringByAppendingFormat:@"\n上次响应 · %@",axs_cachekeeper_presentation_service(record,panel)];
     }
     if (section==2) return self.unknownRows.count ? @"用途未知 · 待分析" : nil;
     return self.otherRows.count ? @"混合用途与共享数据" : nil;
@@ -454,7 +478,8 @@
     if (section==2) return self.unknownRows.count ? @"点击目录进入只读深度检测：类型组成、文件时间与最大文件。未知不等于必需，也不等于垃圾。未知内容暂不自动清理，待专属识别规则按占用适配；已定级为日志的目录仅清理日志特征文件。每目录开关默认开启（参与内容审查）；关闭则保留该目录，不自动清理。" : nil;
     if (section==3) return self.otherRows.count ? @"这些目录可能同时包含资源、业务状态或缓存，尚未逐项确认；不自动清理。已知敏感持久化目录已隐藏。" : nil;
     NSString *message=@"检测目录只更新大小快照，不删除 APP 文件；等待期间显示值不会自行重算。普通缓存须在 APP 稳定挂起满 60 秒或完全退出、文件超过 60 秒并通过预检后处理；专属日志必须完全退出。标准缓存目录（Library/Caches、tmp）按平台用途清理，数据库、图片和无后缀文件也可能清理；用户排除、已确认草稿、唯一副本及必要状态优先保留。自建 Cache 同名目录、Documents 和共享容器不会因此获得删除权限。未知资源等待专属规则。已选目录内新增内容自动覆盖；新增标准缓存根按自动发现选项纳入。点击目录查看实际删除和失败记录。";
-    return self.scanError.length ? [self.scanError stringByAppendingFormat:@"\n%@",message] : message;
+    NSString *error=self.scanError.length ? self.scanError : (self.axs_cachekeeper_recordChanged ? [self axs_cachekeeper_snapshot_note] : nil);
+    return error.length ? [error stringByAppendingFormat:@"\n%@",message] : message;
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     if (path.section==0 && path.row==0) {

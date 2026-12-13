@@ -55,12 +55,15 @@ static void axs_cachekeeper_test_denied_entry(NSString *base) {
     AxsCacheKeeperScanService *service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:^NSDictionary *(NSString *bundle){
         (void)bundle;return @{@"home":[NSURL fileURLWithPath:root],@"groups":@{}};
     } writer:nil];
-    NSDictionary *batch=@{@"token":@"denied",@"remaining":@[@"denied.app"],@"total":@1,@"completed":@0};
+    service.serviceVersion=@"0.7.2-300.1";
+    NSDictionary *batch=@{@"token":@"denied",@"remaining":@[@"denied.app"],@"total":@1,@"completed":@0,@"scanServiceVersion":@"0.7.2-100.1"};
     axs_cachekeeper_test_check([batch writeToFile:[folder stringByAppendingPathComponent:@"batch.plist"] atomically:YES],"denied batch request");
     // 先发现容器下的 tmp，再发现 Library/Caches。首根局部失败不能中止第二根。
     axs_cachekeeper_scan_test_entry_error(NO,EPERM);
     for(NSUInteger i=0;i<10 && [service tick];i++) {}
     NSDictionary *record=axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"denied.app"],*saved=axs_cachekeeper_test_read(folder,@"batch.plist");
+    axs_cachekeeper_test_check([record[@"scanServiceVersion"] isEqual:service.serviceVersion] &&
+        [saved[@"scanServiceVersion"] isEqual:service.serviceVersion],"batch and app snapshots identify the responding service, not the request");
     NSMutableDictionary *byPath=[NSMutableDictionary new];for(NSDictionary *row in record[@"rows"]) byPath[row[@"path"]]=row;
     axs_cachekeeper_test_check([record[@"scanProgress"][@"state"] isEqual:@"partial"] && ![record[@"complete"] boolValue] &&
         [byPath[@"Library/Caches"][@"bytes"] isEqual:@134] && [byPath[@"Library/Caches"][@"complete"] boolValue] &&
@@ -256,12 +259,15 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSString *upgrade=[base stringByAppendingPathComponent:@"upgrade"];axs_cachekeeper_test_directory(upgrade);
     __block NSDictionary *installed=@{@"version":@"1.0",@"build":@"11",@"installationState":@"verified",@"fingerprint":@"private-id"};
     AxsCacheKeeperScanService *checkRelease=[[AxsCacheKeeperScanService alloc] initWithFolder:upgrade resolver:resolver writer:nil];
+    checkRelease.serviceVersion=@"0.7.2-300.1";
     __block NSUInteger checks=0;
     checkRelease.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *previous) {
         (void)bundle;checks++;return !previous || previous==installed ? installed : nil;
     };
     axs_cachekeeper_test_request(upgrade,@"before",@"small.app",NO);[checkRelease tick];
     NSDictionary *beforeRelease=axs_cachekeeper_test_read(upgrade,@"scan.plist");
+    axs_cachekeeper_test_check([beforeRelease[@"scanServiceVersion"] isEqual:checkRelease.serviceVersion] &&
+        [beforeRelease isEqual:axs_cachekeeper_test_read(upgrade,@"snapshots.plist")[@"small.app"]],"single receipt and history bind the same service version");
     axs_cachekeeper_test_check(checks==2 && [beforeRelease[@"scanRelease"] isEqual:@{@"version":@"1.0",@"build":@"11"}] &&
         [[beforeRelease[@"recentScans"] lastObject][@"scanRelease"] isEqual:beforeRelease[@"scanRelease"]] &&
         ![beforeRelease.description containsString:@"private-id"],"disabled scan binds public release only");
@@ -297,8 +303,21 @@ int main(int argc, const char **argv) { @autoreleasepool {
     service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];
     axs_cachekeeper_test_request(folder,@"identity",@"large.app",NO);[service tick];
     axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"bundle"] isEqual:@"large.app"],"recovery deduplicates by app and token");
+    NSString *priorVersion=@"0.7.2-272.1";
+    service.serviceVersion=priorVersion;
     axs_cachekeeper_test_request(folder,@"restart",@"large.app",NO);[service tick];service=nil;
-    service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"scanProgress"][@"state"] isEqual:@"interrupted"],"restart invalidates persisted running cursor");
+    NSDictionary *oldBatch=@{@"token":@"earlier",@"remaining":@[@"large.app"],@"total":@1,@"completed":@0,
+                             @"scanState":@"running",@"scanServiceVersion":priorVersion};
+    axs_cachekeeper_test_check([oldBatch writeToFile:[folder stringByAppendingPathComponent:@"batch.plist"] atomically:YES],"persist earlier batch");
+    service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:nil];
+    service.serviceVersion=@"0.7.2-300.1";[service tick];
+    NSDictionary *recovered=axs_cachekeeper_test_read(folder,@"scan.plist"),*recoveredBatch=axs_cachekeeper_test_read(folder,@"batch.plist");
+    axs_cachekeeper_test_check([recovered[@"scanProgress"][@"state"] isEqual:@"interrupted"] &&
+        [recovered[@"scanServiceVersion"] isEqual:priorVersion] &&
+        [axs_cachekeeper_test_read(folder,@"snapshots.plist")[@"large.app"][@"scanServiceVersion"] isEqual:priorVersion],
+        "restart invalidates persisted running cursor without attributing its results to the new service");
+    axs_cachekeeper_test_check([recoveredBatch[@"scanState"] isEqual:@"interrupted"] &&
+        [recoveredBatch[@"scanServiceVersion"] isEqual:priorVersion],"restart preserves the interrupted batch producer");
     __block BOOL failHistory=YES;
     service=[[AxsCacheKeeperScanService alloc] initWithFolder:folder resolver:resolver writer:^BOOL(NSDictionary *record,NSString *path){if(failHistory && [path.lastPathComponent isEqual:@"snapshots.plist"]) return NO;return [record writeToFile:path atomically:YES];}];
     axs_cachekeeper_test_request(folder,@"save",@"large.app",NO);[service tick];axs_cachekeeper_test_check([axs_cachekeeper_test_read(folder,@"scan.plist")[@"scanProgress"][@"state"] isEqual:@"saveFailed"],"save failure never becomes complete");

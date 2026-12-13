@@ -6,6 +6,10 @@
 python3 scripts/device_collection_phase_report.py --phone-report path/to/report.json
 ```
 
+先看 `cleanupProducers`。只有报告已结束、前后保存快照均完整且时间顺序有效时，才按应用比较清理轮次。完整历史最多保留 16 轮，压缩摘要最多保留 2 轮。只统计后一次新增且结束时间在两次快照之间的轮次。没有轮次编号的最小摘要、重复编号和损坏历史计入 `uncomparedApps`，缺少可靠版本的新增轮次单列 `unknownVersionRounds`。输出不含应用名、路径或轮次编号。
+
+`matchingRounds` 和 `differentRounds` 比较该轮插件与采集工具的版本。不同版本时，先核对面板显示的上次检测响应，更新后重载桌面并重新检测，重新打开目标应用。是否清理了非空缓存、是否限制新写入和关闭后是否恢复，仍需分别核验。报告为 `partial` 时，即使两份保存快照完整，也不能据此通过整体验收。
+
 汇总结果分别在 `miHomeImageRecovery`、`qqQMusicImageRecovery`、`baiduOrdinaryImageRecovery` 中判读米家普通图片、QQ QMusic 异步图片和百度普通图片的同对象关闭恢复。同一对象和同一种写入方法需先拦截非空写入，再于关闭限制后转交新的非空写入；来源、安装版本、进程和策略代次不符或证据被截断时不能判为观察到恢复。QQ 仅接固定 `qqImageFingerprint` 的异步 writer，百度仅接固定 `imageFingerprint` 普通图片；这些结果不覆盖 QQ 全部缓存或网盘主体资源。文件是否持久保存仍需实际读回验证。需要米家单独的判读退出码时，使用 `python3 scripts/mihome_image_recovery.py path/to/report.json`。退出码 0 表示观察到该顺序，1 表示证据不足，2 表示输入无效。
 
 汇总结果在 `gurd` 中列出抖音最后保存的操作，在 `newOperationPair` 中判读首末快照之间新出现的两条连续回执。它核对生产者、宿主安装版本、操作序号、非空候选和提交状态，两轮均须有完整的前后采样。报告压缩时保留最近两轮。若采集前的历史缺失、序号倒退，或压缩后留存的序号无法与先前最后一轮衔接，结果为证据不足。每个事件没有独立时间戳，宿主也可能延后发布回执。操作是否发生在观察窗口内、实际释放的空间以及白名单和业务数据是否保留，均须单独验证。

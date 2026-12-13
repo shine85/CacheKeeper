@@ -44,6 +44,7 @@ void CKScanRequests(void) {
         service=[[AxsCacheKeeperScanService alloc] initWithFolder:jbroot(@"/var/mobile/Library/CacheKeeper") resolver:^NSDictionary *(NSString *bundle) {
             return axs_cachekeeper_registry_containers(bundle);
         } writer:nil];
+        service.serviceVersion=axs_cachekeeper_runtime_info()[@"packageVersion"];
         service.installationProvider=^NSDictionary *(NSString *bundle,NSDictionary *previous) {
             return axs_cachekeeper_registry_installation(bundle,previous);
         };
@@ -120,7 +121,6 @@ void CKInspectRequests(void) {
         dispatch_async(dispatch_get_main_queue(),^{busy=NO;});
     });
 }
-static NSMutableSet<NSString *> *axs_cachekeeper_manual;
 static AxsCacheKeeperExecState axs_cachekeeper_exec(NSString *bundle, NSString **identity, NSInteger *taskState, NSString **reason) {
     id manager = SRead(NSClassFromString(@"FBProcessManager"), @"sharedInstance");
     return axs_cachekeeper_process_exec_state(manager,bundle,identity,taskState,reason);
@@ -172,7 +172,6 @@ void axs_cachekeeper_request_cleanup(NSString *bundle) {
     if (!axs_cachekeeper_app_enabled(states[bundle])) return;
     // 任务 9：三种模式共用清理引擎，prevent 不再短路——手动检测目录同样走门控与清理流程。
     if (!axs_cachekeeper_can_clean(selection,states,bundle)) return;
-    if (!axs_cachekeeper_manual) axs_cachekeeper_manual = [NSMutableSet new];
     NSString *reason=nil;
     if (!axs_cachekeeper_gate_open(bundle, @"", NO)) {
         NSString *execReason=nil;
@@ -180,7 +179,7 @@ void axs_cachekeeper_request_cleanup(NSString *bundle) {
             execReason=@"APP 进程已被系统挂起（未在执行），稳定确认中；持续挂起满 60 秒后自动清理";
         [AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"waiting" message:execReason ?: reason failed:0 effectivePaths:@[] discoveredPaths:nil directories:nil]; return;
     }
-    [axs_cachekeeper_manual addObject:bundle];
+    [AxsCacheKeeperProcessObservation axs_cachekeeper_request_manual_cleanup:bundle];
 }
 void CKApplyDirectorySwitches(void) {
     static BOOL busy;
@@ -233,7 +232,6 @@ void CKApplyDirectorySwitches(void) {
     }
     NSMutableSet *bundles = [NSMutableSet setWithArray:selection.allKeys ?: @[]];
     [bundles addObjectsFromArray:states.allKeys ?: @[]];
-    [bundles addObjectsFromArray:axs_cachekeeper_manual.allObjects ?: @[]];
     NSMutableDictionary *targets = [NSMutableDictionary new];
     if (!states) [AxsCacheKeeperProcessObservation invalidateAllBundles];
     for (NSString *bundle in bundles) {
@@ -241,10 +239,12 @@ void CKApplyDirectorySwitches(void) {
         if (!axs_cachekeeper_app_enabled(states[bundle])) {
             // 未启用：清除旧挂起记录（见定时入口同款处理）；同时取消其手动请求。
             [AxsCacheKeeperProcessObservation observeBundle:bundle state:AxsCacheKeeperExecUnknown identity:nil atMonotonicTime:axs_cachekeeper_monotonic_seconds()];
-            [axs_cachekeeper_manual removeObject:bundle]; continue;
+            [AxsCacheKeeperProcessObservation axs_cachekeeper_finish_manual_discovery:bundle
+                request:[AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle]];
+            continue;
         }
         NSArray *selected = axs_cachekeeper_selected_paths(selection, states, bundle);
-        BOOL manual = [axs_cachekeeper_manual containsObject:bundle];
+        NSUInteger manualRequest=[AxsCacheKeeperProcessObservation axs_cachekeeper_pending_manual_cleanup:bundle];
         NSString *mode = axs_cachekeeper_mode(states[bundle]);
         NSArray *paths = selected;
         NSURL *home = Container(bundle);
@@ -278,7 +278,7 @@ void CKApplyDirectorySwitches(void) {
         id rawVersion=SRead(app,@"shortVersionString"),bundleURL=SRead(app,@"bundleURL");
         // Only system proxy values cross the queue; installation files are sampled in the worker.
         targets[bundle] = @{@"systemVersion":rawVersion ?: NSNull.null, @"bundleURL":bundleURL ?: NSNull.null, @"processExited":@(exec==AxsCacheKeeperExecAbsent || exec==AxsCacheKeeperExecTerminated), @"roots":roots, @"paths":paths, @"home":home.path ?: @"", @"mode":mode,
-            @"manual":@(manual), @"process":@(process), @"processReason":reason ?: @"",
+            @"manualRequest":@(manualRequest), @"process":@(process), @"processReason":reason ?: @"",
             @"instance":instance, @"revision":@([AxsCacheKeeperProcessObservation revisionForBundle:bundle]), @"confidence":@(confidence)};
     }
     busy = YES;
@@ -300,7 +300,8 @@ void CKApplyDirectorySwitches(void) {
         for (NSString *bundle in targets) {
             NSMutableDictionary *target = [targets[bundle] mutableCopy];
             NSArray *roots = target[@"roots"], *paths = target[@"paths"];
-            BOOL manual = [target[@"manual"] boolValue];
+            NSUInteger manualRequest=[target[@"manualRequest"] unsignedIntegerValue];
+            BOOL manual=manualRequest!=0;
             NSString *mode = target[@"mode"];
             NSError *installationError=nil;
             id systemVersion=target[@"systemVersion"]==NSNull.null ? nil : target[@"systemVersion"];
@@ -313,14 +314,15 @@ void CKApplyDirectorySwitches(void) {
                 invalidateInstallation(bundle,installationError.localizedDescription ?: @"无法确认 APP 安装身份",YES);
                 continue;
             }
-            if (![target[@"home"] length]) {
-                invalidateInstallation(bundle,@"无法解析 APP 数据容器",YES);
+            NSDictionary *scope=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_container_scope_for_home:target[@"home"]];
+            if (!scope) {
+                invalidateInstallation(bundle,@"无法核实 APP 数据容器，已停止本轮清理",YES);
                 continue;
             }
             // 版本不变也可能更换数据容器。首次调度尚未核实磁盘上旧回执的所属范围。
-            if (!installationValid || ![previous[@"home"] isEqual:target[@"home"]]) {
+            if (!installationValid || ![previous[@"scope"] isEqual:scope]) {
                 invalidateInstallation(bundle,@"正在重新核验 APP 安装身份与数据目录",NO);
-                installations[bundle]=@{@"installation":installation,@"home":target[@"home"]};
+                installations[bundle]=@{@"installation":installation,@"scope":scope};
             }
             if ([AxsCacheKeeperReceipts hasPendingForBundle:bundle]) continue;
             NSString *installationID=installation[@"fingerprint"];
@@ -334,20 +336,14 @@ void CKApplyDirectorySwitches(void) {
                 if (axs_cachekeeper_should_prevent(states[bundle])) message = [message stringByAppendingFormat:@"\n%@", axs_cachekeeper_network_status(bundle)];
                 [AxsCacheKeeperReceipts updateStatusForBundle:bundle phase:@"waiting" message:message failed:0 effectivePaths:paths discoveredPaths:nil directories:nil]; continue;
             }
+            NSUInteger revision=[target[@"revision"] unsignedIntegerValue];
+            NSTimeInterval discoveryTime=NSProcessInfo.processInfo.systemUptime;
             NSArray *discovered=@[];
             NSString *discoveryError=@"";
             if (axs_cachekeeper_auto_discover(states[bundle])) {
-                NSDictionary *known=discovery[bundle];
-                NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
-                if (![known[@"home"] isEqual:target[@"home"]] || now-[known[@"time"] doubleValue]>=30) {
-                    NSError *error=nil;
-                    NSArray *found=axs_cachekeeper_discover_cache_roots([NSURL fileURLWithPath:target[@"home"]],&error);
-                    // 读取失败永不缓存为"无内容"（任务 6）：本次返回空且旧缓存有根时沿用旧根，
-                    // 错误照常记录并上报；30 秒后重试，恢复后新结果替换。
-                    if (error && [known[@"home"] isEqual:target[@"home"]]) found=axs_cachekeeper_parent_paths([(found ?: @[]) arrayByAddingObjectsFromArray:known[@"paths"] ?: @[]]);
-                    known=@{@"home":target[@"home"],@"time":@(now),@"paths":found,@"error":error.localizedDescription ?: @""};
-                    discovery[bundle]=known;
-                }
+                NSDictionary *known=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:discovery[bundle] scope:scope
+                    revision:revision manual:manual now:discoveryTime reader:axs_cachekeeper_discover_cache_roots];
+                discovery[bundle]=known;
                 discovered=known[@"paths"];discoveryError=known[@"error"];
             } else [discovery removeObjectForKey:bundle];
             paths=axs_cachekeeper_effective_paths(selection[bundle],states[bundle],discovered);
@@ -357,21 +353,18 @@ void CKApplyDirectorySwitches(void) {
             // 未知目录自动清理（B 案）：候选集来自家目录枚举（30 秒缓存，与缓存根发现同节奏；Group 容器不在内）；
             // 内容审查在 Sweep 预检内完成，此处只决定候选集（用途未知类、未定级为日志、未被手动排除）。
             // 只开总开关即全自动：候选发现不依赖自动发现开关。
-            NSArray *purgeCandidates=@[];
-            NSError *purgeError=nil;
-            NSDictionary *knownPurge=purgeDiscovery[bundle];
-            NSTimeInterval nowPurge=NSProcessInfo.processInfo.systemUptime;
-            if (![knownPurge[@"home"] isEqual:target[@"home"]] || nowPurge-[knownPurge[@"time"] doubleValue]>=30) {
-                // 注意：不能用 scan_targets 的 readOnly 过滤——它标记的是“非标准缓存路径”，
-                // 未知目录全是 readOnly=YES，过滤后 B 案候选集恒为空（#37 真机静默失效）。
-                NSArray *found=axs_cachekeeper_purge_candidates([NSURL fileURLWithPath:target[@"home"]], &purgeError);
-                // 读取失败永不缓存为"无内容"（任务 6）：同标准根发现，空结果时沿用旧候选。
-                if (purgeError && [knownPurge[@"home"] isEqual:target[@"home"]]) found=axs_cachekeeper_parent_paths([(found ?: @[]) arrayByAddingObjectsFromArray:knownPurge[@"paths"] ?: @[]]);
-                knownPurge=@{@"home":target[@"home"],@"time":@(nowPurge),@"paths":found ?: @[],@"error":purgeError.localizedDescription ?: @""};
-                purgeDiscovery[bundle]=knownPurge;
-            }
-            purgeCandidates=knownPurge[@"paths"];
+            NSDictionary *knownPurge=[AxsCacheKeeperCleanupSchedule axs_cachekeeper_discovery:purgeDiscovery[bundle] scope:scope
+                revision:revision manual:manual now:discoveryTime reader:axs_cachekeeper_purge_candidates];
+            purgeDiscovery[bundle]=knownPurge;
+            NSArray *purgeCandidates=knownPurge[@"paths"];
             NSArray *purgePaths=axs_cachekeeper_purge_paths(purgeCandidates, states[bundle]);
+            // 快捷清理完成发现即消费本次请求，无可清范围也不重复枚举。新点击会改变修订号。
+            if (manual) {
+                [unresolvedRanges removeObjectForKey:bundle];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [AxsCacheKeeperProcessObservation axs_cachekeeper_finish_manual_discovery:bundle request:manualRequest];
+                });
+            }
             // 发现错误合并（任务 6）：标准根与未知候选的发现错误同进消息与失败计数，
             // 不只报其一；覆盖完整性已在提交时合并两路错误。
             NSString *purgeErrorMessage = knownPurge[@"error"] ?: @"";
@@ -402,7 +395,7 @@ void CKApplyDirectorySwitches(void) {
             }
             BOOL hasPurgeRoot = purgePaths.count > 0;
             // 排除边界与规则版本参与 job 签名：排除变化或规则升级使旧 job 失效，下轮重建决定。
-            // 容器路径已在签名内（roots 为绝对路径，含 home 前缀）：重装换容器即签名变化，静默期失效。
+            // 主容器换代已在复用发现集和静默期之前统一作废旧调度状态。
             // 任务 8 起签名不再含 fullClear（该键已废止，标准缓存统一按平台规则处理）。
             NSString *exclusionsString = [axs_cachekeeper_exclusions(states[bundle]) componentsJoinedByString:@"\n"] ?: @"";
             NSDictionary *cleanupContext=axs_cachekeeper_cleanup_context(mode,axs_cachekeeper_app_enabled(states[bundle]),
@@ -422,13 +415,6 @@ void CKApplyDirectorySwitches(void) {
             if (!manual && !discoveryErrors.length && !restoreExclusions.count && !unlocatedRestoreFailures &&
                 [AxsCacheKeeperCleanupSchedule shouldSkipSummary:done signature:signature now:axs_cachekeeper_monotonic_seconds()]) continue;
             AxsCacheKeeperCleanupJob *job = jobs[bundle];
-            // 手动重查（用户点检测目录）强制重建作业并清空未确认登记：完整重查，
-            // 不受静默期与登记跳过约束。重建即消耗手动请求（异步清标志，避免下周期
-            // 重复重建）；重建不丢失已上报增量（每周期末已写回执，新作业从 0 起计）。
-            if (manual) {
-                [unresolvedRanges removeObjectForKey:bundle];
-                dispatch_async(dispatch_get_main_queue(), ^{ [axs_cachekeeper_manual removeObject:bundle]; });
-            }
             if (manual || ![job.signature isEqual:signature]) {
                 [AxsCacheKeeperCleanupSchedule retireJob:job bundle:bundle message:@"配置、版本或范围改变，已结算旧轮清理"];
                 [jobs removeObjectForKey:bundle]; [jobReports removeObjectForKey:bundle];
@@ -461,6 +447,7 @@ void CKApplyDirectorySwitches(void) {
             BOOL (^sampleGate)(void) = ^BOOL {
                 __block BOOL allowed = NO;
                 __block NSURL *currentBundleURL=nil;
+                __block NSString *currentHome=nil;
                 __block NSString *currentSystemVersion=nil;
                 dispatch_sync(dispatch_get_main_queue(), ^{
                     NSDictionary *currentSelection=nil,*currentStates=nil;
@@ -474,19 +461,20 @@ void CKApplyDirectorySwitches(void) {
                     BOOL purgeOK = [currentPurgePaths isEqual:purgePaths];
                     id currentApp=AxsCacheKeeperAppProxy(bundle);
                     currentBundleURL=SRead(currentApp,@"bundleURL");
+                    currentHome=axs_cachekeeper_container_url(SRead(currentApp,@"dataContainerURL")).path;
                     currentSystemVersion=SRead(currentApp,@"shortVersionString");
                     // 实例绑定：任务存续期间观测到不同实例运行过，说明目标缓存可能已被新实例接管，旧任务过期。
                     NSString *seen = [AxsCacheKeeperProcessObservation lastExecutingIdentityForBundle:bundle];
                     BOOL instanceOK = ![jobInstance length] || ![seen length] || [seen isEqual:jobInstance];
                     // 仅清理未知目录的任务没有缓存根，currentPaths 为空是正常态：任一根存在即放行。
                     // 任务 9：三种模式共用引擎，门控不再按模式拦截清理（模式只决定网络限制）。
-                    allowed = readable && selected && (currentPaths.count || currentPurgePaths.count) && [Container(bundle).path isEqual:target[@"home"]] &&
+                    allowed = readable && selected && (currentPaths.count || currentPurgePaths.count) &&
                         axs_cachekeeper_gate_open(bundle, jobInstance, [target[@"processExited"] boolValue]) && instanceOK && purgeOK &&
                         [AxsCacheKeeperProcessObservation revisionForBundle:bundle]==[target[@"revision"] unsignedIntegerValue];
                 });
                 // Metadata I/O stays off the main thread. Per-root/per-batch sampling is not an atomic install lock.
-                BOOL sameInstallation=axs_cachekeeper_validate_installation_snapshot(installation,currentBundleURL,currentSystemVersion,&installationGateError);
-                return allowed && sameInstallation;
+                if (![AxsCacheKeeperCleanupSchedule axs_cachekeeper_validate_scope:scope home:currentHome error:&installationGateError]) return NO;
+                return axs_cachekeeper_validate_installation_snapshot(installation,currentBundleURL,currentSystemVersion,&installationGateError) && allowed;
             };
             // 单周期推进由作业驱动：Checking 阶段只预检全部根；全部预检完成才转入删除，
             // 120 秒期限从首次真实删除推进起算；2000 项全作业共享硬上限（方案任务 3）。
@@ -567,7 +555,6 @@ void CKApplyDirectorySwitches(void) {
                     }
                     [jobReports removeObjectForKey:bundle];
                     [jobs removeObjectForKey:bundle];
-                    if (manual && (complete || cancelled || unresolvedEnd)) dispatch_async(dispatch_get_main_queue(), ^{ [axs_cachekeeper_manual removeObject:bundle]; });
                 }
             }
         }

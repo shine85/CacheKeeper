@@ -34,6 +34,8 @@ typedef void (^AxsCacheKeeperScanMetadataObserver)(const struct stat *info, NSAr
 // Resolver returns current home (NSURL), groups (identifier -> NSURL), and optional homeWasRejected.
 // writer is injectable solely to test real persistence failures; nil uses atomic plist writes.
 @interface AxsCacheKeeperScanService : NSObject
+// 由桌面进程提供实际加载的插件版本，不采用请求或面板写入的版本。
+@property(nonatomic,copy) NSString *serviceVersion;
 // 启动时 previous 为空，返回本轮私有快照。终态复核旧快照，若已失效则返回 nil。
 @property(nonatomic,copy) NSDictionary *(^installationProvider)(NSString *bundle, NSDictionary *previous);
 @property(nonatomic,copy) void (^acceptedRequest)(NSString *bundle, BOOL diagnostic);

@@ -62,6 +62,13 @@ void axs_cachekeeper_run_presentation_tests(void) {
     pcheck(!axs_cachekeeper_presentation_scan_record(@{}) && !axs_cachekeeper_presentation_scan_record(nil),@"空记录不能宣称已检测");
     pcheck([axs_cachekeeper_presentation_scan_record(@{@"complete":@NO,@"scanProgress":@{@"state":@"running"}}) containsString:@"进行中"],@"进行中和终态不完整分开");
     pcheck([axs_cachekeeper_presentation_scan_record(@{@"complete":@YES,@"scanProgress":@{@"state":@"cancelled"}}) containsString:@"取消"],@"取消优先于旧完成标记");
+    NSString *panel=@"0.7.2-276.1";
+    NSString *mismatch=axs_cachekeeper_presentation_service(@{@"scanServiceVersion":@"0.7.2-272.1"},panel);
+    pcheck([mismatch containsString:@"272.1"] && [mismatch containsString:panel] && [mismatch containsString:@"重载桌面"],@"旧服务响应必须说明版本及如何刷新");
+    pcheck([axs_cachekeeper_presentation_service(@{@"scanServiceVersion":panel},panel) containsString:@"与面板一致"],@"同版仅确认响应来源");
+    pcheck([axs_cachekeeper_presentation_service(@{},panel) containsString:@"版本未确认"] &&
+        [axs_cachekeeper_presentation_service(@{@"scanServiceVersion":@[]},panel) containsString:@"版本未确认"] &&
+        ![axs_cachekeeper_presentation_service(@{@"scanServiceVersion":panel},nil) containsString:@"与面板一致"],@"缺失和无效来源不能推定服务版本");
     NSDictionary *mixed=@{@"scanState":@"partial",@"total":@8,@"completed":@8,@"partialCount":@2};
     pcheck([axs_cachekeeper_presentation_batch(mixed) containsString:@"完整 6 个，部分 2 个"],@"批量进度不能当作完整覆盖");
     pcheck(!axs_cachekeeper_presentation_batch(@{@"total":@3,@"completed":@3}) &&

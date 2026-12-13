@@ -15,6 +15,14 @@ STAGES={'baseline','normal','prevent','clean','disabled','after'}
 REASONS={'none','appDisabled','unsupportedSDK','scopeUnproven','timeLimit','entryLimit','depthLimit','inodeLimit','readError','identityChanged','invalidMetadata','partial','cancelled','interrupted','timeout','notObserved','unknown'}
 
 
+def _valid_package_version(version):
+    return type(version) is str and len(version)<=48 and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+\.[0-9]+)?',version) is not None
+
+
+def _phone_timestamp(value):
+    return type(value) in (int,float) and 0<value<=9007199254740991
+
+
 def _need(ok,code):
     if not ok: raise ValueError(code)
 
@@ -240,7 +248,7 @@ def _gurd(app,key='gurdCache'):
             scopeState=_gurd_code(proof.get('state'),('complete','scopeUnproven','identityMismatch','notRecorded')),
             candidateCount=proof.get('candidateCount') if type(proof.get('candidateCount')) is int and proof['candidateCount']>=0 else None,
             beforeState=before,beforeEntries=entries,beforeErrorCode=code,afterState=after,afterEntries=after_entries,afterErrorCode=after_code,
-            producerVersion=version if type(version) is str and len(version)<=48 and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+\.[0-9]+)?',version) else None))
+            producerVersion=version if _valid_package_version(version) else None))
     result=dict(state='savedObservation',operations=out)
     omitted=data.get('earlierOperationsOmitted')
     if type(omitted) is int and 0<=omitted<=16:
@@ -254,6 +262,84 @@ def gurd_from_phone_report(report):
     apps=[app for app in snapshot['apps'] if isinstance(app,dict) and app.get('bundle')==TARGETS[0][1]]
     _need(len(apps)<=1,'phaseDuplicateBundleInSource')
     return _gurd(apps[0] if apps else None,'gurd')
+
+
+def _phone_cleanup_rows(app):
+    state,data=_wrapped(app,'cleanup')
+    if state=='missing':return {}
+    if state!='available' or ('cleanupHistory' in data)==('cleanupSummary' in data):return None
+    compact='cleanupSummary' in data
+    history=data['cleanupSummary' if compact else 'cleanupHistory']
+    if type(history) is not dict:return None
+    if history.get('state')=='notRecorded' and 'rounds' not in history:return {}
+    schema=history.get('sourceSchemaVersion' if compact else 'schemaVersion')
+    rounds=history.get('rounds')
+    if (history.get('state')!='recorded' or type(schema) is not int or schema!=1 or
+            type(rounds) is not list or len(rounds)>(2 if compact else 16)):return None
+    omitted=history.get('earlierRoundsOmitted',0)
+    truncated=history.get('truncatedCount')
+    if (type(history.get('capacity')) is not int or history['capacity']!=16 or
+            type(omitted) is not int or not 0<=omitted<=14 or (omitted and (not compact or len(rounds)!=2)) or
+            type(truncated) is not int or truncated<0 or (truncated and omitted+len(rounds)!=16)):return None
+    result={}
+    for row in rounds:
+        if type(row) is not dict or not _phone_timestamp(row.get('finishedAt')):return None
+        key=row.get('roundID')
+        if type(key) is not str or not re.fullmatch(r'[A-Za-z0-9._+-]{1,128}',key) or key in result:return None
+        if type(row.get('endReason')) is not int or not 1<=row['endReason']<=6:return None
+        evidence=row.get('releaseEvidence',{})
+        if type(evidence) is not dict or evidence.get('state')=='recording':return None
+        result[key]=row
+    return result
+
+
+def _phone_cleanup_producers(report):
+    # 仅统计两次快照之间新出现的终态轮次。状态刷新时间不能代替结束时间。
+    unknown=dict(state='unavailable')
+    tool=report.get('toolVersion')
+    finished=report.get('finishedAt')
+    if (not _valid_package_version(tool) or report.get('phase')!='finished' or
+            report.get('state') not in ('complete','partial') or not _phone_timestamp(finished)):return unknown
+    snapshots=[]
+    for name in ('savedBefore','savedAfter'):
+        snap=report.get(name)
+        if (type(snap) is not dict or snap.get('state')!='complete' or type(snap.get('apps')) is not list or
+                not _phone_timestamp(snap.get('capturedAt'))):return unknown
+        count=len(snap['apps'])
+        if any(type(snap.get(k,n)) is not int or snap.get(k,n)!=n for k,n in [('omittedApps',0),('requestedApps',count)]):return unknown
+        apps={}
+        for app in snap['apps']:
+            bundle=app.get('bundle') if type(app) is dict else None
+            if type(bundle) is not str or not BUNDLE.fullmatch(bundle) or bundle in apps:return unknown
+            apps[bundle]=app
+        snapshots.append((snap['capturedAt'],apps))
+    (start,before),(end,after)=snapshots
+    if not start<end<=finished:return unknown
+    versions={}
+    skipped=unattributed=observed=0
+    bundles=before.keys() | after.keys()
+    for bundle in bundles:
+        previous=_phone_cleanup_rows(before.get(bundle))
+        latest=_phone_cleanup_rows(after.get(bundle))
+        if previous is None or latest is None:
+            skipped+=1
+            continue
+        found=False
+        for key in latest.keys()-previous.keys():
+            row=latest[key]
+            when=row.get('finishedAt')
+            if not start<when<=end:continue
+            found=True
+            context=row.get('context')
+            producer=context.get('packageVersion') if type(context) is dict and context.get('state')=='recorded' else None
+            if _valid_package_version(producer):versions[producer]=versions.get(producer,0)+1
+            else:unattributed+=1
+        observed+=int(found)
+    matched=versions.get(tool,0)
+    return dict(state='observed' if observed else 'notObserved',toolVersion=tool,versions=versions,
+                matchingRounds=matched,differentRounds=sum(versions.values())-matched,unknownVersionRounds=unattributed,
+                appsWithNewRounds=observed,comparedApps=len(bundles)-skipped,uncomparedApps=skipped,
+                scope='retainedTerminalRounds',effectVerification='notPerformed')
 
 
 def _phone_summary(report, digest, *, gurd_only):
@@ -273,6 +359,7 @@ def _phone_summary(report, digest, *, gurd_only):
     result=dict(schemaVersion=1,scope='savedAfterGurdHistory' if gurd_only else 'savedPhoneEvidence',
                 effectVerification='notPerformed',sourceSHA256=digest,gurd=history,newOperationPair=analyze_gurd_pair(report))
     if not gurd_only:
+        result['cleanupProducers']=_phone_cleanup_producers(report)
         result['miHomeImageRecovery']=analyze_mihome(report)
         result['qqQMusicImageRecovery']=analyze_qq(report)
         result['baiduOrdinaryImageRecovery']=analyze_baidu(report)

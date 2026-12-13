@@ -47,6 +47,7 @@
     self.page.axs_cachekeeper_appeared=appeared;
     self.previousWindow=UIApplication.sharedApplication.delegate.window;self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=[[UINavigationController alloc] initWithRootViewController:self.page];[self.window makeKeyAndVisible];[self.page loadViewIfNeeded];
     [self waitForExpectations:@[appeared] timeout:5];
+    [self axs_cachekeeper_wait_for_release_queue];
     XCTAssertEqual([self.page tableView:self.page.tableView numberOfRowsInSection:0],8);
 }
 - (void)navigationController:(UINavigationController *)navigationController didShowViewController:(UIViewController *)viewController animated:(BOOL)animated {
@@ -149,6 +150,8 @@
     receipt[@"token"]=page.token;
     receipt[@"scanProgress"]=[self axs_cachekeeper_progress:@"complete"];receipt[@"scanDiagnostics"]=axs_cachekeeper_scan_diagnostics_new();
     XCTAssertTrue(([@{page.bundle:receipt} writeToFile:[page file:@"snapshots.plist"] atomically:YES]));
+    [page axs_cachekeeper_refresh_visible_release];
+    XCTAssertTrue(page.axs_cachekeeper_refreshPending);
     [page check];[self axs_cachekeeper_wait_for_release_queue];
     NSIndexPath *path=[NSIndexPath indexPathForRow:0 inSection:1];
     UITableViewCell *cell=[page tableView:page.tableView cellForRowAtIndexPath:path];
@@ -207,6 +210,70 @@
                   @"VISIBLE_UPGRADE: old directories must remain visible but read-only after a build change");
     XCTAssertTrue(self.page.enableAllButton.enabled);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
+- (void)testOpenPageAdoptsNewBatchAndRevokesPriorMenu {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
+    NSString *history=[self.page file:@"snapshots.plist"];
+    NSMutableDictionary *next=[self.page.axs_cachekeeper_scanSnapshot mutableCopy];
+    next[@"token"]=@"new-batch";next[@"scanServiceVersion"]=@"0.7.2-167.1";
+    next[@"rows"]=@[@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@4194304,@"complete":@YES}];
+    XCTAssertTrue(([@{self.page.bundle:next} writeToFile:history atomically:YES]));
+    [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    NSString *header=[self.page tableView:self.page.tableView titleForHeaderInSection:1];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"4.00 MB"] && cell.accessoryView &&
+                  [header containsString:@"与面板一致"],@"BATCH_REFRESH: newer batch must replace the visible directory and service together");
+    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
+- (void)testFirstBatchArrivesWhileOpenAndDoesNotOverwriteNewerSaveFailure {
+    NSString *file=[self.page file:@"snapshots.plist"];
+    NSDate *now=[NSDate dateWithTimeIntervalSince1970:1700000000];
+    NSMutableDictionary *receipt=[@{@"token":@"batch",@"bundle":self.page.bundle,@"updated":now,@"complete":@YES,
+        @"rows":@[@{@"path":@"Library/Caches",@"manageable":@YES,@"bytes":@2097152,@"complete":@YES}],
+        @"scanProgress":[self axs_cachekeeper_progress:@"complete"],@"scanDiagnostics":axs_cachekeeper_scan_diagnostics_new()} mutableCopy];
+    XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:file atomically:YES]));
+    [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_scanSnapshot[@"token"],@"batch");
+    XCTAssertEqual(self.page.cacheRows.count,1u);
+    UITableViewCell *cell=[self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]];
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"版本未确认"] && !cell.accessoryView);
+    [self.page scan];
+    receipt[@"token"]=self.page.token;
+    receipt[@"scanProgress"]=[self axs_cachekeeper_progress:@"saveFailed"];receipt[@"complete"]=@NO;receipt[@"error"]=@"保存失败";
+    XCTAssertTrue([receipt writeToFile:[self.page file:@"scan.plist"] atomically:YES]);
+    [self.page check];[self axs_cachekeeper_wait_for_release_queue];
+    [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects(self.page.scanError,@"保存失败");
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_scanSnapshot[@"token"],self.page.token);
+    receipt[@"updated"]=[now dateByAddingTimeInterval:1];receipt[@"token"]=@"later";
+    receipt[@"scanProgress"]=[self axs_cachekeeper_progress:@"complete"];receipt[@"complete"]=@YES;
+    [receipt removeObjectForKey:@"error"];
+    XCTAssertTrue(([@{self.page.bundle:receipt} writeToFile:file atomically:YES]));
+    [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_scanSnapshot[@"token"],@"later");
+    XCTAssertNil(self.page.scanError);
+}
+- (void)testVisibleHistoryRecoversFromCorruptionWithoutActingOnOtherApps {
+    NSIndexPath *path=[self axs_cachekeeper_visible_directory];
+    NSString *file=[self.page file:@"snapshots.plist"];
+    NSDictionary *record=self.page.axs_cachekeeper_scanSnapshot;
+    UITableViewCell *(^refresh)(void)=^UITableViewCell *{
+        [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:path];
+    };
+    XCTAssertTrue([@"broken" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    UITableViewCell *cell=refresh();
+    XCTAssertTrue([cell.detailTextLabel.text containsString:@"1.00 MB"] && !cell.accessoryView);
+    NSMutableDictionary *other=[record mutableCopy];other[@"bundle"]=@"other.app";other[@"token"]=@"other";
+    XCTAssertTrue(([@{self.page.bundle:other} writeToFile:file atomically:YES]));
+    XCTAssertNil(refresh().accessoryView);
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_scanSnapshot,record);
+    XCTAssertTrue(([@{self.page.bundle:record} writeToFile:file atomically:YES]));
+    XCTAssertNotNil(refresh().accessoryView);
 }
 - (void)testStaleMenuSwitchAndTapRecheckBeforeExecuting {
     NSIndexPath *path=[self axs_cachekeeper_visible_directory];
@@ -494,6 +561,24 @@
     XCTAssertTrue([swiftgram containsString:@"13.0（319）"]);
     XCTAssertTrue([swiftgram containsString:@"Storage Usage"]);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
+- (void)testServiceVersionComesFromMatchingScanReceipt {
+    [self.page scan];[self axs_cachekeeper_receipt:@"running" error:nil];
+    NSString *file=[self.page file:@"scan.plist"];
+    NSMutableDictionary *receipt=[[NSDictionary dictionaryWithContentsOfFile:file] mutableCopy];
+    NSString *(^header)(void)=^{return [self.page tableView:self.page.tableView titleForHeaderInSection:1];};
+    receipt[@"scanServiceVersion"]=@"0.7.2-100.1";receipt[@"bundle"]=@"other.app";
+    XCTAssertTrue([receipt writeToFile:file atomically:YES]);[self.page check];
+    XCTAssertFalse([header() containsString:@"100.1"]);
+    receipt[@"bundle"]=self.page.bundle;
+    XCTAssertTrue([receipt writeToFile:file atomically:YES]);[self.page check];
+    XCTAssertTrue([header() containsString:@"100.1"] && [header() containsString:@"167.1"] && [header() containsString:@"重载桌面"]);
+    receipt[@"scanServiceVersion"]=@"0.7.2-167.1";
+    XCTAssertTrue([receipt writeToFile:file atomically:YES]);[self.page check];
+    XCTAssertTrue([header() containsString:@"与面板一致"] && ![header() containsString:@"重载桌面"]);
+    [receipt removeObjectForKey:@"scanServiceVersion"];
+    XCTAssertTrue([receipt writeToFile:file atomically:YES]);[self.page check];
+    XCTAssertTrue([header() containsString:@"版本未确认"]);
 }
 - (void)testRunningReceiptKeepsWaitingAndStopRetainsToken {
     [self.page scan];NSString *token=self.page.token;XCTAssertNotNil(self.page.timer);
