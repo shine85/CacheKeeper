@@ -250,8 +250,8 @@ jobs:
     needs: native
     if: inputs.swiftgram_host_only != true && inputs.native_only != true
     runs-on: macos-15-intel
-    # Runner deadline 12200s < step 205m; all job steps fit within 230m.
-    timeout-minutes: 230
+    # Runner deadline 12200s < step 205m; reserve setup time for Intel source builds (#288).
+    timeout-minutes: 240
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
@@ -263,7 +263,7 @@ jobs:
           fetch-depth: 0
 
       - name: 准备 UIKit 工具
-        timeout-minutes: 8
+        timeout-minutes: 15
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: 验证 UIKit 编排与进程收尾

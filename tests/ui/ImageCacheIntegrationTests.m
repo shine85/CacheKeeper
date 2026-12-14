@@ -245,16 +245,26 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     XCTAssertEqualObjects(blockedOwner[@"owner"],restoredOwner[@"owner"]);
     XCTAssertEqualObjects(blockedOwner[@"dataBlocked"],@1);XCTAssertEqualObjects(blockedOwner[@"extendedBlocked"],@1);
     XCTAssertEqualObjects(restoredOwner[@"dataForwarded"],@1);XCTAssertEqualObjects(restoredOwner[@"extendedForwarded"],@1);
-    NSNumber *peerEpoch=epoch();
+    // Automatic publication leaves both restored caches in the same configuration epoch.
+    XCTAssertEqualObjects(epoch(),disabled);
     [peer storeImageDataToDisk:payload forKey:@"peer-forward"];XCTAssertEqualObjects([peer diskImageDataForKey:@"peer-forward"],payload);
     [self axs_cachekeeper_refresh];
+    XCTAssertEqualObjects(row(disabled)[@"data"][@"nonemptyAllowed"],@2);
+    XCTAssertEqualObjects(row(disabled)[@"extended"][@"nonemptyAllowed"],@1);
     NSDictionary *peerRow=nil;
     for (NSDictionary *entry in self.engine.receipt[@"ownerWriteEvidence"][@"epochs"])
-        if ([entry[@"epoch"] isEqual:peerEpoch]) peerRow=entry;
+        if ([entry[@"epoch"] isEqual:disabled]) peerRow=entry;
     XCTAssertEqualObjects(peerRow[@"omitted"],@NO);
-    NSDictionary *peerWitness=[peerRow[@"owners"] firstObject];
-    XCTAssertEqual([peerRow[@"owners"] count],1u);XCTAssertEqualObjects(peerWitness[@"dataForwarded"],@1);
+    XCTAssertEqual([peerRow[@"owners"] count],2u);
+    NSDictionary *originalWitness=nil,*peerWitness=nil;
+    for (NSDictionary *witness in peerRow[@"owners"]) {
+        if ([witness[@"owner"] isEqual:blockedOwner[@"owner"]]) originalWitness=witness;
+        else peerWitness=witness;
+    }
+    XCTAssertEqualObjects(originalWitness,restoredOwner);
     XCTAssertNotNil(peerWitness[@"owner"]);XCTAssertNotEqualObjects(peerWitness[@"owner"],blockedOwner[@"owner"]);
+    XCTAssertEqualObjects(peerWitness[@"dataForwarded"],@1);XCTAssertEqualObjects(peerWitness[@"extendedForwarded"],@0);
+    XCTAssertEqualObjects(peerWitness[@"dataBlocked"],@0);XCTAssertEqualObjects(peerWitness[@"extendedBlocked"],@0);
     @synchronized(self) {
         self.context[@"installationCheck"]=@{@"state":@"failed",@"errorCode":@1};
     }

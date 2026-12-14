@@ -41,10 +41,18 @@ class UILifecycleTests(unittest.TestCase):
         self.assertGreaterEqual(self.module.RUNNER_BUDGET_SECONDS,self.module.command_budget_seconds()+self.module.MAX_COMMANDS*6)
         workflow=(ROOT/'.github/workflows/build.yml').read_text(encoding='utf-8-sig')
         uikit=workflow.split('  uikit:\n',1)[1].split('  build:\n',1)[0]
-        self.assertIn('timeout-minutes: 230',uikit)
-        self.assertIn('timeout-minutes: 205',uikit)
-        self.assertLess(self.module.RUNNER_BUDGET_SECONDS,205*60)
-        self.assertLessEqual(3+8+2+205+3+5,230)
+        job_minutes=int(re.search(r'^    timeout-minutes: (\d+)$',uikit,re.M).group(1))
+        budgets={}
+        for step in uikit.split('      - name: ')[1:]:
+            name=step.splitlines()[0]
+            limit=re.search(r'^        timeout-minutes: (\d+)$',step,re.M)
+            self.assertIsNotNone(limit,name)
+            self.assertNotIn(name,budgets)
+            budgets[name]=int(limit.group(1))
+        self.assertGreaterEqual(budgets['准备 UIKit 工具'],15)
+        self.assertGreaterEqual(budgets['UIKit 点按与键盘回归'],205)
+        self.assertLess(self.module.RUNNER_BUDGET_SECONDS,budgets['UIKit 点按与键盘回归']*60)
+        self.assertLessEqual(sum(budgets.values()),job_minutes)
         release=workflow.split('  release:\n',1)[1]
         build=workflow.split('  build:\n',1)[1].split('  release:\n',1)[0]
         required=re.findall(r'^    needs: \[([^\]]+)\]$',release,re.M)
