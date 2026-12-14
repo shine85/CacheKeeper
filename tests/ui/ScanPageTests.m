@@ -547,9 +547,96 @@
     record[@"queued"]=@3;record[@"skipped"]=@2;
     XCTAssertTrue([record writeToFile:file atomically:YES]);
     XCTAssertTrue([row().detailTextLabel.text containsString:@"清理 API 累计完成 1 次"]);
+    AxsCacheKeeperWriteObservation observed={0};
+    uint64_t first=axs_cachekeeper_write_epoch_begin(&observed,1,1,true,2);
+    axs_cachekeeper_write_observe_owner(&observed,first,0,true,true,1);
+    axs_cachekeeper_write_observe_owner(&observed,first,0,true,false,1);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"非空写入拦截 1 次，放行 0 次"]);
+    uint64_t second=axs_cachekeeper_write_epoch_begin(&observed,2,1,false,2);
+    record[@"state"]=@"disabled";record[@"reason"]=@"appDisabled";
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"未观察到非空写入"]);
+    axs_cachekeeper_write_observe_owner(&observed,second,1,false,true,1);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    NSString *observedText=row().detailTextLabel.text;
+    XCTAssertTrue([observedText containsString:@"关闭期间"] && [observedText containsString:@"非空写入拦截 0 次，放行 1 次"] && [observedText containsString:@"未核实落盘"]);
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"尚未匹配到同一实例的同一入口"]);
+    axs_cachekeeper_write_observe_owner(&observed,second,0,false,true,2);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"尚未匹配到同一实例的同一入口"]);
+    axs_cachekeeper_write_observe_owner(&observed,second,0,false,true,1);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    NSString *paired=row().detailTextLabel.text;
+    XCTAssertTrue([paired containsString:@"同一实例的同一入口在关闭前有拦截、关闭后有放行"] && [paired containsString:@"未核实落盘"]);
+    // 前台刷新可能追加空的关闭阶段。仍可核对同一轮较早的放行，但不能跨残缺历史。
+    axs_cachekeeper_write_epoch_begin(&observed,3,1,false,2);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    NSString *refreshed=row().detailTextLabel.text;
+    XCTAssertTrue([refreshed containsString:@"未观察到非空写入"] && [refreshed containsString:@"同一实例的同一入口在关闭前有拦截、关闭后有放行"]);
+    observed.epochs[1].ownersOmitted=true;
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"实例记录不完整"]);
+    observed.epochs[1].ownersOmitted=false;
+    uint64_t replaced=axs_cachekeeper_write_epoch_begin(&observed,4,2,false,2);
+    axs_cachekeeper_write_observe_owner(&observed,replaced,0,false,true,1);
+    record[@"writeObservation"]=axs_cachekeeper_write_observation_record(observed);
+    record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observed);
+    XCTAssertTrue([record writeToFile:file atomically:YES]);
+    XCTAssertTrue([row().detailTextLabel.text containsString:@"尚未匹配到同一实例的同一入口"]);
     record[@"skipped"]=@3;
     XCTAssertTrue([record writeToFile:file atomically:YES]);
     XCTAssertTrue([row().detailTextLabel.text containsString:@"图片缓存记录读取失败"]);
+}
+- (void)testSpecialScopeUsesVerifiedVersionEvenBeforeFirstScan {
+    self.page.bundle=@"com.tencent.mqq";
+    self.page.axs_cachekeeper_currentRelease=@{@"version":@"9.3.90",@"build":@"9.3.90.610"};
+    NSString *(^status)(void)=^{
+        [self.page.statusTimer fire];[self axs_cachekeeper_wait_for_release_queue];
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:8 inSection:0]].detailTextLabel.text;
+    };
+    XCTAssertEqual([self.page tableView:self.page.tableView numberOfRowsInSection:0],9);
+    XCTAssertTrue([status() containsString:@"仍需核验"]);
+    self.page.axs_cachekeeper_currentRelease=@{@"version":@"9.3.95",@"build":@"9.3.95.616"};
+    XCTAssertTrue([status() containsString:@"版本不匹配"]);
+    self.page.axs_cachekeeper_currentRelease=nil;
+    XCTAssertTrue([status() containsString:@"版本未确认"]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[self.page file:@"request.plist"]]);
+}
+- (void)testGurdCellSeparatesVersionAndLatestOperationFromReceipt {
+    self.page.bundle=AxsCacheKeeperGurdHostBundle;
+    NSString *file=[self.page file:[NSString stringWithFormat:@"Status/%@.gurd.plist",self.page.bundle]];
+    NSString *(^status)(void)=^{
+        [self.page axs_cachekeeper_reload];
+        return [self.page tableView:self.page.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:8 inSection:0]].detailTextLabel.text;
+    };
+    XCTAssertTrue([status() containsString:@"尚无资源清理记录"]);
+    NSDictionary *runtime=@{@"schemaVersion":@1,@"packageVersion":@"0.7.2-167.1",@"firstObserved":@120};
+    NSDictionary *old=@{@"schemaVersion":@1,@"packageVersion":@"0.7.2-120.1",@"firstObserved":@100};
+    NSDictionary *none=@{@"state":@"notRecorded",@"files":@0,@"logicalBytes":@0,@"allocatedBytes":@0,@"entries":@0,@"errorCode":@0};
+    NSMutableDictionary *op=[@{@"event":@1,@"runtimeInfo":old,@"configuration":@1,@"phase":@"skipped",@"reason":@"unsupportedHost",
+        @"submission":@"notSubmitted",@"hostCompletion":@"notProvided",@"observation":@"notObserved",@"before":none,@"after":none,
+        @"logicalDecrease":@0,@"allocatedDecrease":@0,@"physicalUniqueReclaimed":@"notMeasured",@"scopeProof":axs_cachekeeper_gurd_scope_unproven_default()} mutableCopy];
+    NSDictionary *record=@{@"schemaVersion":@2,@"updated":NSDate.date,@"runtimeInfo":runtime,@"family":@"gurd",@"contract":@"aweme412021WhitelistV1",
+        @"state":@"idle",@"reason":@"none",@"restriction":@"unsupported",@"background":@NO,@"operations":@[op]};
+    XCTAssertTrue([record writeToFile:file atomically:YES]);NSString *saved=status();
+    XCTAssertTrue([saved containsString:@"167.1"] && [saved containsString:@"120.1"] && [saved containsString:@"抖音版本不支持，未提交清理"]);
+    op[@"reason"]=@"scopeUnproven";
+    XCTAssertTrue([record writeToFile:file atomically:YES]);XCTAssertTrue([status() containsString:@"可清范围未确认"]);
+    op[@"submission"]=@"submitted";
+    XCTAssertTrue([record writeToFile:file atomically:YES]);XCTAssertTrue([status() containsString:@"记录读取失败"]);
 }
 - (void)testManualStorageGuideMatchesSwiftgramBundleWithNoScanRequired {
     self.page.appName=@"Swiftgram";

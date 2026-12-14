@@ -70,6 +70,7 @@
             id raw=axs_cachekeeper_read_plist(path,&error);
             if (raw) {
                 if ([name hasSuffix:@".imagecache.plist"]) value=axs_cachekeeper_image_cache_raw_projection(raw);
+                else if ([name hasSuffix:@".gurd.plist"]) value=axs_cachekeeper_gurd_receipt_projection(raw);
                 else if ([name hasSuffix:@".webkit.plist"]) value=axs_cachekeeper_webkit_raw_projection(raw);
                 else if ([name hasSuffix:@".network.plist"] && axs_cachekeeper_network_projection(raw)) value=raw;
                 if (!value) [self.axs_cachekeeper_unreadable addObject:name];
@@ -297,8 +298,10 @@
                 (order==NSOrderedDescending || (order==NSOrderedSame && !failed));
             NSDictionary *next=replace ? saved : snapshot;
             BOOL stale=!valid || (!same && !replace);
-            NSDictionary *release=[next[@"scanRelease"] count] ? [self axs_cachekeeper_release_for_bundle:bundle] ?: @{} : nil;
-            NSDictionary *containers=release ? [self axs_cachekeeper_containers_for_bundle:bundle] : nil;
+            BOOL hasRelease=[next[@"scanRelease"] count]>0;
+            BOOL needsVersion=hasRelease || axs_cachekeeper_presentation_needs_host_version(bundle);
+            NSDictionary *release=needsVersion ? [self axs_cachekeeper_release_for_bundle:bundle] ?: @{} : nil;
+            NSDictionary *containers=hasRelease ? [self axs_cachekeeper_containers_for_bundle:bundle] : nil;
             NSDictionary *notes=[self axs_cachekeeper_container_notes:next current:containers];
             dispatch_async(dispatch_get_main_queue(),^{
                 if (generation!=self.axs_cachekeeper_visibleGeneration) return;
@@ -452,7 +455,7 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 4; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return 8;
+    if (section==0) return axs_cachekeeper_presentation_special_scope(self.bundle,self.installedRelease) ? 9 : 8;
     if (section==1) return MAX((NSUInteger)1,self.cacheRows.count);
     if (section==2) return self.unknownRows.count ? 1+(self.showUnknownData ? self.unknownRows.count : 0) : 0;
     return self.otherRows.count ? 1+(self.showOtherData ? self.otherRows.count : 0) : 0;
@@ -622,6 +625,25 @@
         [parts addObject:@"显示已有运行记录及原始时间；不会主动请求采集或改变配置。"];
         cell.detailTextLabel.text=[parts componentsJoinedByString:@"\n"];cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
     }
+    if (path.section==0 && path.row==8) {
+        UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text=@"专属缓存范围";cell.detailTextLabel.numberOfLines=0;
+        cell.accessibilityIdentifier=@"CacheKeeperSpecialScope";
+        NSString *detail=axs_cachekeeper_presentation_special_scope(self.bundle,self.installedRelease);
+        if ([self.bundle isEqual:AxsCacheKeeperGurdHostBundle]) {
+            NSDictionary *record=[self axs_cachekeeper_receipt:@"gurd"];
+            if (!record.count) detail=[detail stringByAppendingString:record ? @"\n尚无资源清理记录" : @"\n资源清理记录读取失败"];
+            else {
+                NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];
+                detail=[detail stringByAppendingFormat:@"\n保存记录的插件：%@",axs_cachekeeper_presentation_saved_runtime(record,panelVersion)];
+                NSDictionary *operation=[record[@"operations"] lastObject];
+                if (operation) detail=[detail stringByAppendingFormat:@"\n最近操作（插件 %@）：%@",operation[@"runtimeInfo"][@"packageVersion"],
+                    axs_cachekeeper_presentation_gurd_operation(operation)];
+                else detail=[detail stringByAppendingString:@"\n尚无资源清理操作"];
+            }
+        }
+        cell.detailTextLabel.text=detail;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;
+    }
     if (path.section==0 && path.row==5) {
         UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text=@"图片 SDK 缓存";cell.detailTextLabel.numberOfLines=0;
@@ -633,8 +655,12 @@
         else detail=[detail stringByAppendingString:axs_cachekeeper_wants_restriction(state) ?
             @"\n当前设置：识别到兼容实例后，限制磁盘写入并在后台请求清理。" : @"\n当前设置：允许写盘，识别到兼容实例后在后台请求清理。"];
         NSDictionary *record=[self axs_cachekeeper_receipt:@"imagecache"];
-        if (record.count) detail=[detail stringByAppendingFormat:@"\n%@\n当时结果：%@",axs_cachekeeper_presentation_saved_runtime(record,[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"]),axs_cachekeeper_image_cache_message(record)];
+        if (record.count) detail=[detail stringByAppendingFormat:@"\n%@\n%@\n当时结果：%@",
+            axs_cachekeeper_presentation_saved_runtime(record,[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"]),
+            axs_cachekeeper_presentation_image_writes(record[@"writeObservation"]),axs_cachekeeper_image_cache_message(record)];
         else detail=[detail stringByAppendingString:record ? @"\n尚无可用的图片缓存回执。" : @"\n图片缓存记录读取失败"];
+        NSString *pair=axs_cachekeeper_presentation_image_pair(record);
+        if (pair) detail=[detail stringByAppendingFormat:@"\n%@",pair];
         if (record[@"operationHistory"])
             detail=[detail stringByAppendingFormat:@"\n%@",axs_cachekeeper_operation_history_summary(record[@"operationHistory"])];
         cell.detailTextLabel.text=detail;cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;

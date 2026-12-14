@@ -13,6 +13,44 @@ void axs_cachekeeper_run_presentation_tests(void) {
     pcheck([axs_cachekeeper_presentation_app_record(@{@"phase":@"complete",@"coverageComplete":@NO}) containsString:@"覆盖未完整"],@"结束阶段不掩盖覆盖缺口");
     pcheck([axs_cachekeeper_presentation_app_record(@{@"phase":@"complete",@"coverageComplete":@YES,@"bytes":@999}) isEqual:@"清理记录 · 查看详情"],@"紧凑行不把结束或计数字节当清空和实际释放");
     pcheck([axs_cachekeeper_presentation_app_record(@{@"phase":@42,@"coverageComplete":@[]}) isEqual:@"清理记录 · 查看详情"],@"旧记录的未知阶段不强转或臆测");
+    NSString *qq=@"com.tencent.mqq";
+    NSString *qqNew=axs_cachekeeper_presentation_special_scope(qq,@{@"version":@"9.3.95",@"build":@"9.3.95.616"});
+    pcheck([qqNew containsString:@"QMusic"] && [qqNew containsString:@"版本不匹配"] &&
+        [axs_cachekeeper_presentation_special_scope(qq,@{@"version":@"9.3.90",@"build":@"9.3.90.610"}) containsString:@"仍需核验"] &&
+        [axs_cachekeeper_presentation_special_scope(qq,@{}) containsString:@"版本未确认"],@"QQ 已核版本、升级和未知版本分开显示");
+    pcheck([axs_cachekeeper_presentation_special_scope(@"com.baidu.netdisk",nil) containsString:@"普通图片"] &&
+        [axs_cachekeeper_presentation_special_scope(@"com.360buy.jdmobile",nil) containsString:@"尚未适配"] &&
+        [axs_cachekeeper_presentation_special_scope(@"app.swiftgram.ios",nil) containsString:@"聊天媒体"] &&
+        !axs_cachekeeper_presentation_special_scope(@"other.app",nil),@"各应用的专属范围不外推给其他应用");
+    pcheck([axs_cachekeeper_presentation_special_scope(@"com.ss.iphone.ugc.Aweme",@{@"version":@"41.4.0",@"build":@"414023"}) containsString:@"版本不匹配"],@"抖音未核实版本不表述为可清理");
+    NSDictionary *submitted=@{@"phase":@"submitted",@"submission":@"submitted"};
+    pcheck([axs_cachekeeper_presentation_gurd_operation(submitted) containsString:@"已提交"] &&
+        [axs_cachekeeper_presentation_gurd_operation(submitted) containsString:@"未确认完成"],@"不能把提交等同清理成功");
+    pcheck([axs_cachekeeper_presentation_gurd_operation(@{@"phase":@"interruptedAfterSubmission",@"submission":@"enteredUnknown"}) containsString:@"提交结果未知"],@"中断时不能假定已提交或已撤销");
+    pcheck([axs_cachekeeper_presentation_gurd_operation(@{@"phase":@"observed",@"scopeProof":@{@"state":@"notRecorded"}}) containsString:@"范围未记录"],@"旧版无范围数据不显示成已验证减少");
+    NSDictionary *observed=@{@"phase":@"observed",@"scopeProof":@{@"state":@"complete"},@"before":@{@"entries":@3,@"logicalBytes":@80},@"after":@{@"entries":@2,@"logicalBytes":@41}};
+    pcheck([axs_cachekeeper_presentation_gurd_operation(observed) containsString:@"3 → 2"] &&
+        [axs_cachekeeper_presentation_gurd_operation(observed) containsString:@"80 → 41"] &&
+        [axs_cachekeeper_presentation_gurd_operation(observed) containsString:@"未测量实际释放空间"],@"采样只展示前后实测值");
+    pcheck([axs_cachekeeper_presentation_image_writes(nil) containsString:@"未记录"] &&
+        [axs_cachekeeper_presentation_image_writes(@{@"schemaVersion":@2}) containsString:@"未区分"] &&
+        [axs_cachekeeper_presentation_image_writes(@{@"schemaVersion":@3,@"epochs":@[]}) containsString:@"尚无"],@"缺失、旧版、无归属阶段不冒充零拦截");
+    NSDictionary *cleanStage=@{@"enabled":@YES,@"mode":@"clean",@"data":@{@"nonemptyAllowed":@1},@"extended":@{@"nonemptyAllowed":@2}};
+    NSString *cleanNote=axs_cachekeeper_presentation_image_writes(@{@"schemaVersion":@3,@"epochs":@[cleanStage],@"truncated":@YES});
+    pcheck([cleanNote containsString:@"只清理期间"] && [cleanNote containsString:@"放行 3 次"] && [cleanNote containsString:@"已截断"],@"同阶段两个入口相加并说明历史截断");
+    pcheck([axs_cachekeeper_presentation_image_writes(@{@"schemaVersion":@3,@"epochs":@[cleanStage],@"overflow":@YES}) containsString:@"溢出"],@"饱和计数不能当作完整次数");
+    NSDictionary *blocked=@{@"owner":@1,@"dataBlocked":@1},*forwarded=@{@"owner":@1,@"dataForwarded":@1};
+    NSDictionary *on=@{@"enabled":@YES,@"mode":@"prevent",@"installation":@1,@"configuration":@1};
+    NSDictionary *off=@{@"enabled":@NO,@"mode":@"prevent",@"installation":@1,@"configuration":@3};
+    NSString *(^pair)(NSString *,BOOL)=^NSString *(NSString *mode,BOOL omitted) {
+        NSDictionary *middle=@{@"enabled":@YES,@"mode":mode,@"installation":@1,@"configuration":@2};
+        return axs_cachekeeper_presentation_image_pair(@{
+            @"writeObservation":@{@"schemaVersion":@3,@"epochs":@[on,middle,off]},
+            @"ownerWriteEvidence":@{@"epochs":@[@{@"owners":@[blocked],@"omitted":@(omitted)},
+                @{@"owners":[mode isEqual:@"prevent"] ? @[blocked] : @[]},@{@"owners":@[forwarded]}]}});
+    };
+    pcheck([pair(@"prevent",YES) containsString:@"不完整"],@"有缺失的历史不可因最近两个阶段匹配而跳过检查");
+    pcheck([pair(@"auto",NO) containsString:@"尚未匹配"] && [pair(@"clean",NO) containsString:@"尚未匹配"],@"关闭后不能跨越其他启用模式匹配旧实例");
     NSDate *old=[NSDate dateWithTimeIntervalSince1970:1794441600];
     NSDate *recent=[old dateByAddingTimeInterval:86400];
     NSDictionary *(^scanRound)(NSUInteger,NSNumber *,BOOL)=^NSDictionary *(NSUInteger index,NSNumber *bytes,BOOL complete) {

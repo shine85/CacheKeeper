@@ -3,6 +3,8 @@
 #import "AxsCacheKeeperAllocation.h"
 #import "AxsCacheKeeperReleaseEvidenceStatus.h"
 #import "AxsCacheKeeperRuntimeInfo.h"
+#import "AxsCacheKeeperGurdStatus.h"
+#import "AxsCacheKeeperImageRootGate.h"
 #import "AxsCacheKeeperCleanupHistory.h"
 
 static inline NSString *axs_cachekeeper_presentation_release_evidence(id value) {
@@ -68,6 +70,98 @@ static inline NSString *axs_cachekeeper_presentation_saved_runtime(NSDictionary 
     if (!validPanel) return [NSString stringWithFormat:@"来源 %@（%@）；面板版本未知，不能验证当前模式",version,time];
     if (![version isEqual:panelVersion]) return [NSString stringWithFormat:@"旧版记录 %@（%@）；不能验证当前模式",version,time];
     return [NSString stringWithFormat:@"同版历史记录 %@（%@）；当前模式效果仍需核验",version,time];
+}
+static inline BOOL axs_cachekeeper_presentation_needs_host_version(NSString *bundle) {
+    return [bundle isEqual:@"com.tencent.mqq"] || [bundle isEqual:AxsCacheKeeperGurdHostBundle];
+}
+// 适配范围只解释当前版本能核验什么，不能作为实际清理或限写的授权。
+static inline NSString *axs_cachekeeper_presentation_special_scope(NSString *bundle,NSDictionary *release) {
+    if ([bundle isEqual:@"com.baidu.netdisk"]) return @"普通图片的处理记录见图片 SDK 缓存。网盘主体资源尚未适配，下载、离线和上传数据不在图片规则内。";
+    if ([bundle isEqual:@"com.360buy.jdmobile"]) return @"京东专属缓存尚未适配。标准目录的清理记录仅覆盖对应目录。";
+    if ([bundle isEqual:@"app.swiftgram.ios"]) return @"聊天媒体由 Swiftgram 管理。自动清理未接入账号的媒体索引，可按下方指引手动管理。";
+    if (!axs_cachekeeper_presentation_needs_host_version(bundle)) return nil;
+    BOOL qq=[bundle isEqual:@"com.tencent.mqq"];
+    NSString *version=release[@"version"],*build=release[@"build"];
+    NSString *scope=qq ? @"QQ 仅核验 QMusic 图片，不覆盖聊天附件。" : @"抖音 Gurd 离线资源未启用写入限制。";
+    if (![version isKindOfClass:NSString.class] || !version.length || ![build isKindOfClass:NSString.class] || !build.length)
+        return [scope stringByAppendingString:@"安装版本未确认。"];
+    BOOL matched=qq ? axs_cachekeeper_qq_image_identity(bundle.UTF8String,version.UTF8String,build.UTF8String) :
+        axs_cachekeeper_gurd_matches_host_metadata(bundle,version,build);
+    return [scope stringByAppendingString:matched ? @"版本匹配，仍需核验实际实例和可清范围。" : @"当前安装版本不匹配，未启用这项专属清理。"];
+}
+// 仅展示严格校验后的最后一条操作。保存记录的插件可能和实际发起操作的插件不同。
+static inline NSString *axs_cachekeeper_presentation_gurd_operation(NSDictionary *operation) {
+    NSString *phase=operation[@"phase"],*reason=operation[@"reason"];
+    if ([phase isEqual:@"observed"]) {
+        if (![operation[@"scopeProof"][@"state"] isEqual:@"complete"]) return @"旧版采样范围未记录，无法核验清理结果";
+        NSDictionary *before=operation[@"before"],*after=operation[@"after"];
+        return [NSString stringWithFormat:@"采样条目 %@ → %@，逻辑字节 %@ → %@。未测量实际释放空间",
+            before[@"entries"],after[@"entries"],before[@"logicalBytes"],after[@"logicalBytes"]];
+    }
+    if ([phase isEqual:@"submitted"]) return @"已提交，未确认完成";
+    if ([phase isEqual:@"interruptedAfterSubmission"]) return [operation[@"submission"] isEqual:@"submitted"] ?
+        @"已提交，后续核验中断，结果未知" : @"调用中断，提交结果未知";
+    if ([phase isEqual:@"cancelled"]) return @"已取消，未提交清理";
+    if ([phase isEqual:@"preparing"] || [phase isEqual:@"samplingBefore"]) return @"当时正在准备，未提交清理";
+    if (![phase isEqual:@"skipped"]) return @"没有可核验的提交记录";
+    NSDictionary *reasons=@{@"scopeUnproven":@"可清范围未确认",@"unsupportedHost":@"抖音版本不支持",
+        @"scopeNotAuthorized":@"目录未获授权",@"excludedOverlap":@"涉及已排除目录",@"beforeSampleFailed":@"清理前采样失败",
+        @"appDisabled":@"当时未开启",@"installationUnverified":@"安装身份未确认",@"configurationInvalid":@"配置无效",
+        @"identityMismatch":@"应用身份不匹配",@"noBackgroundTime":@"后台时间不足",@"hostNotReady":@"组件未就绪"};
+    return [(reasons[reason] ?: @"已跳过") stringByAppendingString:@"，未提交清理"];
+}
+// 同一份已校验的回执中，实例号只属于当前图片引擎。连续刷新可跨配置代次，不能跨安装或模式。
+static inline NSString *axs_cachekeeper_presentation_image_pair(NSDictionary *record) {
+    NSDictionary *observation=record[@"writeObservation"];
+    NSArray *epochs=observation[@"epochs"],*evidence=record[@"ownerWriteEvidence"][@"epochs"];
+    NSDictionary *latest=epochs.lastObject;
+    if (!latest || [latest[@"enabled"] boolValue] || ![observation[@"schemaVersion"] isEqual:@3]) return nil;
+    NSString *missing=@"实例记录不完整，无法核对关闭前后的写入";
+    if (evidence.count!=epochs.count || [observation[@"truncated"] boolValue] || [observation[@"overflow"] boolValue]) return missing;
+    for (NSDictionary *row in evidence) if ([row[@"omitted"] boolValue]) return missing;
+    // 同一次关闭可能出现多次前台刷新。最近一次写入仍按单阶段展示，配对则查整个连续关闭窗口。
+    NSUInteger firstOff=epochs.count;
+    BOOL forwarded=NO;
+    while (firstOff) {
+        NSDictionary *epoch=epochs[firstOff-1];
+        if ([epoch[@"enabled"] boolValue] || ![epoch[@"installation"] isEqual:latest[@"installation"]]) break;
+        firstOff--;
+        if ([evidence[firstOff][@"owners"] count]) forwarded=YES;
+    }
+    if (!forwarded) return nil;
+    NSString *priorMode=firstOff ? epochs[firstOff-1][@"mode"] : nil;
+    for (NSUInteger i=firstOff;i>0;) {
+        NSDictionary *epoch=epochs[--i];
+        if (![epoch[@"installation"] isEqual:latest[@"installation"]] || ![epoch[@"enabled"] boolValue] ||
+            [epoch[@"mode"] isEqual:@"clean"] || ![priorMode isEqual:epoch[@"mode"]]) break;
+        for (NSUInteger j=firstOff;j<epochs.count;j++) {
+            if ([epoch[@"configuration"] unsignedLongLongValue]>=[epochs[j][@"configuration"] unsignedLongLongValue]) continue;
+            for (NSDictionary *before in evidence[i][@"owners"]) for (NSDictionary *after in evidence[j][@"owners"]) {
+                if (![before[@"owner"] isEqual:after[@"owner"]]) continue;
+                if (([before[@"dataBlocked"] boolValue] && [after[@"dataForwarded"] boolValue]) ||
+                    ([before[@"extendedBlocked"] boolValue] && [after[@"extendedForwarded"] boolValue]))
+                    return @"记录中，同一实例的同一入口在关闭前有拦截、关闭后有放行。放行未核实落盘";
+            }
+        }
+    }
+    return @"尚未匹配到同一实例的同一入口";
+}
+// 最新阶段独立统计，关闭前的拦截不能算到关闭后的写入中。
+static inline NSString *axs_cachekeeper_presentation_image_writes(NSDictionary *observation) {
+    if (!observation) return @"非空写入未记录";
+    if (![observation[@"schemaVersion"] isEqual:@3]) return @"旧版记录未区分空与非空写入";
+    NSDictionary *epoch=[observation[@"epochs"] lastObject];
+    if (!epoch) return @"尚无可归属的写入阶段";
+    NSDictionary *data=epoch[@"data"],*extended=epoch[@"extended"];
+    if ([observation[@"overflow"] boolValue] || [data[@"overflow"] boolValue] || [extended[@"overflow"] boolValue])
+        return @"写入计数已溢出，无法核实最新阶段";
+    NSString *stage=![epoch[@"enabled"] boolValue] ? @"关闭期间" : ([epoch[@"mode"] isEqual:@"clean"] ? @"只清理期间" : @"限制模式期间");
+    unsigned long long blocked=[data[@"nonemptyBlocked"] unsignedLongLongValue]+[extended[@"nonemptyBlocked"] unsignedLongLongValue];
+    unsigned long long allowed=[data[@"nonemptyAllowed"] unsignedLongLongValue]+[extended[@"nonemptyAllowed"] unsignedLongLongValue];
+    NSString *result=blocked || allowed ? [NSString stringWithFormat:@"非空写入拦截 %llu 次，放行 %llu 次",blocked,allowed] : @"未观察到非空写入";
+    if (allowed) result=[result stringByAppendingString:@"。放行仅代表转交原调用，未核实落盘"];
+    if ([observation[@"truncated"] boolValue]) result=[result stringByAppendingString:@"。早期记录已截断"];
+    return [NSString stringWithFormat:@"最近记录的%@：%@",stage,result];
 }
 static inline NSString *axs_cachekeeper_presentation_cleanup_scope(NSDictionary *report) {
     NSMutableString *text=[NSMutableString stringWithFormat:@"APP 已保存轮次的全部清理范围（非本目录统计）\n状态记录时间：%@",

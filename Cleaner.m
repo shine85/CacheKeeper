@@ -2,6 +2,7 @@
 #import <libSandy.h>
 #import "AxsCacheKeeperPolicy.h"
 #import "AxsCacheKeeperNetworkCache.h"
+#import "AxsCacheKeeperPreferenceRefresh.h"
 #import "AxsCacheKeeperNetworkPolicyReceipt.h"
 #import "AxsCacheKeeperWebKitCache.h"
 #import "AxsCacheKeeperImageCacheRuntime.h"
@@ -78,8 +79,9 @@ static void axs_cachekeeper_refresh_network(void) {
     axs_cachekeeper_pending_network_report=report;
     axs_cachekeeper_publish_network_report(folder,bundle);
 }
-static void axs_cachekeeper_preferences_changed(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{ axs_cachekeeper_refresh_network(); axs_cachekeeper_observe_host(); });
+static void axs_cachekeeper_refresh_host(void) {
+    axs_cachekeeper_refresh_network();
+    axs_cachekeeper_observe_host();
 }
 __attribute__((constructor)) static void Start(void) {
     @autoreleasepool {
@@ -94,16 +96,11 @@ __attribute__((constructor)) static void Start(void) {
             axs_cachekeeper_access=axs_cachekeeper_sandy_status==kLibSandySuccess;
             if (!axs_cachekeeper_access) NSLog(@"[CacheKeeper] 共享配置访问失败：%d",axs_cachekeeper_sandy_status);
         }
-        axs_cachekeeper_observe_host();
-        // 尽早设置共享缓存；尚未读取配置的其他 APP 保持原容量。
-        axs_cachekeeper_refresh_network();
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
-            axs_cachekeeper_preferences_changed, (__bridge CFStringRef)AxsCacheKeeperPreferencesChanged, NULL,
-            CFNotificationSuspensionBehaviorDeliverImmediately);
+        static AxsCacheKeeperPreferenceRefresh subscription;
+        axs_cachekeeper_start_preference_refresh(&subscription,AxsCacheKeeperPreferencesChanged,axs_cachekeeper_refresh_host);
         dispatch_async(dispatch_get_main_queue(), ^{
             [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                axs_cachekeeper_observe_host();
-                axs_cachekeeper_refresh_network();
+                axs_cachekeeper_refresh_host();
             }];
         });
     }

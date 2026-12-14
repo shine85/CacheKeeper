@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "../AxsCacheKeeperPolicy.h"
 #import "../AxsCacheKeeperNetworkCache.h"
+#import "AxsCacheKeeperPreferenceRefresh.h"
 
 extern void axs_cachekeeper_run_network_mode_tests(NSString *fixture);
 extern void axs_cachekeeper_run_network_store_forwarding_tests(NSString *fixture);
@@ -185,6 +186,77 @@ static void ckfoundation_memory_store_controls(NSString *root,BOOL url) {
         [session invalidateAndCancel];
     }
 }
+// 每个场景使用独立进程。启动只读一次旧配置，随后只发送一次变更，不进入前台。
+static NSString *ckstartupPath,*ckstartupName;
+static NSURLCache *ckstartupCache;
+static AxsCacheKeeperPreferenceRefresh ckstartupSubscription;
+static dispatch_semaphore_t ckfinishInitial;
+static BOOL ckstartupLimit,ckstartupURL,ckstartupPending,ckstartupUpdated;
+static void ckstartup_write(BOOL limited) {
+    NSDictionary *state=@{@"dev.local.startup":@{@"enabled":@YES,@"mode":limited ? @"prevent" : @"clean",@"urlCache":@YES}};
+    ckcheck([state writeToFile:ckstartupPath atomically:YES],"save startup configuration");
+}
+static BOOL ckstartup_read(void) {
+    NSError *error=nil;
+    NSDictionary *state=axs_cachekeeper_read_input(ckstartupPath,&error)[@"dev.local.startup"];
+    ckcheck(state && !error,"read startup configuration");
+    return axs_cachekeeper_should_prevent(state);
+}
+static void ckstartup_refresh(void) {
+    // 首次读和正式通知串行。后台变体用主队列标记检出提前进入的回调。
+    BOOL first=ckfinishInitial ? !NSThread.isMainThread : !ckstartupCache;
+    if (!first) {
+        ckcheck(NSThread.isMainThread && !ckstartupPending,"notification waits for initial refresh to finish");
+        ckcheck(!ckstartupUpdated,"one change triggers one refresh");
+        ckcheck(axs_cachekeeper_configure_network_cache(ckstartup_read()),"apply changed startup policy");
+        ckstartupUpdated=YES;
+        return;
+    }
+    BOOL limit=ckstartup_read();
+    ckcheck(limit==ckstartupLimit,"first snapshot has initial policy");
+    ckstartup_write(!limit);
+    CFNotificationCenterRef center=CFNotificationCenterGetDarwinNotifyCenter();
+    if (ckfinishInitial) {
+        // 在初次读取之后确定性调用生产回调。排在它后面的标记才允许旧快照继续应用。
+        dispatch_async(dispatch_get_main_queue(),^{
+            axs_cachekeeper_preferences_changed(center,&ckstartupSubscription,(__bridge CFStringRef)ckstartupName,NULL,NULL);
+            dispatch_async(dispatch_get_main_queue(),^{
+                ckstartupPending=NO;
+                dispatch_semaphore_signal(ckfinishInitial);
+            });
+        });
+        ckcheck(!dispatch_semaphore_wait(ckfinishInitial,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC)),"main queue processed startup change");
+    } else CFNotificationCenterPostNotification(center,(__bridge CFStringRef)ckstartupName,NULL,NULL,YES);
+    ckcheck(axs_cachekeeper_configure_network_cache(limit),"apply startup policy");
+    ckstartupCache=ckcache(ckstartupPath.stringByDeletingLastPathComponent,@"startup",ckstartupURL);
+    [NSURLCache setSharedURLCache:ckstartupCache];
+    ckcheck(ckstartupCache.diskCapacity==(limit ? 0 : 8388608),"first snapshot applied to shared cache");
+}
+static BOOL ckstartup_saved(NSURLCache *cache,NSString *name) {
+    return ckwait(^BOOL{return [[cache cachedResponseForRequest:ckrequest(name)].data isEqual:ckpayload()];});
+}
+static void ckstartup(NSString *root,BOOL url,BOOL initialLimit,BOOL background) {
+    ckstartupPath=[root stringByAppendingPathComponent:@"appEnabled.plist"];
+    ckstartupName=[@"dev.local.cachekeeper.fixture." stringByAppendingString:NSUUID.UUID.UUIDString];
+    ckstartupLimit=initialLimit;ckstartupURL=url;
+    ckstartup_write(initialLimit);
+    void (^start)(void)=^{
+        @autoreleasepool { axs_cachekeeper_start_preference_refresh(&ckstartupSubscription,ckstartupName,ckstartup_refresh); }
+    };
+    if (background) {
+        ckstartupPending=YES;ckfinishInitial=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),start);
+    } else start();
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+8;
+    while (!ckstartupUpdated && NSProcessInfo.processInfo.systemUptime<deadline)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    ckcheck(ckstartupUpdated,"one startup change reaches the same process without a foreground event");
+    ckcheck(NSURLCache.sharedURLCache==ckstartupCache && ckstartupCache.diskCapacity==(initialLimit ? 8388608 : 0),
+        "startup switch updates the same cache capacity");
+    ckstore(ckstartupCache,@"startup-response");
+    if (initialLimit) ckcheck(ckstartup_saved(ckstartupCache,@"startup-response"),"startup switch restores nonempty cache writes");
+    [NSThread sleepForTimeInterval:1];
+}
 int main(int argc,const char **argv) {
     @autoreleasepool {
         ckcheck(argc==4,"expected action, fixture and initializer");
@@ -192,6 +264,27 @@ int main(int argc,const char **argv) {
         BOOL url=!strcmp(argv[3],"url");
         // No HTTP request is sent. These are synthetic cacheable responses in the
         // test process's own Foundation cache directories, not user containers.
+        if ([action isEqual:@"startup-control"]) {
+            NSURLCache *control=ckcache(root,@"startup",url);
+            ckstore(control,@"startup-control");
+            ckcheck(ckstartup_saved(control,@"startup-control"),"unrestricted startup control is readable");
+            [NSThread sleepForTimeInterval:1];return 0;
+        }
+        if ([action isEqual:@"startup-control-verify"]) {
+            // 容量调整为零可能淘汰旧响应，须先在独立进程核对同目录可持久化。
+            ckcheck(ckstartup_saved(ckcache(root,@"startup",url),@"startup-control"),"same startup directory persists positive control");
+            return 0;
+        }
+        if ([action isEqual:@"startup-disable"] || [action isEqual:@"startup-enable"] || [action isEqual:@"startup-background"]) {
+            ckstartup(root,url,![action isEqual:@"startup-enable"],[action isEqual:@"startup-background"]);return 0;
+        }
+        if ([action isEqual:@"startup-disable-verify"] || [action isEqual:@"startup-enable-verify"] || [action isEqual:@"startup-background-verify"]) {
+            NSURLCache *cache=ckcache(root,@"startup",url);
+            BOOL restricted=[action isEqual:@"startup-enable-verify"];
+            ckcheck(restricted ? [cache cachedResponseForRequest:ckrequest(@"startup-response")]==nil : ckstartup_saved(cache,@"startup-response"),
+                "startup change controls persistence after process exit");
+            puts("PASS: one startup notification controls real Foundation writes across processes");return 0;
+        }
         if ([action isEqual:@"task-read-timeout"]) {
             NSURLSession *session=[NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
             NSURLSessionDataTask *task=[session dataTaskWithRequest:ckrequest(@"timeout-control")];

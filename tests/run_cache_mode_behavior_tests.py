@@ -27,9 +27,9 @@ def main():
         flags = [compiler, "clang", "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-Werror=format",
                  "-Werror=implicit-function-declaration", "-I" + str(root / "tests/include"), "-I" + str(root), "-framework", "Foundation"]
 
-        def build(product, name):
+        def build(product, name, extra_includes=()):
             binary = output / name
-            subprocess.run([*flags, str(product), str(root / "tests/network_cache_tests.m"),
+            subprocess.run([*flags[:2], *extra_includes, *flags[2:], str(product), str(root / "tests/network_cache_tests.m"),
                             str(root / "tests/cache_mode_behavior_tests.m"), "-o", str(binary)], check=True, timeout=60)
             return binary
 
@@ -40,6 +40,35 @@ def main():
             return result
 
         source = root / "AxsCacheKeeperNetworkCache.m"
+        # 只还原旧的订阅顺序，使用同一 Darwin 通知、配置文件和真实 NSURLCache。
+        header = root / "AxsCacheKeeperPreferenceRefresh.h"
+        startup = header.read_text(encoding="utf-8")
+        anchor = "    refresh();\n"
+        subscribe = "    CFNotificationCenterAddObserver("
+        if startup.count(anchor) != 1 or startup.count(subscribe) != 1 or startup.index(anchor) < startup.index(subscribe):
+            raise RuntimeError("ambiguous startup subscription order")
+        (output / header.name).write_text(startup.replace(anchor, "").replace(subscribe, anchor + subscribe), encoding="utf-8")
+        early = build(source, "startup-red", ["-I" + str(output)])
+        early_fixture = output / "startup-red-files"
+        early_fixture.mkdir()
+        failed = run(early, "startup-disable", early_fixture, "path")
+        expected = "FAIL: cache mode behavior: one startup change reaches the same process without a foreground event"
+        if failed.returncode != 1 or [s for s in failed.stderr.splitlines() if s.startswith("FAIL:")] != [expected]:
+            raise RuntimeError("startup RED must lose only the single configuration notification")
+        print("Verified precise startup subscription RED")
+        # 此变体已先订阅，但主队列抢在构造线程完成前应用新配置，旧快照会反向覆盖。
+        barrier = "dispatch_group_notify(state->initial,dispatch_get_main_queue(),"
+        if startup.count(barrier) != 1:
+            raise RuntimeError("ambiguous startup refresh barrier")
+        (output / header.name).write_text(startup.replace(barrier, "dispatch_async(dispatch_get_main_queue(),"), encoding="utf-8")
+        racing = build(source, "startup-race-red", ["-I" + str(output)])
+        race_fixture = output / "startup-race-files"
+        race_fixture.mkdir()
+        failed = run(racing, "startup-background", race_fixture, "path")
+        expected = "FAIL: cache mode behavior: notification waits for initial refresh to finish"
+        if failed.returncode != 1 or [s for s in failed.stderr.splitlines() if s.startswith("FAIL:")] != [expected]:
+            raise RuntimeError("startup race RED must hit only the premature refresh assertion")
+        print("Verified precise background startup ordering RED")
         mutations = (
             ("memory-loss", "id result=axs_cachekeeper_original_init_path(object,selector,memory,frame.forwarded,path);",
              "id result=axs_cachekeeper_original_init_path(object,selector,(frame.forwarded==disk ? memory : 0),frame.forwarded,path);",
@@ -99,6 +128,14 @@ def main():
             raise RuntimeError("task read timeout must fail explicitly rather than look like a cache miss")
         print("Verified precise task lookup timeout failure")
         for kind in ("path", "url"):
+            for action in ("startup-disable", "startup-enable", "startup-background"):
+                startup_fixture = output / (kind + "-" + action)
+                startup_fixture.mkdir()
+                if action == "startup-enable":
+                    for control_action in ("startup-control", "startup-control-verify"):
+                        run(binary, control_action, startup_fixture, kind).check_returncode()
+                run(binary, action, startup_fixture, kind).check_returncode()
+                run(binary, action + "-verify", startup_fixture, kind).check_returncode()
             store_fixture = output / (kind + "-preexisting")
             store_fixture.mkdir()
             run(binary, "store-produce", store_fixture, kind).check_returncode()
