@@ -125,10 +125,15 @@ def observe_candidate(green, base, detach):
              updated=now, runtimeInfo=runtime, existingContainerGatePassed=True, authorizationAttempted=True,
              sharedAccessGranted=True, authorizationCode=0, configurationReadScope='appEnabled', configurationReadState='readable',
              previousPublishState='notAttempted', previousPublishErrorCode=0))
-        save(status / (mi + '.imagecache.plist'), dict(schemaVersion=1, sdk='SDWebImage', state='ready', reason='none',
+        image_data = dict(schemaVersion=1, sdk='SDWebImage', state='ready', reason='none',
              runtimeInfo=runtime, installationCheck={'state': 'verified', 'errorCode': 0}, observed=1, eligible=1,
-             restricted=0, writesBlocked=0, queued=0, submitted=0, apiCompleted=0, skipped=0, pending=0,
-             updated=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).replace(tzinfo=None), bytesState='notMeasured'))
+             restricted=1, writesBlocked=0, queued=0, submitted=0, apiCompleted=0, skipped=0, pending=0,
+             updated=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).replace(tzinfo=None), bytesState='notMeasured')
+        zero=dict(attempts=0,allowed=0,blocked=0,nonemptyAttempts=0,nonemptyAllowed=0,nonemptyBlocked=0,emptyAttempts=0,emptyAllowed=0,emptyBlocked=0,overflow=False)
+        epoch=dict(epoch=1,configuration=1,installation=1,enabled=True,mode='prevent',identityState='verified',data=zero,extended=zero)
+        image_data['writeObservation']=dict(schemaVersion=3,scope='boundWriterDecisions',attemptBasis='dataAndKeyNonNil',allowedMeaning='originalCallForwarded',payloadBasis='lengthAtHookEntry',unclassifiedMeaning='totalMinusEmptyAndNonempty',diskPersistence='notMeasured',lastEpoch=1,droppedEpochs=0,truncated=False,overflow=False,epochs=[epoch],unattributed=dict(data=zero,extended=zero))
+        image_data['ownerWriteEvidence']=dict(schemaVersion=1,scope='singleImageCacheEngine',epochs=[dict(epoch=1,owners=[],omitted=False)])
+        save(status / (mi + '.imagecache.plist'), image_data)
         save(config, {mi: {'enabled': True, 'mode': 'prevent'},qq:{'enabled':False}})
         if not detach:
             ready = message(12)
@@ -138,10 +143,6 @@ def observe_candidate(green, base, detach):
             host_data=plistlib.loads((status/(mi+'.host.plist')).read_bytes())
             image_data=plistlib.loads((status/(mi+'.imagecache.plist')).read_bytes())
             image_data['discoveryCheck']=dict(schemaVersion=1,classMask=1,methodIndex=0,stage='complete',imageKind='main',source='qqImageFingerprint',failure='none')
-            zero=dict(attempts=0,allowed=0,blocked=0,nonemptyAttempts=0,nonemptyAllowed=0,nonemptyBlocked=0,emptyAttempts=0,emptyAllowed=0,emptyBlocked=0,overflow=False)
-            epoch=dict(epoch=1,configuration=1,installation=1,enabled=True,mode='prevent',identityState='verified',data=zero,extended=zero)
-            image_data['writeObservation']=dict(schemaVersion=3,scope='boundWriterDecisions',attemptBasis='dataAndKeyNonNil',allowedMeaning='originalCallForwarded',payloadBasis='lengthAtHookEntry',unclassifiedMeaning='totalMinusEmptyAndNonempty',diskPersistence='notMeasured',lastEpoch=1,droppedEpochs=0,truncated=False,overflow=False,epochs=[epoch],unattributed=dict(data=zero,extended=zero))
-            image_data['ownerWriteEvidence']=dict(schemaVersion=1,scope='singleImageCacheEngine',epochs=[dict(epoch=1,owners=[],omitted=False)])
             save(status/(qq+'.host.plist'),host_data);save(status/(qq+'.imagecache.plist'),image_data)
             save(config,{mi:{'enabled':True,'mode':'prevent'},qq:{'enabled':True,'mode':'prevent'}})
             promoted=message(12)
@@ -248,6 +249,19 @@ def main():
         assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
             'FAIL: verification-session: self-test failure preserves independent target identity blockers'], result.stdout + result.stderr
         print('PASS: fixed 272.1 self-test masking target blockers RED')
+        before_owner = subprocess.run(
+            ['git', 'show', '4321b879640595c2a247c6dae07dee5d1b1a873c:tools/diagnose/AxsCacheKeeperStandaloneDiagnostics.m'],
+            cwd=root, capture_output=True, check=True, timeout=15).stdout
+        assert hashlib.sha256(before_owner).hexdigest() == 'c3bcac8e74189144b8f48523edbbb2d87f1c65ea84ba9cd0f49d3cd6e28ff1ab'
+        old.write_bytes(before_owner)
+        subprocess.run(flags + [str(fixture), str(old), str(session)] + list(map(str, dependencies)) +
+                       ['-o', str(red)], check=True, timeout=60)
+        owner_home = output / 'owner-readiness-red'
+        owner_home.mkdir(mode=0o700)
+        result = subprocess.run([str(red), 'current-readiness', str(owner_home)], text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and not result.stdout.strip() and re.findall(r'^FAIL:.*$', result.stderr, re.MULTILINE) == [
+            'FAIL: verification-session: Baidu requires current matching source evidence'], result.stdout + result.stderr
+        print('PASS: fixed 289.1 historical Baidu source readiness RED')
         # Mutate only a temporary copy; prove the surrounding production bytes stay intact.
         session_bytes = session.read_bytes()
         session_text = session_bytes.decode('utf-8').replace('\r\n', '\n')
@@ -271,7 +285,7 @@ def main():
         subprocess.run(flags + ['-DAXS_CACHEKEEPER_DIAGNOSE_VERSION="0.7.2-252.1"'] +
                        list(map(str, [fixture, collector, session] + dependencies)) + ['-o', str(green)],
                        check=True, timeout=60)
-        for scenario in ('protocol', 'failure-diagnostic', 'target-readiness', 'collection', 'collection-failed', 'initial-disconnect'):
+        for scenario in ('protocol', 'failure-diagnostic', 'current-readiness', 'collection', 'collection-failed', 'initial-disconnect'):
             home = output / scenario
             home.mkdir(mode=0o700)
             subprocess.run([str(green), scenario, str(home)], check=True, timeout=60)

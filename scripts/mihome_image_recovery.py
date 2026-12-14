@@ -247,8 +247,7 @@ def _analyze(report, *, bundle=MI, installation=("11.10.201","11.10.201.367"),
     before = target(saved["apps"],bundle)["image"]
     require(before.get("state") in ("available", "missing"), "baselineUnavailable")
     previous = None
-    if before.get("state") == "available" and before.get("detailScope") != "budgetSummary" and "ownerWriteEvidence" in before["data"]:
-        previous = owner_frame(before["data"], captured, compact=True)
+    baseline = before["data"] if before.get("state") == "available" and before.get("detailScope") != "budgetSummary" else None
     anchor, fresh = None, False
     last_observed = 0
     blocked = set()
@@ -272,9 +271,17 @@ def _analyze(report, *, bundle=MI, installation=("11.10.201","11.10.201.367"),
         require(timestamp(event.get("sourceUpdated")) == current.updated, "receiptTimeConflict")
         if anchor is None:
             require(event.get("observation") in ("initialSavedObservation", "publishedChangeObserved"), "reportShape")
-            same = previous and previous.producer == current.producer
+            # 旧进程的截断或遗漏不能污染本轮。仅同一生产者需要逐项验证窗前计数。
+            if baseline and "ownerWriteEvidence" in baseline:
+                runtime = baseline["runtimeInfo"]
+                first = timestamp(runtime["firstObserved"])
+                if (runtime["packageVersion"], first) == current.producer:
+                    previous = owner_frame(baseline, captured, compact=True)
+                else:
+                    updated = timestamp(baseline["updated"])
+                    require(0 < first <= updated <= captured and updated < current.producer[1], "producerChanged")
             anchor = observed
-            if same:
+            if previous is not None:
                 progression(previous, current)
                 # 前置快照与观察开始不原子。旧进程第一次入窗仅作基线，不归因于本轮。
                 previous = current

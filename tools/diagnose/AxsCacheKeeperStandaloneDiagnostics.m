@@ -696,6 +696,7 @@ static NSString *AxsCacheKeeperImageMissingEvidence(NSDictionary *profile,NSDict
     }
     if(!currentImage || !currentHost)return @"currentProducerNotObserved";
     if(![host[@"runtimeInfo"] isEqual:runtime])return @"producerVersionOrProcessMismatch";
+    if ([image[@"state"] isEqual:@"disabled"] && [image[@"reason"] isEqual:@"appDisabled"]) return @"imagePolicyNotAdopted";
     if(![image[@"sdk"] isEqual:@"SDWebImage"] || ![image[@"installationCheck"][@"state"] isEqual:@"verified"] ||
        ![image[@"eligible"] unsignedIntegerValue] || ![image[@"reason"] isEqual:@"none"] ||
        ![@[@"ready",@"restricting",@"queued",@"apiCompleted"] containsObject:image[@"state"] ?: @""])return @"imageSDKNotReady";
@@ -705,18 +706,30 @@ static NSString *AxsCacheKeeperImageMissingEvidence(NSDictionary *profile,NSDict
         if (![discovery[@"stage"] isEqual:@"complete"] || ![discovery[@"failure"] isEqual:@"none"] ||
             ![discovery[@"imageKind"] isEqual:@"main"] || ![discovery[@"source"] isEqual:profile[@"source"]] ||
             ![discovery[@"classMask"] isEqual:profile[@"classMask"]]) return @"imageSourceNotReviewed";
-        NSDictionary *writer=image[@"writeObservation"] ?: image[@"writerSummary"];
-        NSArray *ownerEpochs=image[@"ownerWriteEvidence"][@"epochs"];
-        if (![image[@"ownerWriteEvidence"][@"scope"] isEqual:@"singleImageCacheEngine"] ||
-            ![image[@"ownerWriteEvidence"][@"epochs"] isKindOfClass:NSArray.class] ||
-            ![writer[@"payloadBasis"] isEqual:@"lengthAtHookEntry"] ||
-            ![writer[@"allowedMeaning"] isEqual:@"originalCallForwarded"] ||
-            ![writer[@"lastEpoch"] unsignedIntegerValue] || [writer[@"truncated"] boolValue] || [writer[@"overflow"] boolValue])
-            return @"ownerEvidenceUnavailable";
-        if (ownerEpochs.count!=[writer[@"lastEpoch"] unsignedIntegerValue]) return @"ownerEvidenceUnavailable";
-        for (NSDictionary *epoch in ownerEpochs)
-            if (!axs_cachekeeper_write_boolean(epoch[@"omitted"]) || [epoch[@"omitted"] boolValue]) return @"ownerEvidenceUnavailable";
+        if ([profile[@"source"] isEqual:@"imageFingerprint"] &&
+            (![discovery[@"schemaVersion"] isEqual:@2] || ![discovery[@"loadedRelation"][@"mainUUIDMatchesContract"] boolValue]))
+            return @"imageSourceNotReviewed";
     }
+    // 完整回执和技术摘要均来自已校验的投影。三个入口都要能按实例核对关闭后的转交。
+    NSDictionary *writer=image[@"writeObservation"] ?: image[@"writerSummary"];
+    NSDictionary *owners=image[@"ownerWriteEvidence"];
+    NSArray *ownerEpochs=owners[@"epochs"];
+    NSNumber *schema=image[@"writeObservation"] ? writer[@"schemaVersion"] : writer[@"sourceSchemaVersion"];
+    if (![schema isEqual:@3] || ![owners[@"scope"] isEqual:@"singleImageCacheEngine"] ||
+        ![writer[@"payloadBasis"] isEqual:@"lengthAtHookEntry"] || ![writer[@"allowedMeaning"] isEqual:@"originalCallForwarded"] ||
+        ![ownerEpochs isKindOfClass:NSArray.class] || !ownerEpochs.count ||
+        ownerEpochs.count!=[writer[@"lastEpoch"] unsignedIntegerValue] ||
+        [writer[@"truncated"] boolValue] || [writer[@"overflow"] boolValue]) return @"ownerEvidenceUnavailable";
+    for (NSDictionary *epoch in ownerEpochs)
+        if (!axs_cachekeeper_write_boolean(epoch[@"omitted"]) || [epoch[@"omitted"] boolValue]) return @"ownerEvidenceUnavailable";
+    NSDictionary *latest=[writer[@"epochs"] lastObject];
+    NSString *mode=app[@"configuration"][@"mode"];
+    if (![latest[@"epoch"] isEqual:writer[@"lastEpoch"]] || ![latest[@"installation"] unsignedIntegerValue])
+        return @"ownerEvidenceUnavailable";
+    NSNumber *expectedRestricted=[latest[@"mode"] isEqual:@"clean"] ? @0 : image[@"eligible"];
+    if (![latest[@"enabled"] boolValue] || ![latest[@"identityState"] isEqual:@"verified"] ||
+        (mode && ![mode isEqual:latest[@"mode"]]) || ![image[@"restricted"] isEqual:expectedRestricted])
+        return @"imagePolicyNotAdopted";
 
     // Process names are only a correlation. Reject ambiguous/reused names and records predating this process.
     NSDictionary *target=AxsCacheKeeperAcceptanceRow(processes[@"targets"],bundle), *match=nil;
@@ -754,7 +767,7 @@ NSDictionary *axs_cachekeeper_diagnose_target_readiness(NSDictionary *plan,NSDic
         NSMutableArray *blockingReasons=[NSMutableArray new];
         if(!verifierPassed)[blockingReasons addObject:@"toolVerificationFailed"];
         if(targetReason)[blockingReasons addObject:targetReason];
-        BOOL candidate=verifierPassed && [@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved"] containsObject:targetReason ?: @""];
+        BOOL candidate=verifierPassed && [@[@"configurationNotYetRecorded",@"hostDisabled",@"hostReceiptMissing",@"currentProducerNotObserved",@"processNotObserved",@"imagePolicyNotAdopted"] containsObject:targetReason ?: @""];
         NSMutableDictionary *capability=[@{@"scope":profile[@"scope"],@"state":!reason ? @"readyToTest" : candidate ? @"observationCandidate" : @"waitingForEvidence",
             @"reason":reason ?: @"eligibleImageReceiptAndProcessObservation",
             @"targetEvidenceReason":targetReason ?: @"eligibleImageReceiptAndProcessObservation",@"blockingReasons":blockingReasons,

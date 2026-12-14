@@ -137,6 +137,33 @@ static void probeBindingEpochRace(AxsCacheKeeperImageCache *engine,SDImageCache 
         [item[@"owner"] isEqual:@1] && [item[@"dataForwarded"] isEqual:@1] && axs_cachekeeper_image_cache_raw_projection(record)!=nil,
         "same disk persists the first disabled write and attributes it to the disabled owner");
 }
+// 进设置关闭后回到原 APP。把首笔写入确定地放在前台通知和异步复核之间。
+static void probeForegroundOff(AxsCacheKeeperImageCache *engine,SDImageCache *owner,BOOL pending) {
+    dispatch_sync(engine.work,^{});
+    NSData *payload=[@"first foreground payload" dataUsingEncoding:NSUTF8StringEncoding];
+    axs_cachekeeper_runtime_lazy_root=YES;
+    [owner.diskCache setData:payload forKey:@"limited"];
+    if (!pending) {probeMode(NO,@"prevent");dispatch_sync(engine.work,^{});}
+    dispatch_suspend(engine.work);
+    @try {
+        if (pending) probeMode(NO,@"prevent");
+        probeForeground();
+        [owner.diskCache setData:payload forKey:@"returned"];
+    } @finally {dispatch_resume(engine.work);}
+    dispatch_sync(engine.work,^{});
+    NSDictionary *record=engine.receipt;
+    NSArray *epochs=record[@"writeObservation"][@"epochs"],*groups=record[@"ownerWriteEvidence"][@"epochs"];
+    NSNumber *before=nil,*after=nil;
+    for (NSUInteger i=0;i<epochs.count;i++) {
+        NSDictionary *row=epochs[i],*entry=[groups[i][@"owners"] firstObject];
+        if ([row[@"enabled"] boolValue] && [entry[@"dataBlocked"] isEqual:@1]) before=entry[@"owner"];
+        if (![row[@"enabled"] boolValue] && [entry[@"dataForwarded"] isEqual:@1]) after=entry[@"owner"];
+    }
+    axs_cachekeeper_runtime_require(![NSFileManager.defaultManager fileExistsAtPath:[owner.diskCachePath stringByAppendingPathComponent:@"limited"]] &&
+        [[NSData dataWithContentsOfFile:[owner.diskCachePath stringByAppendingPathComponent:@"returned"]] isEqual:payload],"foreground returns the original disk after disable");
+    axs_cachekeeper_runtime_require([before isEqual:after] && [record[@"writeObservation"][@"unattributed"][@"data"][@"nonemptyAllowed"] isEqual:@0] &&
+        axs_cachekeeper_image_cache_raw_projection(record)!=nil,"foreground preserves the first disabled write on the original owner");
+}
 // 让后台持有已读完的旧快照，用户此时再送达通知，控制提交顺序而不依赖延时。
 static void probeReadRace(AxsCacheKeeperImageCache *engine,SDImageCache *owner,const char *scenario) {
     BOOL staleBackground=!strcmp(scenario,"read-background");
@@ -255,6 +282,7 @@ static void probeUnknownAfterOff(AxsCacheKeeperImageCache *engine,SDImageCache *
     dispatch_suspend(engine.work);
     @try {
         probeConfigure(!denied);probeConfigure(!denied);
+        probeForeground();
         [owner.diskCache setData:data forKey:@"during-notice"];
     } @finally {dispatch_resume(engine.work);}
     dispatch_sync(axs_cachekeeper_image_policy_queue,^{});dispatch_sync(engine.work,^{});
@@ -547,6 +575,10 @@ int main(int argc,const char *argv[]) {@autoreleasepool {
     }
     if (!strcmp(argv[1],"binding-epoch-race") || !strcmp(argv[1],"writer-epoch-race")) {
         probeBindingEpochRace(engine,owner,!strcmp(argv[1],"writer-epoch-race"));
+        printf("PASS: image-runtime-probe %s\n",argv[1]);return 0;
+    }
+    if (!strcmp(argv[1],"foreground-off") || !strcmp(argv[1],"foreground-pending-off")) {
+        probeForegroundOff(engine,owner,!strcmp(argv[1],"foreground-pending-off"));
         printf("PASS: image-runtime-probe %s\n",argv[1]);return 0;
     }
     if (!strncmp(argv[1],"read-",5)) {

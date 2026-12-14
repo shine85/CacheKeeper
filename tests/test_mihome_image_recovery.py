@@ -191,6 +191,33 @@ class MiHomeImageRecoveryTests(unittest.TestCase):
                     sample["observation"]["records"][0].update(startedSeconds=START - 10)
                 self.assertNotEqual(analyze(raw)["state"], "observed")
 
+    def test_old_producer_truncation_does_not_poison_current_owner_evidence(self):
+        raw = report()
+        old = raw["savedBefore"]["apps"][0]["image"]["data"]
+        old["writeObservation"]["truncated"] = True
+        old["writeObservation"]["droppedEpochs"] = 1
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+        old["runtimeInfo"]["packageVersion"] = "0.7.2-238.1"
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+        old["runtimeInfo"]["firstObserved"] = 900
+        old["updated"] = 945
+        self.assertEqual(analyze(raw)["state"], "observed")
+        # 旧快照只能丢弃，当前进程仍须在窗口内建立自己的计数基线。
+        raw["stateTimeline"]["samples"].pop(0)
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+
+    def test_same_version_relaunch_discards_previous_instance_gaps(self):
+        raw = report()
+        old = raw["savedBefore"]["apps"][0]["image"]["data"]
+        old["ownerWriteEvidence"]["epochs"][0]["omitted"] = True
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+        old["runtimeInfo"]["firstObserved"] = 900
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+        old["updated"] = 945
+        self.assertEqual(analyze(raw)["state"], "observed")
+        old["runtimeInfo"]["firstObserved"] = 960
+        self.assertNotEqual(analyze(raw)["state"], "observed")
+
     def test_counter_reset_and_historical_counts_are_not_new_writes(self):
         for count in (2, 1):
             with self.subTest(count=count):

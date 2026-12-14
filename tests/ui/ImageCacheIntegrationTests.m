@@ -128,6 +128,41 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     XCTAssertEqualObjects(self.engine.receipt[@"submitted"],@0);
 #endif
 }
+- (void)testFirstForegroundWriteRetainsDisabledOwnerBeforeRevalidation {
+#if !AXS_CACHEKEEPER_IMAGE_LEGACY_RED
+    SDImageCache *owner=[self axs_cachekeeper_owner:@"foreground-off" config:nil];
+    NSData *payload=[self axs_cachekeeper_payload];
+    [self axs_cachekeeper_state:@{@"enabled":@YES,@"mode":@"prevent"}];
+    NSNumber *unattributed=self.engine.receipt[@"writeObservation"][@"unattributed"][@"data"][@"nonemptyAllowed"];
+    XCTAssertNotNil(unattributed);
+    [owner storeImageDataToDisk:payload forKey:@"limited"];
+    XCTAssertNil([owner diskImageDataForKey:@"limited"]);
+    NSDictionary *off=@{@"enabled":@NO,@"mode":@"prevent"};
+    @synchronized(self) {
+        self.context[@"appState"]=off;self.context[@"installation"]=@"";
+        self.context[@"installationCheck"]=@{@"state":@"notRequested",@"errorCode":@0};
+    }
+    dispatch_queue_t queue=self.engine.work;
+    dispatch_suspend(queue);
+    @try {
+        [self.engine applyAppStateNotice:off];
+        [self.engine didBecomeActive];
+        [owner storeImageDataToDisk:payload forKey:@"first"];
+        XCTAssertEqualObjects([owner diskImageDataForKey:@"first"],payload);
+    } @finally {dispatch_resume(queue);}
+    dispatch_sync(queue,^{});
+    NSDictionary *receipt=self.engine.receipt;
+    NSArray *epochs=receipt[@"writeObservation"][@"epochs"],*groups=receipt[@"ownerWriteEvidence"][@"epochs"];
+    NSNumber *blocked=nil,*forwarded=nil;
+    for (NSUInteger i=0;i<epochs.count;i++) {
+        NSDictionary *epoch=epochs[i],*entry=[groups[i][@"owners"] firstObject];
+        if ([epoch[@"enabled"] boolValue] && [entry[@"dataBlocked"] isEqual:@1]) blocked=entry[@"owner"];
+        if (![epoch[@"enabled"] boolValue] && [entry[@"dataForwarded"] isEqual:@1]) forwarded=entry[@"owner"];
+    }
+    XCTAssertNotNil(blocked);XCTAssertEqualObjects(blocked,forwarded);
+    XCTAssertEqualObjects(receipt[@"writeObservation"][@"unattributed"][@"data"][@"nonemptyAllowed"],unattributed);
+#endif
+}
 - (void)testDelayedBackgroundPreparationActuallyRemovesSDKFiles {
 #if !AXS_CACHEKEEPER_IMAGE_LEGACY_RED
     SDImageCache *owner=[self axs_cachekeeper_owner:@"delayed-runtime" config:nil];

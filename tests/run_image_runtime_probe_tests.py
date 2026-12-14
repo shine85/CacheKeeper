@@ -70,6 +70,7 @@ def main():
         # 每个回退实验只改变对应决定。旧读覆盖、过期连带撤销及漏计均须命中指定断言。
         current=(ROOT/"AxsCacheKeeperImageCache.m").read_text(encoding="utf-8")
         regressions=(
+            ("foreground-off", "if (!explicitOff) [self axs_cachekeeper_release_writers:0];", "(void)explicitOff;[self axs_cachekeeper_release_writers:0];", "foreground preserves the first disabled write on the original owner"),
             ("writer-publication", "if (schedule) [engine axs_cachekeeper_schedule_writer_publication];", "(void)schedule;", "foreground writers publish without manual refresh"),
             ("interrupted-reopen", "if (axs_cachekeeper_app_enabled(self.pendingState)) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];", "(void)previous;", "unadopted policy cannot bridge two recovery phases"),
             ("interrupted-off", "if (!scope[@\"enabled\"]) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];", "(void)scope;", "access interruption breaks continuity even when preparation only sees off"),
@@ -94,7 +95,7 @@ def main():
             print("PASS: image-runtime-probe exact policy RED "+scenario)
         binary=folder/"image-probes";run(flags+sources+["-o",str(binary)],check=True)
         for scenario in ("writer-publication","receipt-io","receipt-order","receipt-terminal","same","changed","access","installation","delayed","rapid","late-provider","legacy-request","initial-background",
-                         "restore-off","restore-clean","restore-rapid","restore-clean-rapid","restore-repeat-off","receipt-terminal-off",
+                         "foreground-off","foreground-pending-off","restore-off","restore-clean","restore-rapid","restore-clean-rapid","restore-repeat-off","receipt-terminal-off",
                          "read-off","read-clean","read-repeat","read-expiry","read-background",
                          "interrupted-off","interrupted-reopen","interrupted-clean","unknown-entry","unknown-switch","unknown-access","unknown-corrupt","binding-epoch-race","writer-epoch-race",
                          "commit-off","commit-clean","commit-directory","commit-webkit"):

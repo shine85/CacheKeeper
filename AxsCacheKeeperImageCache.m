@@ -1436,8 +1436,14 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     dispatch_async(self.work,^{NSUInteger event=[self axs_cachekeeper_begin_event:@"configuration" context:context current:YES];[self startObserving];[self axs_cachekeeper_refresh_event:event];axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];if (completion) completion();});
 }
 - (void)didBecomeActive {
-    @synchronized(self) {self.foreground=YES;self.hasTime=NO;}
-    [self axs_cachekeeper_cancel];
+    @synchronized(self) {
+        self.foreground=YES;self.hasTime=NO;self.generation++;
+        // 回前台先撤销排队清理。明确关闭已解除限写，保留原有的转交计量直到复核。
+        // 此处不创建新周期，失读、重开和失效实例都不能借前台事件重新取得归属。
+        id state=self.pendingState ?: self.context[@"appState"];
+        BOOL explicitOff=axs_cachekeeper_has_app_switch(state) && !axs_cachekeeper_app_enabled(state);
+        if (!explicitOff) [self axs_cachekeeper_release_writers:0];
+    }
     NSDictionary *context=[self axs_cachekeeper_operation_context];
     dispatch_async(self.work,^{NSUInteger event=[self axs_cachekeeper_begin_event:@"foreground" context:context current:YES];[self startObserving];[self axs_cachekeeper_refresh_event:event];axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];});
 }

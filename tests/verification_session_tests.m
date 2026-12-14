@@ -266,14 +266,17 @@ static int axs_cachekeeper_session_observe_candidate(NSString *base,int fd,NSStr
         [base stringByAppendingPathComponent:@"plugin"],@[],24,.1,^NSDictionary *(NSError **error){(void)error;return plan;},
         ^NSDictionary *(NSString *directory){(void)directory;return @{@"state":@"passed"};},fd);
 }
-static void axs_cachekeeper_session_target_readiness(NSString *base) {
+static void axs_cachekeeper_session_target_readiness(NSString *base,BOOL currentChecks) {
     NSString *mi=@"com.xiaomi.mihome",*version=@"0.7.2-252.1";
     NSDictionary *installation=@{@"bundle":mi,@"version":@"11.10.201",@"build":@"11.10.201.367",@"installationState":@"verified"};
     NSDictionary *plan=@{@"applicationMetadata":@[installation]};
     NSDictionary *runtime=@{@"schemaVersion":@1,@"packageVersion":version,@"firstObserved":@110};
     NSDictionary *host=@{@"runtimeInfo":runtime,@"updated":@120,@"configurationReadState":@"readable",
         @"existingContainerGatePassed":@YES,@"sharedAccessGranted":@YES};
+    AxsCacheKeeperWriteObservation observation={0};axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
     NSDictionary *image=@{@"runtimeInfo":runtime,@"updated":@120,@"sdk":@"SDWebImage",@"eligible":@1,
+        @"restricted":@1,@"writeObservation":axs_cachekeeper_write_observation_record(observation),
+        @"ownerWriteEvidence":axs_cachekeeper_owner_write_evidence_record(&observation),
         @"state":@"ready",@"reason":@"none",@"installationCheck":@{@"state":@"verified",@"errorCode":@0}};
     NSDictionary *process=@{@"candidateBundles":@[mi],@"association":@"executableName",@"pid":@5,@"startedSeconds":@100,@"startedMicroseconds":@0};
     NSDictionary *target=@{@"bundle":mi,@"nameSource":@"verifiedInstallationMetadata",@"state":@"nameMatched",@"matches":@1};
@@ -347,7 +350,7 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
     [hostFile addEntriesFromDictionary:@{@"schemaVersion":@1,@"source":@"hostAutomatic",@"transportTrust":@"unauthenticated",
         @"authorizationAttempted":@YES,@"authorizationCode":@0,@"configurationReadScope":@"appEnabled",
         @"previousPublishState":@"notAttempted",@"previousPublishErrorCode":@0}];
-    [imageFile addEntriesFromDictionary:@{@"schemaVersion":@1,@"observed":@1,@"restricted":@0,@"writesBlocked":@0,
+    [imageFile addEntriesFromDictionary:@{@"schemaVersion":@1,@"observed":@1,@"restricted":@1,@"writesBlocked":@0,
         @"queued":@0,@"submitted":@0,@"apiCompleted":@0,@"skipped":@0,@"pending":@0,
         @"updated":[NSDate dateWithTimeIntervalSince1970:120],@"bytesState":@"notMeasured"}];
     axs_cachekeeper_session_require([config writeToFile:[base stringByAppendingPathComponent:@"appEnabled.plist"] atomically:YES] &&
@@ -365,10 +368,17 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
                            @[@"com.baidu.netdisk",@"13.37.5",@"13.37.5.10",@"imageFingerprint",@15,@"baiduOrdinaryImageCloseRecovery"]]) {
         NSString *bundle=spec[0];
         NSDictionary *discovery=@{@"schemaVersion":@1,@"classMask":spec[4],@"methodIndex":@0,@"stage":@"complete",@"imageKind":@"main",@"source":spec[3],@"failure":@"none"};
+        if ([bundle isEqual:@"com.baidu.netdisk"]) {
+            NSDictionary *relation=@{@"schemaVersion":@1,@"classPresentMask":@15,@"classNameKnownMask":@15,@"classNameEqualsMainMask":@15,
+                @"classResolvedMask":@0,@"classLoadedMainMask":@0,@"classUUIDMatchesMainMask":@0,
+                @"originalResolvedMask":@15,@"originalBaseIsMainMask":@15,@"originalUUIDMatchesMainMask":@15,
+                @"helperResolvedMask":@3,@"helperBaseIsMainMask":@3,@"helperUUIDMatchesMainMask":@3,
+                @"initializerUsesSavedOriginal":@YES,@"initializerResolved":@YES,@"initializerBaseIsMain":@YES,@"initializerUUIDMatchesMain":@YES,
+                @"mainUUIDResolved":@YES,@"mainUUIDMatchesContract":@YES,@"mainLayoutChecked":@YES};
+            NSDictionary *check=@{@"schemaVersion":@1,@"accepted":@YES,@"stage":@"complete",@"reason":@"none",@"methodIndex":@0,@"helperIndex":@0};
+            discovery=edit(edit(edit(discovery,@"schemaVersion",@2),@"sourceCheck",check),@"loadedRelation",relation);
+        }
         NSMutableDictionary *narrow=[imageFile mutableCopy];narrow[@"discoveryCheck"]=discovery;
-        AxsCacheKeeperWriteObservation observation={0};axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
-        narrow[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
-        narrow[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observation);
         NSDictionary *metadata=@{@"bundle":bundle,@"version":spec[1],@"build":spec[2],@"installationState":@"verified"};
         NSDictionary *narrowPlan=@{@"applicationMetadata":@[metadata]};
         NSDictionary *narrowProcess=edit(process,@"candidateBundles",@[bundle]),*narrowTarget=edit(target,@"bundle",bundle);
@@ -385,6 +395,16 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
         axs_cachekeeper_session_require([narrowReady[@"targets"][bundle][@"state"] isEqual:@"notImplemented"] &&
             [capability[@"scope"] isEqual:spec[5]] && [capability[@"state"] isEqual:@"readyToTest"] &&
             [narrowReady[@"readyCapabilities"] isEqual:@[@{@"bundle":bundle,@"scope":spec[5]}]],"only proven ordinary image capability is ready, never the private-cache parent");
+        if (currentChecks && discovery[@"loadedRelation"]) {
+            NSDictionary *legacy=edit(edit(edit(discovery,@"schemaVersion",@1),@"sourceCheck",nil),@"loadedRelation",nil);
+            NSDictionary *mismatch=edit(discovery,@"loadedRelation",edit(discovery[@"loadedRelation"],@"mainUUIDMatchesContract",@NO));
+            for (NSDictionary *old in @[legacy,mismatch]) {
+                NSDictionary *envelope=edit(narrowApp[@"image"],@"data",edit(narrowApp[@"image"][@"data"],@"discoveryCheck",old));
+                NSDictionary *other=edit(narrowSaved,@"apps",@[edit(narrowApp,@"image",envelope)]);
+                NSDictionary *bad=axs_cachekeeper_diagnose_target_readiness(narrowPlan,other,narrowProcesses,version,YES);
+                axs_cachekeeper_session_require(![bad[@"readyTargets"] count],"Baidu requires current matching source evidence");
+            }
+        }
         for (NSString *fault in @[@"version",@"source",@"owner",@"omittedOwner",@"producer",@"duplicate",@"selftest"]) {
             NSMutableDictionary *badPlan=[narrowPlan mutableCopy],*badSaved=[narrowSaved mutableCopy];
             NSMutableDictionary *badApp=[narrowApp mutableCopy],*badEnvelope=[badApp[@"image"] mutableCopy],*badImage=[badEnvelope[@"data"] mutableCopy];
@@ -413,6 +433,29 @@ static void axs_cachekeeper_session_target_readiness(NSString *base) {
     axs_cachekeeper_session_require([blockedOnly[@"targets"][mi][@"targetEvidenceReason"] isEqual:@"eligibleImageReceiptAndProcessObservation"] &&
         [blockedOnly[@"targets"][mi][@"blockingReasons"] isEqual:@[@"toolVerificationFailed"]] &&
         [blockedOnly[@"readyTargets"] isEqual:@[]],"independent eligibility does not bypass failed tool verification");
+    if (!currentChecks) return;
+    NSDictionary *missing=assess(plan,host,edit(image,@"ownerWriteEvidence",nil),@[process],target,YES);
+    axs_cachekeeper_session_require([missing[@"targets"][mi][@"reason"] isEqual:@"ownerEvidenceUnavailable"] && ![missing[@"readyTargets"] count],
+        "MiHome without an owner ledger cannot invite a recovery test");
+    NSDictionary *writer=image[@"writeObservation"],*epoch=[writer[@"epochs"] lastObject];
+    for (NSDictionary *unready in @[edit(image,@"restricted",@0),edit(image,@"writeObservation",edit(writer,@"epochs",@[edit(epoch,@"mode",@"auto")])),
+        edit(image,@"writeObservation",edit(writer,@"epochs",@[edit(epoch,@"enabled",@NO)])),edit(image,@"writeObservation",edit(writer,@"truncated",@YES)),
+        edit(image,@"writeObservation",edit(writer,@"epochs",@[edit(epoch,@"installation",@0)]))]) {
+        NSDictionary *decision=assess(plan,host,unready,@[process],target,YES);
+        axs_cachekeeper_session_require(![decision[@"readyTargets"] count],"pending policy or incomplete owner evidence cannot invite a recovery test");
+    }
+    NSDictionary *waiting=assess(plan,host,edit(image,@"restricted",@0),@[process],target,YES);
+    axs_cachekeeper_session_require([waiting[@"observationTargets"] isEqual:@[mi]] && ![waiting[@"readyTargets"] count] &&
+        [waiting[@"targets"][mi][@"reason"] isEqual:@"imagePolicyNotAdopted"],"pending adoption keeps the observation channel open without authorizing acceptance");
+    NSDictionary *held=assess(plan,host,edit(image,@"restricted",@0),@[process],target,NO);
+    axs_cachekeeper_session_require(![held[@"observationTargets"] count] && ![held[@"readyTargets"] count],"waiting never bypasses tool verification");
+    NSDictionary *cleanWriter=edit(writer,@"epochs",@[edit(epoch,@"mode",@"clean")]);
+    NSDictionary *cleanApp=edit(savedApp,@"configuration",@{@"enabled":@YES,@"mode":@"clean"});
+    NSDictionary *cleanImage=edit(edit(image,@"writeObservation",cleanWriter),@"restricted",@0);
+    cleanApp=edit(cleanApp,@"image",@{@"state":@"available",@"data":cleanImage});
+    NSDictionary *clean=axs_cachekeeper_diagnose_target_readiness(plan,edit(saved,@"apps",@[cleanApp]),
+        @{@"records":@[process],@"state":@"available",@"targets":@[target]},version,YES);
+    axs_cachekeeper_session_require([clean[@"readyTargets"] isEqual:@[mi]],"clean-only stage remains available without restricted owners");
 }
 #endif
 static void axs_cachekeeper_session_collection(NSString *base,BOOL failure) {
@@ -467,7 +510,8 @@ int main(int argc,char *argv[]) {@autoreleasepool {
     else if(!strcmp(argv[1],"failure-diagnostic"))axs_cachekeeper_session_failure_diagnostic(base,@(argv[0]),NO);
     else if(!strcmp(argv[1],"failure-diagnostic-token"))axs_cachekeeper_session_failure_diagnostic(base,@(argv[0]),YES);
 #if !defined(AXS_CACHEKEEPER_SESSION_BASELINE) && !defined(AXS_CACHEKEEPER_TARGET_READINESS_BASELINE)
-    else if(!strcmp(argv[1],"target-readiness"))axs_cachekeeper_session_target_readiness(base);
+    else if(!strcmp(argv[1],"target-readiness"))axs_cachekeeper_session_target_readiness(base,NO);
+    else if(!strcmp(argv[1],"current-readiness"))axs_cachekeeper_session_target_readiness(base,YES);
     else if(!strcmp(argv[1],"initial-disconnect"))axs_cachekeeper_session_initial_disconnect(base);
 #endif
     else axs_cachekeeper_session_collection(base,!strcmp(argv[1],"collection-failed"));
