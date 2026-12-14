@@ -275,9 +275,16 @@
     }
     return notes;
 }
-- (void)axs_cachekeeper_recheck_snapshot:(NSDictionary *)snapshot path:(NSString *)relative generation:(NSUInteger)generation action:(void (^)(CKScanPage *))action {
+- (BOOL)axs_cachekeeper_can_recheck:(NSDictionary *)snapshot generation:(NSUInteger)generation forAction:(BOOL)action {
     if (!self.statusTimer || self.timer || self.axs_cachekeeper_backgrounded || !self.bundle.length ||
-        generation!=self.axs_cachekeeper_visibleGeneration || snapshot!=self.axs_cachekeeper_scanSnapshot) return;
+        generation!=self.axs_cachekeeper_visibleGeneration || snapshot!=self.axs_cachekeeper_scanSnapshot) return NO;
+    // 首次状态刷新在 viewWillAppear 发起，目录动作还必须属于当前可见页面。
+    if (!action) return YES;
+    UINavigationController *navigation=self.navigationController;
+    return self.viewIfLoaded.window && (!navigation || navigation.topViewController==self);
+}
+- (void)axs_cachekeeper_recheck_snapshot:(NSDictionary *)snapshot path:(NSString *)relative generation:(NSUInteger)generation action:(void (^)(CKScanPage *))action {
+    if (![self axs_cachekeeper_can_recheck:snapshot generation:generation forAction:action!=nil]) return;
     if (action && (self.axs_cachekeeper_recordChanged || ![snapshot[@"bundle"] isEqual:self.bundle] || ![snapshot[@"scanRelease"] count])) return;
     if (!action && self.axs_cachekeeper_refreshPending) return;
     if (!action) self.axs_cachekeeper_refreshPending=YES;
@@ -306,7 +313,7 @@
             dispatch_async(dispatch_get_main_queue(),^{
                 if (generation!=self.axs_cachekeeper_visibleGeneration) return;
                 if (!action) self.axs_cachekeeper_refreshPending=NO;
-                if (!self.statusTimer || self.timer || snapshot!=self.axs_cachekeeper_scanSnapshot || ![self.bundle isEqual:bundle]) return;
+                if (![self axs_cachekeeper_can_recheck:snapshot generation:generation forAction:action!=nil] || ![self.bundle isEqual:bundle]) return;
                 BOOL changed=replace || self.axs_cachekeeper_recordChanged!=stale || (release && ![self.installedRelease isEqual:release]) ||
                     ![self.axs_cachekeeper_containerNotes isEqual:notes];
                 if (replace || stale!=self.axs_cachekeeper_recordChanged) [self axs_cachekeeper_invalidate_actions];
@@ -349,8 +356,9 @@
     [self axs_cachekeeper_refresh_visible_release];
 }
 - (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];[self.statusTimer invalidate];self.statusTimer=nil;
     [self axs_cachekeeper_invalidate_actions];
+    [self.statusTimer invalidate];self.statusTimer=nil;
+    [super viewWillDisappear:animated];
     [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidEnterBackgroundNotification object:nil];
     [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
 }
@@ -555,7 +563,8 @@
         NSDictionary *result=[self axs_cachekeeper_receipt:@"network"];
         if (!result) cell.detailTextLabel.text=[cell.detailTextLabel.text stringByAppendingString:@"\n网络缓存记录读取失败"];
         else if (result.count) {
-            NSString *status=[result[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
+            NSString *status=[result[@"policyObservation"] isEqual:@"configurationUnavailable"] ? @"配置不可用，未确认当前设置或主动关闭" :
+                [result[@"policyObservation"] isEqual:@"capacityRestoreReported"] ? @"此宿主进程已完成容量恢复配置" :
                 [result[@"policyObservation"] isEqual:@"disabledInProcess"] ? @"此宿主进程未启用限制" : [result[@"prevent"] boolValue] ? ([result[@"applied"] boolValue] ? @"容量与存储入口策略已配置" : @"限制未全部应用") :
                 ([result[@"applied"] boolValue] ? @"本次未请求限制，未确认此前限制生效或恢复" : @"容量恢复待重试");
             NSString *panelVersion=[[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CacheKeeperPackageVersion"];

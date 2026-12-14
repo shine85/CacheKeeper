@@ -298,10 +298,14 @@ static inline BOOL axs_cachekeeper_container_bundle_path(NSString *path) {
     NSString *leaf=parts[1];
     return [leaf isKindOfClass:NSString.class] && [[leaf lowercaseString] hasSuffix:@".app"];
 }
+// 未配置、配置失读与用户主动关闭都放行写入，只有明确开关才能作为恢复证据。
+static inline BOOL axs_cachekeeper_has_app_switch(id state) {
+    return axs_cachekeeper_state_valid(state) && ([state isKindOfClass:NSNumber.class] ||
+        ([state isKindOfClass:NSDictionary.class] && state[@"enabled"]!=nil));
+}
 static inline BOOL axs_cachekeeper_app_enabled(id state) {
-    if (!state || !axs_cachekeeper_state_valid(state)) return NO;
-    if ([state isKindOfClass:NSNumber.class]) return [state boolValue];
-    return [state isKindOfClass:NSDictionary.class] && [state[@"enabled"] isKindOfClass:NSNumber.class] && [state[@"enabled"] boolValue];
+    if (!axs_cachekeeper_has_app_switch(state)) return NO;
+    return [state isKindOfClass:NSNumber.class] ? [state boolValue] : [state[@"enabled"] boolValue];
 }
 // Re-read both inputs at the execution gate, including jobs with only nonstandard roots.
 // Missing directory choices permit auto-discovery; missing APP consent never permits deletion.
@@ -447,6 +451,17 @@ static inline NSArray<NSString *> *axs_cachekeeper_effective_paths(NSArray *sele
     NSMutableArray *result=[axs_cachekeeper_cache_paths(paths) mutableCopy];
     for (NSString *path in paths) if (axs_cachekeeper_log_path_valid(path) && ![result containsObject:path]) [result addObject:path];
     return axs_cachekeeper_parent_paths(result);
+}
+// 目录选择和安装身份来自另两份输入。网络、WebKit 等选项不改变图片清理授权。
+static inline NSDictionary *axs_cachekeeper_image_scope(id state) {
+    if (!axs_cachekeeper_has_app_switch(state)) return @{};
+    if (!axs_cachekeeper_app_enabled(state)) return @{@"enabled":@NO};
+    return @{@"enabled":@YES,@"autoDiscover":@(axs_cachekeeper_auto_discover(state)),
+        @"excludedPaths":axs_cachekeeper_exclusions(state),@"logPaths":axs_cachekeeper_log_paths(state)};
+}
+static inline BOOL axs_cachekeeper_same_image_policy(id left,id right) {
+    if (![axs_cachekeeper_image_scope(left) isEqual:axs_cachekeeper_image_scope(right)]) return NO;
+    return !axs_cachekeeper_app_enabled(left) || [axs_cachekeeper_mode(left) isEqual:axs_cachekeeper_mode(right)];
 }
 static inline NSMutableDictionary *axs_cachekeeper_app_state(id previous, BOOL enabled) {
     // 唯一状态归一化入口（方案任务 8）：旧 fullClear 键在此丢弃（不再写入新状态），

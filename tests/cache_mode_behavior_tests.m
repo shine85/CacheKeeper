@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "../AxsCacheKeeperPolicy.h"
 #import "../AxsCacheKeeperNetworkCache.h"
+#import "../AxsCacheKeeperNetworkPolicyReceipt.h"
 #import "AxsCacheKeeperPreferenceRefresh.h"
 
 extern void axs_cachekeeper_run_network_mode_tests(NSString *fixture);
@@ -296,6 +297,15 @@ int main(int argc,const char **argv) {
             NSDictionary *clean=@{@"enabled":@YES,@"mode":@"clean",@"urlCache":@YES};
             NSDictionary *limited=@{@"enabled":@YES,@"mode":@"prevent",@"urlCache":@YES};
             NSDictionary *off=@{@"enabled":@NO,@"mode":@"prevent",@"urlCache":@YES};
+            ckcheck(axs_cachekeeper_network_request(nil)==AxsCacheKeeperNetworkRequestUnknown &&
+                axs_cachekeeper_network_request(@{@"mode":@"prevent"})==AxsCacheKeeperNetworkRequestUnknown &&
+                axs_cachekeeper_network_request(@{@"enabled":@2})==AxsCacheKeeperNetworkRequestUnknown &&
+                axs_cachekeeper_network_request(@NO)==AxsCacheKeeperNetworkRequestOff &&
+                axs_cachekeeper_network_request(@YES)==AxsCacheKeeperNetworkRequestLimit &&
+                axs_cachekeeper_network_request(clean)==AxsCacheKeeperNetworkRequestUnrestricted &&
+                axs_cachekeeper_network_request(limited)==AxsCacheKeeperNetworkRequestLimit &&
+                axs_cachekeeper_network_request(off)==AxsCacheKeeperNetworkRequestOff,
+                "only an explicit valid switch can certify network disable");
             ckcheck(axs_cachekeeper_configure_network_cache(axs_cachekeeper_should_prevent(clean)),"configure clean");
             NSURLCache *control=ckcache(root,@"clean",url);ckstore(control,@"clean");
             ckcheck(ckwait(^BOOL{return [[control cachedResponseForRequest:ckrequest(@"clean")].data isEqual:ckpayload()];}),"clean mode real disk response is readable");

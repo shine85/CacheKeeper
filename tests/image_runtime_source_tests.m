@@ -49,6 +49,9 @@ static _Thread_local BOOL axs_cachekeeper_runtime_hold_writer_getter;
 static atomic_uint axs_cachekeeper_runtime_source_checks,axs_cachekeeper_runtime_helper_checks;
 // Constructor fixture faults do not replace any IMP or relax an adapter gate.
 static unsigned axs_cachekeeper_runtime_constructor_fault;
+#if AXS_CACHEKEEPER_RUNTIME_PROBE
+static void (^axs_cachekeeper_runtime_disk_getter_probe)(id);
+#endif
 static atomic_uint axs_cachekeeper_runtime_getter_calls;
 static atomic_uint axs_cachekeeper_runtime_provider_reads;
 static BOOL axs_cachekeeper_runtime_forbid_getters;
@@ -151,7 +154,12 @@ static void axs_cachekeeper_runtime_getter(void) {
 @end
 @implementation SDImageCache
 @synthesize diskCache=_diskCache,diskCachePath=_diskCachePath,config=_config,ioQueue=_ioQueue,memoryCache=_memoryCache;
-- (SDDiskCache *)diskCache {axs_cachekeeper_runtime_getter();axs_cachekeeper_runtime_deferred_owner(self);return _diskCache;}
+- (SDDiskCache *)diskCache {
+#if AXS_CACHEKEEPER_RUNTIME_PROBE
+    if (axs_cachekeeper_runtime_disk_getter_probe) axs_cachekeeper_runtime_disk_getter_probe(self);
+#endif
+    axs_cachekeeper_runtime_getter();axs_cachekeeper_runtime_deferred_owner(self);return _diskCache;
+}
 - (NSString *)diskCachePath {axs_cachekeeper_runtime_getter();return _diskCachePath;}
 - (SDImageCacheConfig *)config {axs_cachekeeper_runtime_getter();return _config;}
 - (dispatch_queue_t)ioQueue {axs_cachekeeper_runtime_getter();return _ioQueue;}

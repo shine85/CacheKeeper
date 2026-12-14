@@ -76,7 +76,12 @@ def execute(name, failures=None, bad_pin=None, ambiguous_spec=False):
             assert "-skipPackageUpdates" in command
             result = Path(command[command.index("-resultBundlePath") + 1])
             stage = RESULTS[result.name]
-            result.mkdir(parents=True)
+            if failures.get(stage) != "missingBundle":
+                result.mkdir(parents=True)
+            if failures.get(stage) not in ("missingInfo", "missingBundle"):
+                (result / "Info.plist").write_bytes(b"fixture")
+            if failures.get(stage) == "timeout":
+                (result / "Staging").mkdir()
             suites.append(stage)
             expected_timeout = 1200 if stage == "Search" else 420
             assert command[-2:] == ["-parallel-testing-enabled", "NO"]
@@ -168,7 +173,9 @@ cases = [
     ("sdk521_fails_continue", {"SDK521": "exit"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "5.21.7"),
     ("scanpage_failure_continue", {"ScanPage": "exit"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "ScanPage"),
     ("scanpage_attachment_failure_continue", {"exportScanPage": "exit"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "attachments"),
-    ("search_timeout_continue", {"Search": "timeout"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "Search"),
+    ("search_timeout_continue", {"Search": "timeout"}, None, False, ALL_SUITES, ALL_EXPORTS[:-1], True, "Search"),
+    ("missing_result_bundle", {"ScanPage": "missingBundle"}, None, False, ALL_SUITES, ALL_EXPORTS[1:], True, "ScanPageTests.xcresult"),
+    ("missing_result_info", {"ScanPage": "missingInfo"}, None, False, ALL_SUITES, ALL_EXPORTS[1:], True, "ScanPageTests.xcresult"),
     ("sdk515_fails", {"SDK515": "exit"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "5.15.5"),
     ("all_suites_fail", {name: "exit" for name in ALL_SUITES}, None, False, ALL_SUITES, ALL_EXPORTS, True, "5.15.5"),
     ("launch_error_continue", {"WebKit": "oserror"}, None, False, ALL_SUITES, ALL_EXPORTS, True, "WebKit"),
@@ -225,6 +232,14 @@ def main(argv=None):
             errors.append("cleanup history baseline missing from completed suite ledger")
         if name.startswith("history_summary_") and ledger["suites"].get("Cleanup history summary baseline") != ("timeout" if "timeout" in name else "failed"):
             errors.append("cleanup history failure is absent from suite ledger")
+        if name in ("search_timeout_continue", "missing_result_info", "missing_result_bundle"):
+            bundle = "Results.xcresult" if name == "search_timeout_continue" else "ScanPageTests.xcresult"
+            if not ledger or ledger.get('unfinishedResults') != [bundle]:
+                errors.append("unfinished result bundle not recorded")
+            if name.startswith("missing_result_") and ledger["suites"].get("ScanPage") != "failed":
+                errors.append("missing result still reported as a passed suite")
+            if name == "search_timeout_continue" and ledger['suites'].get('Search/XCUI') != 'timeout':
+                errors.append("attachment handling changed the original test timeout")
         if name.startswith('discovery_') and 'boot' in result['commands']:
             errors.append('failed discovery must not boot a simulator')
         if summary_label:

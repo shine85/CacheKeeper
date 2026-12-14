@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "AxsCacheKeeperImageWriteObservation.h"
 static void observe(AxsCacheKeeperWriteObservation *value,uint64_t epoch,unsigned writer,bool blocked,bool nonempty) {
 #if AXS_CACHEKEEPER_WRITE_PAYLOAD_OBSERVATION
@@ -8,7 +9,29 @@ static void observe(AxsCacheKeeperWriteObservation *value,uint64_t epoch,unsigne
     (void)nonempty;axs_cachekeeper_write_observe(value,epoch,writer,blocked);
 #endif
 }
+static void check_publication(void) {
+#if AXS_CACHEKEEPER_WRITE_PUBLICATION
+    AxsCacheKeeperWritePublication state={0};
+    assert(!axs_cachekeeper_write_due(&state));
+    assert(axs_cachekeeper_write_dirty(&state));
+    for (unsigned i=0;i<4096;i++) assert(!axs_cachekeeper_write_dirty(&state));
+    assert(axs_cachekeeper_write_due(&state));
+    // 新写入可在上一次快照交给慢观察者时排队。
+    axs_cachekeeper_write_captured(&state);
+    assert(axs_cachekeeper_write_dirty(&state));
+    axs_cachekeeper_write_captured(&state);
+    assert(!axs_cachekeeper_write_due(&state));
+    // 已有定时任务仍能覆盖中间刷新之后发生的写入。
+    assert(axs_cachekeeper_write_dirty(&state));
+    axs_cachekeeper_write_captured(&state);
+    assert(!axs_cachekeeper_write_dirty(&state));
+    assert(axs_cachekeeper_write_due(&state));
+#else
+    fputs("FAIL: foreground writer counts have no publication request\n",stderr);exit(1);
+#endif
+}
 int main(void) {
+    check_publication();
     // The runtime supplies an empty fingerprint both when disabled and when verification fails.
     assert(!axs_cachekeeper_image_installation_changes(true,false,false,true));
     assert(axs_cachekeeper_image_installation_changes(true,false,false,false));

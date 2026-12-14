@@ -28,12 +28,18 @@ def main():
         run([compiler,"clang","-fno-objc-arc","-c",str(ROOT/"tests/image_runtime_autorelease_fixture.m"),"-o",str(helper)],check=True)
         flags=[compiler,"clang","-fobjc-arc","-fblocks","-Wall","-Wextra","-Werror=format","-Werror=implicit-function-declaration","-DAXS_CACHEKEEPER_IMAGE_TESTING=1",'-DAXS_CACHEKEEPER_PACKAGE_VERSION="0.0.0-0.0"',"-I"+str(ROOT/"tests/image_runtime_context_platform"),"-I"+str(ROOT),"-I"+str(ROOT/"tests"),"-framework","Foundation"]
         sources=[str(ROOT/p) for p in ("tests/image_runtime_probe_tests.m","AxsCacheKeeperQQImageSource.m","AxsCacheKeeperCleanupRules.m","AxsCacheKeeperOperationInfo.m","AxsCacheKeeperImageCoordinator.m")]+[str(helper)]
+        previous=run(["git","show","ef038530938d5ab31fad013ad231a849f31129a4:AxsCacheKeeperImageCacheRuntime.m"],15,cwd=ROOT,capture_output=True,check=True).stdout
+        if hashlib.sha256(previous).hexdigest()!="e6cfbf468f4d978bc4eca488ee054cfd0396efb99475db607e623ae86b898d57":raise RuntimeError("unexpected queued policy baseline")
+        old_source=folder/"QueuedRuntime.m";old_source.write_bytes(previous)
+        old_flags=['-DAXS_CACHEKEEPER_PROBE_RUNTIME_INCLUDE="'+str(old_source)+'"','-DAXS_CACHEKEEPER_OLD_IMAGE_RUNTIME=1']
         baseline=folder/"receipt-baseline";baseline.mkdir()
+        # 旧引擎不具备新通知接口。使用引入接口前的配套 Runtime，保留原阻塞断言。
+        (baseline/"AxsCacheKeeperImageCache.h").write_bytes(run(["git","show","ef038530938d5ab31fad013ad231a849f31129a4:AxsCacheKeeperImageCache.h"],15,cwd=ROOT,capture_output=True,check=True).stdout)
         old=run(["git","show",RECEIPT_BASELINE+":AxsCacheKeeperImageCache.m"],15,cwd=ROOT,capture_output=True,check=True).stdout
         if hashlib.sha256(old).hexdigest()!=RECEIPT_SOURCE_SHA256:raise RuntimeError("unexpected receipt IO baseline source")
         (baseline/"AxsCacheKeeperImageCache.m").write_bytes(old)
         receipt_red=folder/"receipt-io-red"
-        run(flags[:2]+["-I"+str(baseline)]+flags[2:]+sources+["-o",str(receipt_red)],check=True)
+        run(flags[:2]+["-I"+str(baseline)]+flags[2:]+old_flags+sources+["-o",str(receipt_red)],check=True)
         home=folder/"receipt-io-red-home";home.mkdir()
         result=run([str(receipt_red),"receipt-io",str(home)],20,capture_output=True,text=True)
         expected="FAIL: image-runtime-source: foreground and receipt access never wait for receipt IO"
@@ -51,8 +57,47 @@ def main():
         expected="FAIL: image-runtime-source: background task survives older notices until terminal receipt publication finishes"
         if result.returncode!=1 or result.stdout.strip() or re.findall(r"^FAIL:.*$",result.stderr,re.MULTILINE)!=[expected]:raise RuntimeError("incorrect terminal publication RED\n"+result.stdout+result.stderr)
         print("PASS: image-runtime-probe exact unfinished terminal publication RED")
+        queued=folder/"queued-runtime-red"
+        run(flags+old_flags+sources+["-o",str(queued)],check=True)
+        for scenario in ("restore-off","restore-clean","commit-off"):
+            home=folder/(scenario+"-red");home.mkdir()
+            result=run([str(queued),scenario,str(home)],20,capture_output=True,text=True)
+            reason=("disable withdraws cleanup before returning from the notification" if scenario=="commit-off" else
+                    "same disk restores nonempty writes before policy IO resumes")
+            if result.returncode!=1 or result.stdout.strip() or re.findall(r"^FAIL:.*$",result.stderr,re.MULTILINE)!=["FAIL: image-runtime-source: "+reason]:
+                raise RuntimeError("incorrect queued Runtime RED "+scenario+"\n"+result.stdout+result.stderr)
+            print("PASS: image-runtime-probe queued Runtime RED "+scenario)
+        # 每个回退实验只改变对应决定。旧读覆盖、过期连带撤销及漏计均须命中指定断言。
+        current=(ROOT/"AxsCacheKeeperImageCache.m").read_text(encoding="utf-8")
+        regressions=(
+            ("writer-publication", "if (schedule) [engine axs_cachekeeper_schedule_writer_publication];", "(void)schedule;", "foreground writers publish without manual refresh"),
+            ("interrupted-reopen", "if (axs_cachekeeper_app_enabled(self.pendingState)) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];", "(void)previous;", "unadopted policy cannot bridge two recovery phases"),
+            ("interrupted-off", "if (!scope[@\"enabled\"]) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];", "(void)scope;", "access interruption breaks continuity even when preparation only sees off"),
+            ("unknown-entry", "if ((previous || self.context) && axs_cachekeeper_same_image_policy(previous,state)) return NO;", "if (previous && !axs_cachekeeper_app_enabled(previous) && !enabled) return NO;", "missing policy never inherits disabled evidence"),
+            ("read-repeat", "self.writeRevision++;", "", "duplicate notification supersedes a different in-flight sample"),
+            ("read-expiry", "self.backgroundExpiry++;", "self.backgroundExpiry++;self.generation++;", "cleanup expiration does not discard a validated write policy"),
+            ("restore-off", "disabled ? [self axs_cachekeeper_begin_write_epoch:state] : 0", "disabled ? 0 : 0", "immediate disabled write retains exact owner and unverified installation status"),
+            ("read-background", "if (obsolete || ![self axs_cachekeeper_refresh_event:event]) {", "if (obsolete || (![self axs_cachekeeper_refresh_event:event] && NO)) {", "obsolete background refresh cannot schedule old eligible owners"),
+            ("binding-epoch-race", "[decisions addObject:decision];", "[decisions addObject:decision];@synchronized(binding) {binding.restricted=NO;binding.writeEpoch=0;}", "first owner stays blocked while second owner is checked"),
+            ("writer-epoch-race", "if (retryIdentity) continue;", "if (retryIdentity) valid=NO;", "in-flight write stays blocked across restricting epochs"),
+        )
+        for scenario,anchor,replacement,reason in regressions:
+            if current.count(anchor)!=1:raise RuntimeError("ambiguous image policy decision: "+scenario)
+            target=folder/("rollback-"+scenario);target.mkdir()
+            (target/"AxsCacheKeeperImageCache.m").write_text(current.replace(anchor,replacement),encoding="utf-8")
+            rollback=target/"probe"
+            run(flags[:2]+["-I"+str(target)]+flags[2:]+sources+["-o",str(rollback)],check=True)
+            home=target/"home";home.mkdir()
+            result=run([str(rollback),scenario,str(home)],20,capture_output=True,text=True)
+            if result.returncode!=1 or result.stdout.strip() or re.findall(r"^FAIL:.*$",result.stderr,re.MULTILINE)!=["FAIL: image-runtime-source: "+reason]:
+                raise RuntimeError("incorrect policy regression RED "+scenario+"\n"+result.stdout+result.stderr)
+            print("PASS: image-runtime-probe exact policy RED "+scenario)
         binary=folder/"image-probes";run(flags+sources+["-o",str(binary)],check=True)
-        for scenario in ("receipt-io","receipt-order","receipt-terminal","same","changed","access","installation","delayed","rapid","late-provider","legacy-request","initial-background"):
+        for scenario in ("writer-publication","receipt-io","receipt-order","receipt-terminal","same","changed","access","installation","delayed","rapid","late-provider","legacy-request","initial-background",
+                         "restore-off","restore-clean","restore-rapid","restore-clean-rapid","restore-repeat-off","receipt-terminal-off",
+                         "read-off","read-clean","read-repeat","read-expiry","read-background",
+                         "interrupted-off","interrupted-reopen","interrupted-clean","unknown-entry","unknown-switch","unknown-access","unknown-corrupt","binding-epoch-race","writer-epoch-race",
+                         "commit-off","commit-clean","commit-directory","commit-webkit"):
             home=folder/scenario;home.mkdir();result=run([str(binary),scenario,str(home)],20,capture_output=True,text=True)
             if result.returncode or result.stdout.strip()!=f"PASS: image-runtime-probe {scenario}":raise RuntimeError(result.stdout+result.stderr)
             print(result.stdout,end="")
@@ -62,7 +107,7 @@ def main():
         legacy_source=folder/"LegacyRuntime.m";legacy_source.write_bytes(old_runtime)
         (folder/"AxsCacheKeeperImageCollection.h").write_bytes(old_header)
         legacy=folder/"legacy-request-red"
-        run(flags+['-DAXS_CACHEKEEPER_PROBE_RUNTIME_INCLUDE="'+str(legacy_source)+'"']+sources+["-o",str(legacy)],check=True)
+        run(flags+['-DAXS_CACHEKEEPER_PROBE_RUNTIME_INCLUDE="'+str(legacy_source)+'"','-DAXS_CACHEKEEPER_OLD_IMAGE_RUNTIME=1']+sources+["-o",str(legacy)],check=True)
         home=folder/"legacy-request-red-home";home.mkdir();result=run([str(legacy),"legacy-request",str(home)],20,capture_output=True,text=True)
         expected="FAIL: image-runtime-source: legacy collection request never overrides ordinary user policy"
         if result.returncode!=1 or result.stdout.strip() or re.findall(r"^FAIL:.*$",result.stderr,re.MULTILINE)!=[expected]:raise RuntimeError("incorrect legacy overlay RED\n"+result.stdout+result.stderr)
@@ -72,7 +117,7 @@ def main():
         if result.returncode!=1 or result.stdout.strip() or re.findall(r"^FAIL:.*$",result.stderr,re.MULTILINE)!=[expected]:raise RuntimeError("incorrect initial background RED\n"+result.stdout+result.stderr)
         print("PASS: image-runtime-probe fixed 230.1 missed initial background RED")
         runtime=(ROOT/"AxsCacheKeeperImageCacheRuntime.m").read_text(encoding="utf-8")
-        anchors=("if (policy<=axs_cachekeeper_image_notified_policy) return;","if (axs_cachekeeper_image_background && applied) return;")
+        anchors=("if (policy<=axs_cachekeeper_image_notified_policy) return;","if (applied) return;")
         for anchor in anchors:
             if runtime.count(anchor)!=1:raise RuntimeError("ambiguous image repeated-probe RED boundary")
             runtime=runtime.replace(anchor,anchor.replace("if (","if (NO && ",1))

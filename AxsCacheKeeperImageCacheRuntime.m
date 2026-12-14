@@ -23,13 +23,15 @@ static _Atomic(unsigned long) axs_cachekeeper_image_policy_generation;
 static NSUInteger axs_cachekeeper_image_notified_policy;
 static _Atomic(unsigned long) axs_cachekeeper_image_access_generation;
 // UIKit lifecycle owns these values; worker callbacks carry only policy tokens.
-static BOOL axs_cachekeeper_image_background;
 static NSUInteger axs_cachekeeper_image_lifecycle;
 extern void axs_cachekeeper_image_runtime_view_changed(void);
 
 static NSString *AxsCacheKeeperImageFolder(void) { return jbroot(@"/var/mobile/Library/CacheKeeper"); }
 static NSDictionary *AxsCacheKeeperImagePolicy(NSDictionary *context) {
-    NSMutableDictionary *policy=[[context dictionaryWithValuesForKeys:@[@"valid",@"appState",@"selected",@"home",@"bundle",@"version",@"installation"]] mutableCopy];
+    NSMutableDictionary *policy=[[context dictionaryWithValuesForKeys:@[@"valid",@"selected",@"home",@"bundle",@"version",@"installation"]] mutableCopy];
+    id state=context[@"appState"];
+    policy[@"scope"]=axs_cachekeeper_image_scope(state);
+    if (axs_cachekeeper_app_enabled(state)) policy[@"mode"]=axs_cachekeeper_mode(state);
     return policy;
 }
 static void AxsCacheKeeperImageFlushReport(void) {
@@ -45,8 +47,9 @@ static NSDictionary *AxsCacheKeeperImageContext(void) {
         NSString *folder=AxsCacheKeeperImageFolder(),*bundle=NSBundle.mainBundle.bundleIdentifier;
         NSDictionary *states=axs_cachekeeper_read_input([folder stringByAppendingPathComponent:@"appEnabled.plist"],&stateError);
         NSDictionary *selected=axs_cachekeeper_read_input([folder stringByAppendingPathComponent:@"directories.plist"],&selectionError);
-        id state=states[bundle] ?: @NO;
-        BOOL valid=axs_cachekeeper_image_access && !stateError && !selectionError && axs_cachekeeper_state_valid(state);
+        id state=states[bundle];
+        // 未配置的 APP 维持默认关闭。已存但缺少开关的记录不能提供关闭证据。
+        BOOL valid=axs_cachekeeper_image_access && !stateError && !selectionError && (!state || axs_cachekeeper_has_app_switch(state));
         NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],*installation=@"";
         NSError *installationError=nil;
         BOOL installationRequested=valid && axs_cachekeeper_app_enabled(state);
@@ -58,10 +61,11 @@ static NSDictionary *AxsCacheKeeperImageContext(void) {
             if ([axs_cachekeeper_image_installation[@"installationState"] isEqual:@"verified"])
                 installation=axs_cachekeeper_image_installation[@"fingerprint"] ?: @"";
         }
-        NSMutableDictionary *context=[@{@"valid":@(valid),@"appState":state,@"selected":selected[bundle] ?: @[],
+        NSMutableDictionary *context=[@{@"valid":@(valid),@"selected":selected[bundle] ?: @[],
             @"home":NSHomeDirectory(),@"bundle":bundle ?: @"",@"version":version ?: @"",
             @"installation":installation,@"installationCheck":axs_cachekeeper_installation_check_result(installationRequested,axs_cachekeeper_image_installation,installationError),
             @"reportWritable":@(axs_cachekeeper_image_report_writable)} mutableCopy];
+        if (valid && state) context[@"appState"]=state;
         if (installationRequested) {
             context[@"installationImage"]=axs_cachekeeper_installation_image_observation(
                 axs_cachekeeper_image_installation,NSBundle.mainBundle.bundleURL,version);
@@ -85,10 +89,12 @@ static void AxsCacheKeeperImageDidLoad(const struct mach_header *header,intptr_t
         [axs_cachekeeper_image_engine requestDiscoveryRefresh];
     });
 }
-void axs_cachekeeper_configure_image_cache(BOOL containerEligible,BOOL configurationAccess) {
+void axs_cachekeeper_update_image_cache(BOOL containerEligible,BOOL configurationAccess,id appState) {
     if (!containerEligible) return;
     static dispatch_once_t once;
+    __block BOOL initial=NO;
     dispatch_once(&once,^{
+        initial=YES;
         axs_cachekeeper_image_context_lock=[NSObject new];
         axs_cachekeeper_image_access=configurationAccess;
         axs_cachekeeper_image_policy_queue=dispatch_queue_create("dev.local.cachekeeper.image.policy",DISPATCH_QUEUE_SERIAL);
@@ -118,26 +124,27 @@ void axs_cachekeeper_configure_image_cache(BOOL containerEligible,BOOL configura
         dispatch_async(dispatch_get_main_queue(),^{
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                (void)note;axs_cachekeeper_image_background=NO;axs_cachekeeper_image_lifecycle++;[axs_cachekeeper_image_coordinator didBecomeActive];
+                (void)note;axs_cachekeeper_image_lifecycle++;[axs_cachekeeper_image_coordinator didBecomeActive];
             }];
             [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                (void)note;axs_cachekeeper_image_background=YES;axs_cachekeeper_image_lifecycle++;
+                (void)note;axs_cachekeeper_image_lifecycle++;
                 [axs_cachekeeper_image_coordinator didEnterBackground];
             }];
             if (UIApplication.sharedApplication.applicationState==UIApplicationStateBackground) {
-                axs_cachekeeper_image_background=YES;axs_cachekeeper_image_lifecycle++;
+                axs_cachekeeper_image_lifecycle++;
                 [axs_cachekeeper_image_coordinator didEnterBackground];
             }
         });
     });
     // Never wait for provider filesystem/identity IO on a lifecycle caller.
     BOOL accessChanged=atomic_exchange(&axs_cachekeeper_image_access,configurationAccess)!=configurationAccess;
-    NSUInteger accessGeneration=accessChanged ? atomic_fetch_add(&axs_cachekeeper_image_access_generation,1)+1 : atomic_load(&axs_cachekeeper_image_access_generation);
-    if (accessChanged) {
-        [axs_cachekeeper_image_engine refreshWithCompletion:nil];
+    BOOL revoked=!initial && [axs_cachekeeper_image_engine applyAppStateNotice:configurationAccess ? appState : nil];
+    if (accessChanged || revoked) {
+        NSUInteger accessGeneration=atomic_fetch_add(&axs_cachekeeper_image_access_generation,1)+1;
+        if (accessChanged && !revoked) [axs_cachekeeper_image_engine refreshWithCompletion:nil];
         void (^revoke)(void)=^{
             if (accessGeneration!=atomic_load(&axs_cachekeeper_image_access_generation)) return;
-            [axs_cachekeeper_image_coordinator configurationDidChange];
+            if (![axs_cachekeeper_image_engine hasUnpublishedSubmissions]) [axs_cachekeeper_image_coordinator authorizationRevoked];
         };
         if (NSThread.isMainThread) revoke();else dispatch_async(dispatch_get_main_queue(),revoke);
     }
@@ -159,9 +166,9 @@ void axs_cachekeeper_configure_image_cache(BOOL containerEligible,BOOL configura
                 dispatch_async(dispatch_get_main_queue(),^{
                     if (policy!=atomic_load(&axs_cachekeeper_image_policy_generation) || policy!=axs_cachekeeper_image_notified_policy ||
                         lifecycle!=axs_cachekeeper_image_lifecycle || ![axs_cachekeeper_image_engine isCurrentWorkGeneration:generation]) return;
-                    if (axs_cachekeeper_image_background && applied) return;
-                    [axs_cachekeeper_image_coordinator configurationDidChange];
+                    if (applied) return;
                     [axs_cachekeeper_image_engine refreshWithCompletion:nil];
+                    if (![axs_cachekeeper_image_engine hasUnpublishedSubmissions]) [axs_cachekeeper_image_coordinator authorizationRevoked];
                 });
             }];
         });

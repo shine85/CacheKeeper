@@ -17,6 +17,10 @@ typedef NSDictionary * (^AxsCacheKeeperImageContextProvider)(void);
 - (void)performAfterPendingWork:(void (^)(NSDictionary *context, NSUInteger generation))completion;
 // Short synchronized read; never waits for provider or filesystem IO.
 - (BOOL)isCurrentWorkGeneration:(NSUInteger)generation;
+// 只同步收回权限。新授权由后台完整校验，返回 YES 表示旧清理授权已撤销。
+- (BOOL)applyAppStateNotice:(id)state;
+// SDK 已接受清理但回执尚未发布时，保留原后台任务直到回执返回或系统超时。
+- (BOOL)hasUnpublishedSubmissions;
 // Immediately suspends write gates and cancels work which has not entered the SDK API.
 - (void)refreshWithCompletion:(void (^)(void))completion;
 - (void)didBecomeActive;

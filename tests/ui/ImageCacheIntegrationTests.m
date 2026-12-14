@@ -99,6 +99,35 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     XCTAssertNil([owner diskImageDataForKey:@"new-current-prevent"],@"latest user policy controls actual SDK writes");
     XCTAssertNil(self.engine.receipt[@"imageCollection"]);
 }
+- (void)testPolicyNoticeRestoresOriginalDiskWhilePreparationIsBlocked {
+#if !AXS_CACHEKEEPER_IMAGE_LEGACY_RED
+    SDImageCache *owner=[self axs_cachekeeper_owner:@"mode-notice" config:nil];
+    NSData *payload=[self axs_cachekeeper_payload];
+    for (NSString *transition in @[@"clean",@"off"]) {
+        [self axs_cachekeeper_state:@{@"enabled":@YES,@"mode":@"prevent",@"autoDiscover":@YES}];
+        [owner storeImageDataToDisk:payload forKey:transition];
+        XCTAssertNil([owner diskImageDataForKey:transition]);
+        dispatch_semaphore_t entered=dispatch_semaphore_create(0),release=dispatch_semaphore_create(0);
+        dispatch_async(self.engine.work,^{
+            dispatch_semaphore_signal(entered);
+            XCTAssertEqual(dispatch_semaphore_wait(release,dispatch_time(DISPATCH_TIME_NOW,6*NSEC_PER_SEC)),0L);
+        });
+        XCTAssertEqual(dispatch_semaphore_wait(entered,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)),0L);
+        NSDictionary *state=@{@"enabled":@([transition isEqual:@"clean"]),@"mode":@"clean",@"autoDiscover":@YES};
+        @synchronized(self) {self.context[@"appState"]=state;}
+        [self.engine applyAppStateNotice:state];
+        [owner storeImageDataToDisk:payload forKey:transition];
+        XCTAssertEqualObjects([owner diskImageDataForKey:transition],payload);
+        dispatch_semaphore_signal(release);
+        dispatch_sync(self.engine.work,^{});
+        XCTAssertEqualObjects(self.engine.receipt[@"restricted"],@0);
+    }
+    [self.engine didEnterBackgroundWithTime:YES];dispatch_sync(self.engine.work,^{});
+    dispatch_sync(owner.ioQueue,^{});
+    XCTAssertEqualObjects([owner diskImageDataForKey:@"off"],payload);
+    XCTAssertEqualObjects(self.engine.receipt[@"submitted"],@0);
+#endif
+}
 - (void)testDelayedBackgroundPreparationActuallyRemovesSDKFiles {
 #if !AXS_CACHEKEEPER_IMAGE_LEGACY_RED
     SDImageCache *owner=[self axs_cachekeeper_owner:@"delayed-runtime" config:nil];
@@ -188,7 +217,12 @@ static id AxsCacheKeeperImageTestChangedGetter(id object, SEL selector) {
     XCTAssertEqualObjects(row(disabled)[@"installation"],row(blocked)[@"installation"]);
     [owner storeImageDataToDisk:payload forKey:@"restored"];XCTAssertEqualObjects([owner diskImageDataForKey:@"restored"],payload);
     dispatch_sync(owner.ioQueue,^{[owner.diskCache setExtendedData:payload forKey:@"seed"];metadata=[owner.diskCache extendedDataForKey:@"seed"];});
-    XCTAssertEqualObjects(metadata,payload);[self axs_cachekeeper_refresh];
+    XCTAssertEqualObjects(metadata,payload);
+    [self axs_cachekeeper_wait:^BOOL(NSDictionary *receipt) {
+        NSDictionary *last=[receipt[@"writeObservation"][@"epochs"] lastObject];
+        return [last[@"epoch"] isEqual:disabled] && [last[@"data"][@"nonemptyAllowed"] isEqual:@1] &&
+               [last[@"extended"][@"nonemptyAllowed"] isEqual:@1];
+    } description:@"disabled data and metadata reach receipt without a refresh"];
     XCTAssertEqualObjects(row(disabled)[@"enabled"],@NO);XCTAssertEqualObjects(row(disabled)[@"data"][@"allowed"],@1);
     XCTAssertEqualObjects(row(disabled)[@"extended"][@"allowed"],@1);XCTAssertEqualObjects(row(disabled)[@"data"][@"blocked"],@0);
     for(NSString *writer in @[@"data",@"extended"]) {

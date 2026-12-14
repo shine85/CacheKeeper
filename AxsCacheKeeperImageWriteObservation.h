@@ -32,6 +32,23 @@ typedef struct {
     bool overflow;
     AxsCacheKeeperWriteCounts unattributed[2];
 } AxsCacheKeeperWriteObservation;
+// 与观察计数共用 ledger 锁。常规发布只清 dirty，保留已排队的定时任务，
+// 使其仍能覆盖两次发布之间的新写入。
+#define AXS_CACHEKEEPER_WRITE_PUBLICATION 1
+typedef struct { bool dirty,scheduled; } AxsCacheKeeperWritePublication;
+static inline bool axs_cachekeeper_write_dirty(AxsCacheKeeperWritePublication *state) {
+    state->dirty=true;
+    if (state->scheduled) return false;
+    state->scheduled=true;
+    return true;
+}
+static inline bool axs_cachekeeper_write_due(AxsCacheKeeperWritePublication *state) {
+    state->scheduled=false;
+    return state->dirty;
+}
+static inline void axs_cachekeeper_write_captured(AxsCacheKeeperWritePublication *state) {
+    state->dirty=false;
+}
 // An explicit disabled-policy skip preserves an earlier identity. An unsuccessful check breaks continuity.
 static inline bool axs_cachekeeper_image_installation_changes(bool hadFingerprint,bool hasFingerprint,
     bool sameFingerprint,bool skippedWhileDisabled) {

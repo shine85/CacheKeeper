@@ -375,13 +375,36 @@
     NSIndexPath *path=[self axs_cachekeeper_visible_directory];
     UIMenu *menu=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
     XCTAssertEqual(menu.children.count,2u);if (menu.children.count!=2) return;
-    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
     UINavigationController *nav=self.page.navigationController;
-    [nav pushViewController:[UIViewController new] animated:NO];[nav popViewControllerAnimated:NO];
-    [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    UIViewController *next=[UIViewController new];
+    nav.delegate=self;
+    dispatch_queue_t queue=self.page.axs_cachekeeper_releaseQueue;
+    dispatch_suspend(queue);
+    @try {
+        [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+        XCTestExpectation *left=[self expectationWithDescription:@"已离开扫描页面"];
+        self.navigationFinished=left;self.expectedNavigation=nav;self.expectedController=next;
+        [nav pushViewController:next animated:NO];
+        [self waitForExpectations:@[left] timeout:5];
+        XCTAssertNil(self.page.statusTimer);
+        XCTestExpectation *back=[self expectationWithDescription:@"已重返扫描页面"];
+        self.navigationFinished=back;self.expectedNavigation=nav;self.expectedController=self.page;
+        [nav popViewControllerAnimated:NO];
+        [self waitForExpectations:@[back] timeout:5];
+        XCTAssertEqual(nav.topViewController,self.page);
+        XCTAssertNotNil(self.page.statusTimer);
+        [[UIControl new] sendAction:(UIAction *)menu.children.lastObject];
+    } @finally {
+        dispatch_resume(queue);
+        nav.delegate=nil;
+    }
     [self axs_cachekeeper_wait_for_release_queue];
-    XCTAssertNil(self.page.axs_cachekeeper_openedPath);
-    XCTAssertEqual(nav.topViewController,self.page);
+    XCTAssertNil(self.page.axs_cachekeeper_openedPath,@"PAGE_REENTRY: previous menu and queued action expired on departure");
+    UIMenu *fresh=[self.page axs_cachekeeper_menu_for_row:[self.page axs_cachekeeper_row_at:path]];
+    XCTAssertEqual(fresh.children.count,2u);if (fresh.children.count!=2) return;
+    [[UIControl new] sendAction:(UIAction *)fresh.children.lastObject];
+    [self axs_cachekeeper_wait_for_release_queue];
+    XCTAssertEqualObjects(self.page.axs_cachekeeper_openedPath,[self.folder stringByAppendingPathComponent:@"Library/Caches"]);
 }
 - (void)testNonFinalScanRemainsReadOnlyAndInvalidatesEarlierAction {
     NSIndexPath *path=[self axs_cachekeeper_visible_directory];
@@ -519,6 +542,11 @@
     XCTAssertTrue([row(2).detailTextLabel.text containsString:@"网络缓存记录读取失败"]);
     XCTAssertTrue(([@{@"prevent":@NO,@"applied":@NO} writeToFile:network atomically:YES]));[self.page axs_cachekeeper_reload];
     XCTAssertTrue([row(2).detailTextLabel.text containsString:@"容量恢复待重试"]);
+    NSDictionary *unknown=@{@"prevent":@NO,@"applied":@NO,@"policyObservation":@"configurationUnavailable",@"updated":NSDate.date,
+        @"runtimeInfo":@{@"schemaVersion":@1,@"packageVersion":@"0.7.2-167.1",@"firstObserved":@1700000000}};
+    XCTAssertTrue([unknown writeToFile:network atomically:YES]);[self.page axs_cachekeeper_reload];
+    XCTAssertTrue([row(2).detailTextLabel.text containsString:@"配置不可用"]);
+    XCTAssertFalse([row(2).detailTextLabel.text containsString:@"容量恢复待重试"]);
     XCTAssertNil(self.page.scanError);
 }
 - (void)testImageSDKCellShowsTheSavedResultIndependentlyOfRequestedPolicy {

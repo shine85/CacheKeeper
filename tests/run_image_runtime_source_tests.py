@@ -20,7 +20,7 @@ ADMISSION_GATE = "        AxsCacheKeeperImageAdmissionRecord(&_admission,reason)
 ADMISSION_RED = "FAIL: image-runtime-source: early returns retain prior live admission and exact counters"
 MEMBER_GATE = "    id disk=AxsCacheKeeperImageGet(owner,\"diskCache\"),config=AxsCacheKeeperImageGet(owner,\"config\");\n    NSString *reason=AxsCacheKeeperImageStructureReason(owner,disk,config);if (reason) return reason;"
 MEMBER_RED = "FAIL: image-runtime-source: released disk member is not misreported as released owner"
-OWNER_POOL_GATE = '- (void)axs_cachekeeper_refresh_event:(NSUInteger)event {\n    // End SDK getter temporaries before completion or the next state transition,\n    // including direct refreshes within a still-running worker item.\n    @autoreleasepool {'
+OWNER_POOL_GATE = '- (BOOL)axs_cachekeeper_refresh_event:(NSUInteger)event {\n    // End SDK getter temporaries before completion or the next state transition,\n    // including direct refreshes within a still-running worker item.\n    @autoreleasepool {'
 REDISCOVERY_RED = "FAIL: image-runtime-source: unchanged discovery revalidates the previously admitted owner after main-view rejection"
 MAIN_VIEW_RED = "FAIL: image-runtime-source: constructor owner survives revoked main view and is fully readmitted by discovery"
 STARTUP_RED = "FAIL: image-runtime-source: startup owner waits through unavailable first configuration instead of permanent invalidation"
@@ -114,7 +114,7 @@ def run(main_view=False) -> int:
                 baseline = subprocess.run(["git", "show", STARTUP_BASELINE + ":AxsCacheKeeperImageCache.m"], cwd=ROOT, capture_output=True, text=True, encoding="utf8", check=True, timeout=remaining(30))
                 candidate = baseline.stdout
             if role == "pool-red":
-                candidate = candidate.replace(OWNER_POOL_GATE, '- (void)axs_cachekeeper_refresh_event:(NSUInteger)event {\n    {')
+                candidate = candidate.replace(OWNER_POOL_GATE, '- (BOOL)axs_cachekeeper_refresh_event:(NSUInteger)event {\n    {')
             if role == "member-red":
                 candidate = candidate.replace(MEMBER_GATE, '    id disk=binding.disk,config=binding.config;\n    NSString *reason=AxsCacheKeeperImageStructureReason(owner,disk,config);if (reason) return reason;')
             if role == "red":

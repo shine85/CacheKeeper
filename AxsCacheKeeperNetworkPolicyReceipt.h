@@ -6,6 +6,15 @@ typedef enum {
     AxsCacheKeeperNetworkRequestUnrestricted, AxsCacheKeeperNetworkRequestLimit
 } AxsCacheKeeperNetworkPolicyRequest;
 
+#ifdef __OBJC__
+#import "AxsCacheKeeperPolicy.h"
+static inline AxsCacheKeeperNetworkPolicyRequest axs_cachekeeper_network_request(id state) {
+    if (!axs_cachekeeper_has_app_switch(state)) return AxsCacheKeeperNetworkRequestUnknown;
+    if (!axs_cachekeeper_app_enabled(state)) return AxsCacheKeeperNetworkRequestOff;
+    return axs_cachekeeper_should_prevent(state) ? AxsCacheKeeperNetworkRequestLimit : AxsCacheKeeperNetworkRequestUnrestricted;
+}
+#endif
+
 typedef enum {
     AxsCacheKeeperNetworkUnrestricted, AxsCacheKeeperNetworkLimitApplied,
     AxsCacheKeeperNetworkLimitUnverified, AxsCacheKeeperNetworkRestorePending,
@@ -16,6 +25,22 @@ typedef enum {
 static inline bool axs_cachekeeper_network_needs_restore(AxsCacheKeeperNetworkPolicyPhase phase) {
     return phase == AxsCacheKeeperNetworkLimitApplied || phase == AxsCacheKeeperNetworkLimitUnverified ||
            phase == AxsCacheKeeperNetworkRestorePending || phase == AxsCacheKeeperNetworkUnverifiedRestorePending;
+}
+
+#define AXS_CACHEKEEPER_NETWORK_UNKNOWN_OBSERVATION 1
+typedef enum {
+    AxsCacheKeeperNetworkSkip, AxsCacheKeeperNetworkObserveUnknown,
+    AxsCacheKeeperNetworkObserveOff, AxsCacheKeeperNetworkApply
+} AxsCacheKeeperNetworkAction;
+
+static inline AxsCacheKeeperNetworkAction axs_cachekeeper_network_action(
+    AxsCacheKeeperNetworkPolicyPhase previous, AxsCacheKeeperNetworkPolicyRequest request, bool hasReport) {
+    if (axs_cachekeeper_network_needs_restore(previous)) return AxsCacheKeeperNetworkApply;
+    if (request==AxsCacheKeeperNetworkRequestUnknown)
+        return hasReport ? AxsCacheKeeperNetworkObserveUnknown : AxsCacheKeeperNetworkSkip;
+    if (request==AxsCacheKeeperNetworkRequestOff && previous!=AxsCacheKeeperNetworkRestoredOff)
+        return AxsCacheKeeperNetworkObserveOff;
+    return AxsCacheKeeperNetworkApply;
 }
 
 // Keep the observed configuration outcome for repeat notifications of the same mode.

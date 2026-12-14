@@ -7,6 +7,22 @@ int main(void) {
     AxsCacheKeeperNetworkPolicyPhase initial = AxsCacheKeeperNetworkUnrestricted;
     AxsCacheKeeperNetworkPolicyPhase requested = axs_cachekeeper_network_phase_after(initial, AxsCacheKeeperNetworkRequestLimit, true);
     AxsCacheKeeperNetworkPolicyPhase restored = axs_cachekeeper_network_phase_after(requested, AxsCacheKeeperNetworkRequestOff, true);
+#if AXS_CACHEKEEPER_NETWORK_UNKNOWN_OBSERVATION
+    CK_CHECK(axs_cachekeeper_network_action(initial,AxsCacheKeeperNetworkRequestUnknown,false)==AxsCacheKeeperNetworkSkip,
+             "an unconfigured process creates no network report or policy changes");
+    CK_CHECK(axs_cachekeeper_network_action(restored,AxsCacheKeeperNetworkRequestUnknown,true)==AxsCacheKeeperNetworkObserveUnknown &&
+             axs_cachekeeper_network_action(initial,AxsCacheKeeperNetworkRequestUnknown,true)==AxsCacheKeeperNetworkObserveUnknown,
+             "a lost policy supersedes pending and saved off reports without calling the cache");
+    CK_CHECK(axs_cachekeeper_network_action(requested,AxsCacheKeeperNetworkRequestUnknown,true)==AxsCacheKeeperNetworkApply &&
+             axs_cachekeeper_network_action(AxsCacheKeeperNetworkRestorePending,AxsCacheKeeperNetworkRequestUnknown,true)==AxsCacheKeeperNetworkApply,
+             "lost policy still unwinds active limits and retries failed restores");
+    CK_CHECK(axs_cachekeeper_network_action(initial,AxsCacheKeeperNetworkRequestOff,false)==AxsCacheKeeperNetworkObserveOff &&
+             axs_cachekeeper_network_action(restored,AxsCacheKeeperNetworkRequestOff,true)==AxsCacheKeeperNetworkApply &&
+             axs_cachekeeper_network_action(initial,AxsCacheKeeperNetworkRequestLimit,false)==AxsCacheKeeperNetworkApply,
+             "known requests retain prior off and limit behavior");
+#else
+    CK_CHECK(false,"a lost policy cannot invalidate the previous pending network receipt");
+#endif
     CK_CHECK(restored == AxsCacheKeeperNetworkRestoredOff, "the completed disable reports a restoration");
     CK_CHECK(axs_cachekeeper_network_phase_after(restored, AxsCacheKeeperNetworkRequestOff, true) == restored,
              "returning to the foreground while disabled preserves the completed restoration");

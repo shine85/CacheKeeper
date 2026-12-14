@@ -40,6 +40,10 @@ def main():
             if source.count(checks) != 1:
                 raise ValueError('Ambiguous ScanPage container comparison')
             source = source.replace(checks, '(void)containers;NSDictionary *notes=@{};')
+            departure = '    [self axs_cachekeeper_invalidate_actions];\n    [self.statusTimer invalidate];self.statusTimer=nil;\n    [super viewWillDisappear:animated];'
+            if source.count(departure) != 1:
+                raise ValueError('Ambiguous ScanPage departure invalidation')
+            source = source.replace(departure, '    [self.statusTimer invalidate];self.statusTimer=nil;\n    [super viewWillDisappear:animated];')
             read_error = 'if (error) [self.axs_cachekeeper_unreadable addObject:name];'
             if source.count(read_error) != 1:
                 raise ValueError('Ambiguous state read failure control')
@@ -70,6 +74,7 @@ def main():
                        "testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged": "REPLACED_HOME:",
                        "testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable": "REPLACED_GROUP:",
                        "testSamePathGroupReplacementRevokesOnlySharedMenu": "SAME_PATH_GROUP:",
+                       "testQueuedActionCannotSurviveLeavingAndReenteringPage": "PAGE_REENTRY:",
                        "testUnreadableSettingsKeepHistoryAndRecoverWhenReadable": "CONFIG_UNKNOWN:"}
             options = ["-project", str(output / "CacheKeeperInputTests.xcodeproj"), "-scheme", "InputHarness",
                        "-destination", f"platform=iOS Simulator,id={sys.argv[1]}", "-derivedDataPath", str(output / "DerivedData"),
@@ -95,8 +100,8 @@ def main():
                         set().union(*matches) == set(methods))
             (artifact / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             if not accepted:
-                raise RuntimeError("Summary RED did not fail solely on the expected history, upgrade and container assertions")
-            print(f"PASS: reproduced all {len(methods)} ScanPage history, configuration and container regressions", flush=True)
+                raise RuntimeError("Summary RED did not fail solely on the expected history, upgrade, navigation and container assertions")
+            print(f"PASS: reproduced all {len(methods)} ScanPage history, configuration, navigation and container regressions", flush=True)
         status["state"] = "passed"
     except BaseException as error:
         status.update(state="failed", errorType=type(error).__name__)

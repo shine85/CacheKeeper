@@ -34,8 +34,12 @@
 }
 - (void)configurationDidChange {
     NSAssert(NSThread.isMainThread,@"Image lifecycle requires main thread");
-    ++_request;_scheduling=NO;_expired=YES;
     if (_background) [_cache expireBackgroundTime];
+    [self authorizationRevoked];
+}
+- (void)authorizationRevoked {
+    NSAssert(NSThread.isMainThread,@"Image lifecycle requires main thread");
+    ++_request;_scheduling=NO;_expired=YES;
     [self axs_cachekeeper_end_task];
 }
 - (void)didBecomeActive {

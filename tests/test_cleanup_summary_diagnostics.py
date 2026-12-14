@@ -52,6 +52,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
                     ('testSameBuildReplacementBlocksOldHomeEvenWhenHistoryIsUnchanged', 'REPLACED_HOME:'),
                     ('testReplacedGroupCannotOpenButUnaffectedHomeStaysAvailable', 'REPLACED_GROUP:'),
                     ('testSamePathGroupReplacementRevokesOnlySharedMenu', 'SAME_PATH_GROUP:'),
+                    ('testQueuedActionCannotSurviveLeavingAndReenteringPage', 'PAGE_REENTRY:'),
                     ('testUnreadableSettingsKeepHistoryAndRecoverWhenReadable', 'CONFIG_UNKNOWN:'),
                 ):
                     if marker != omitted:
@@ -91,6 +92,7 @@ class CleanupSummaryDiagnosticsTests(unittest.TestCase):
     def test_missing_home_control_fails(self): self.execute(omitted='REPLACED_HOME:')
     def test_missing_group_control_fails(self): self.execute(omitted='REPLACED_GROUP:')
     def test_missing_reused_group_control_fails(self): self.execute(omitted='SAME_PATH_GROUP:')
+    def test_missing_page_reentry_control_fails(self): self.execute(omitted='PAGE_REENTRY:')
     def test_missing_unreadable_config_control_fails(self): self.execute(omitted='CONFIG_UNKNOWN:')
     def test_exact_negative_control_preserves_this_round(self): self.execute()
 

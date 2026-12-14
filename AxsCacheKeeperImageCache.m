@@ -345,6 +345,7 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
 @interface AxsCacheKeeperImageWriteLedger : NSObject {
 @public
     AxsCacheKeeperWriteObservation observation;
+    AxsCacheKeeperWritePublication publication;
 }
 @end
 @implementation AxsCacheKeeperImageWriteLedger
@@ -367,14 +368,14 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
 @property(atomic) BOOL invalidated;
 @property(nonatomic,strong) dispatch_queue_t queue;
 @property(nonatomic,copy) NSString *path;
-@property(nonatomic,copy) NSString *relative;
+@property(atomic,copy) NSString *relative;
 @property(atomic,copy) NSString *home;
 @property(atomic,copy) NSString *installation;
 @property(atomic,copy) NSArray *identity;
 @property(nonatomic,copy) NSArray *initialParentIdentity; // Only a missing final SDK cache directory may appear later.
 @property(nonatomic,weak) AxsCacheKeeperImageCache *engine;
 @property(atomic) BOOL restricted;
-@property(nonatomic) BOOL eligible;
+@property(atomic) BOOL eligible;
 @property(atomic) BOOL pending;
 @property(nonatomic) NSUInteger flight;
 @property(nonatomic) NSUInteger operationOwner,operationAction,operationEvent;
@@ -387,6 +388,16 @@ static NSDictionary *AxsCacheKeeperImageDiscover(AxsCacheKeeperImageContract pin
 @property(nonatomic,copy) NSString *reason;
 @end
 @implementation AxsCacheKeeperImageBinding
+@end
+
+// 只在刷新队列上暂存检查结果，不持有宿主或改变正在生效的策略。
+@interface AxsCacheKeeperImageDecision : NSObject
+@property(nonatomic,copy) NSString *reason;
+@property(nonatomic) AxsCacheKeeperImageReason admission;
+@property(nonatomic,copy) NSArray *identity;
+@property(nonatomic,copy) NSString *relative;
+@end
+@implementation AxsCacheKeeperImageDecision
 @end
 static void AxsCacheKeeperImageInvalidate(AxsCacheKeeperImageBinding *binding,AxsCacheKeeperImageReason reason) {
     @synchronized(binding) {
@@ -406,7 +417,9 @@ static void AxsCacheKeeperImageInvalidate(AxsCacheKeeperImageBinding *binding,Ax
 @property(nonatomic,strong) AxsCacheKeeperImageWriteLedger *writeLedger;
 @property(atomic,copy) NSDictionary *context;
 @property(nonatomic,copy) NSDictionary *lastReceipt;
-@property(nonatomic) NSUInteger generation;
+@property(nonatomic) NSUInteger generation,writeRevision,backgroundExpiry;
+@property(nonatomic,copy) id pendingState;
+@property(nonatomic) NSUInteger publishedSubmissions;
 @property(nonatomic,strong) NSMutableDictionary *operationHistory;
 @property(nonatomic) NSUInteger operationEvent,operationOwner,installationGeneration;
 @property(nonatomic,copy) NSString *operationInstallation;
@@ -429,6 +442,7 @@ static void AxsCacheKeeperImageInvalidate(AxsCacheKeeperImageBinding *binding,Ax
 - (void)axs_cachekeeper_unregistered:(AxsCacheKeeperImageReason)reason;
 - (void)axs_cachekeeper_unregistered:(AxsCacheKeeperImageReason)reason methodsCheck:(NSDictionary *)check;
 - (void)axs_cachekeeper_publish;
+- (void)axs_cachekeeper_schedule_writer_publication;
 @end
 
 static NSString *AxsCacheKeeperImageConfigKind(id config) {
@@ -521,13 +535,9 @@ static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned 
         restricted=binding.restricted;epoch=binding.writeEpoch;traceOwner=binding.traceWriteOwner;
     }
     __attribute__((objc_precise_lifetime)) id owner=nonempty && traceOwner ? binding.owner : nil;
-    BOOL valid=NO;
-    if (mayBlock && restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
-        [engine requestDiscoveryRefresh];
-    else if (mayBlock && restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
     // A disk may outlive or be detached from its owner. Read only the admitted
     // in-memory disk getter; keep its receiver alive through the counting decision.
-    BOOL sameDisk=owner && valid;
+    BOOL sameDisk=NO;
     if (owner && (!mayBlock || !restricted) && binding.contract==AxsCacheKeeperImageContractQQMusic)
         sameDisk=[AxsCacheKeeperQQImageSource owner:owner matchesForwardingBinding:binding.qqBinding];
     if (owner && !restricted && object_getClass(owner)==axs_cachekeeper_image_class && axs_cachekeeper_image_owner_disk_getter) {
@@ -535,18 +545,29 @@ static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned 
         if (class_getMethodImplementation(object_getClass(owner),getter)==axs_cachekeeper_image_owner_disk_getter)
             sameDisk=((id (*)(id,SEL))axs_cachekeeper_image_owner_disk_getter)(owner,getter)==disk;
     }
-    // A refresh may have revoked or replaced the snapshot while the existing SDK
-    // identity gates ran. Never use those old checks to block under a new epoch.
-    @synchronized(binding) {
-        BOOL sameEpoch=binding.writeEpoch==epoch;
-        BOOL blocked=mayBlock && valid && binding.restricted && sameEpoch;
-        if (blocked && binding.blockedWrites<AXS_CACHEKEEPER_WRITE_MAX) binding.blockedWrites++;
-        AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
-        if (engine && binding.disk==disk && ledger) @synchronized(ledger) {
-            uint64_t number=sameDisk && sameEpoch && binding.traceWriteOwner && !binding.invalidated &&
-                (!mayBlock || !restricted || valid) ? binding.operationOwner : 0;
-            axs_cachekeeper_write_observe_classified(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number);
+    // 本次写入只归属入口时的周期。新策略仍限写时，在锁外按新周期重新核实实例。
+    uint64_t checkedEpoch=epoch;
+    for (;;) {
+        BOOL valid=NO,blocked=NO,schedule=NO;
+        if (mayBlock && restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
+            [engine requestDiscoveryRefresh];
+        else if (mayBlock && restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
+        @synchronized(binding) {
+            BOOL retryIdentity=valid && binding.restricted && !binding.invalidated && binding.writeEpoch!=checkedEpoch;
+            checkedEpoch=binding.writeEpoch;
+            if (retryIdentity) continue;
+            BOOL sameEpoch=checkedEpoch==epoch;
+            blocked=valid && binding.restricted && !binding.invalidated;
+            if (blocked && binding.blockedWrites<AXS_CACHEKEEPER_WRITE_MAX) binding.blockedWrites++;
+            AxsCacheKeeperImageWriteLedger *ledger=binding.writeLedger;
+            if (engine && binding.disk==disk && ledger) @synchronized(ledger) {
+                uint64_t number=(sameDisk || (owner && valid)) && sameEpoch && binding.traceWriteOwner && !binding.invalidated &&
+                    (!mayBlock || !restricted || valid) ? binding.operationOwner : 0;
+                axs_cachekeeper_write_observe_classified(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number);
+                schedule=axs_cachekeeper_write_dirty(&ledger->publication);
+            }
         }
+        if (schedule) [engine axs_cachekeeper_schedule_writer_publication];
         return blocked;
     }
 }
@@ -998,7 +1019,11 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         // that owner, while healthy loader receipts avoid another policy read.
         BOOL needsRefresh=NO;for (AxsCacheKeeperImageBinding *binding in [self axs_cachekeeper_bindings])
             if (!binding.invalidated && (binding.awaitingMainView || (!binding.eligible && binding.admissionReason==AxsCacheKeeperImageReasonSDKMethodsChanged))) {needsRefresh=YES;break;}
-        if (!changed) {if (needsRefresh) [self axs_cachekeeper_refresh_event:event];axs_cachekeeper_operation_refresh(self.operationHistory,event,@"applied");axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];return;}
+        if (!changed) {
+            if (needsRefresh) [self axs_cachekeeper_refresh_event:event];
+            else axs_cachekeeper_operation_refresh(self.operationHistory,event,@"applied");
+            axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];return;
+        }
         // Unchanged loader observations are separate receipts, not cancellation authority.
         // A changed contract retains the existing synchronous generation revocation.
         [self axs_cachekeeper_cancel];[self axs_cachekeeper_refresh_event:event];axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];
@@ -1007,8 +1032,65 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
 - (NSArray<AxsCacheKeeperImageBinding *> *)axs_cachekeeper_bindings {
     @synchronized(self) {return [self.bindings copy];}
 }
+// 调用方持有引擎锁。只有明确关闭且跳过核验时才保留上一次安装身份。
+- (void)axs_cachekeeper_adopt_installation:(NSString *)fingerprint skippedWhileDisabled:(BOOL)skipped {
+    if (!axs_cachekeeper_image_installation_changes(self.operationInstallation.length>0,fingerprint.length>0,
+            [self.operationInstallation isEqual:fingerprint],skipped)) return;
+    self.operationInstallation=fingerprint;
+    self.installationGeneration++;
+}
+- (uint64_t)axs_cachekeeper_begin_write_epoch:(id)state {
+    NSString *mode=axs_cachekeeper_mode(state);
+    unsigned code=[mode isEqual:@"clean"] ? 1 : [mode isEqual:@"prevent"] ? 2 : 0;
+    @synchronized(self.writeLedger) {
+        return axs_cachekeeper_write_epoch_begin(&self.writeLedger->observation,self.generation,self.installationGeneration,axs_cachekeeper_app_enabled(state),code);
+    }
+}
+- (void)axs_cachekeeper_release_writers:(uint64_t)disabledEpoch {
+    for (AxsCacheKeeperImageBinding *binding in self.bindings) @synchronized(binding) {
+        binding.restricted=NO;
+        binding.writeEpoch=disabledEpoch && binding.traceWriteOwner && !binding.invalidated &&
+            [binding.installation isEqual:self.operationInstallation] ? disabledEpoch : 0;
+    }
+}
 - (void)axs_cachekeeper_cancel {
-    @synchronized(self) {self.generation++;for (AxsCacheKeeperImageBinding *binding in self.bindings) @synchronized(binding) {binding.restricted=NO;binding.writeEpoch=0;}}
+    @synchronized(self) {self.generation++;[self axs_cachekeeper_release_writers:0];}
+}
+- (BOOL)applyAppStateNotice:(id)state {
+    NSDictionary *scope=axs_cachekeeper_image_scope(state);
+    BOOL enabled=[scope[@"enabled"] boolValue];
+    @synchronized(self) {
+        // 即使通知与当前策略相同，也可能有一份不同的旧快照正在读取。
+        self.writeRevision++;
+        id previous=self.pendingState ?: self.context[@"appState"];
+        if ((previous || self.context) && axs_cachekeeper_same_image_policy(previous,state)) return NO;
+        BOOL revoke=!enabled || ![scope isEqual:axs_cachekeeper_image_scope(previous)];
+        // 尚未核验的开启或模式变更被新通知取代。后台只会读到最终值，
+        // 不能把变更前的限写和变更后的放行配成同一轮恢复。
+        if (axs_cachekeeper_app_enabled(self.pendingState)) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];
+        self.pendingState=state ?: NSNull.null;
+        if (revoke) self.generation++;
+        // 后台可能只读到恢复后的设置，不能让短暂的失读跨过同实例核验。
+        if (!scope[@"enabled"]) [self axs_cachekeeper_adopt_installation:nil skippedWhileDisabled:NO];
+        if (revoke || !axs_cachekeeper_wants_restriction(state)) {
+            // 只有明确关闭可沿用上次验证的实例计数。失读、授权丢失或重开待校验期间均不归属。
+            BOOL disabled=scope[@"enabled"] && !enabled && self.operationInstallation.length;
+            [self axs_cachekeeper_release_writers:disabled ? [self axs_cachekeeper_begin_write_epoch:state] : 0];
+        }
+        [self axs_cachekeeper_schedule_refresh:@"configuration"];
+        return revoke;
+    }
+}
+- (BOOL)axs_cachekeeper_stale_refresh:(NSUInteger)generation revision:(NSUInteger)revision state:(id)state {
+    if (generation!=self.generation) return YES;
+    if (revision==self.writeRevision) return NO;
+    // 重复通知本身没有排队。只有命中冲突的旧读才重新校验，避免误撤销原有清理。
+    if (axs_cachekeeper_same_image_policy(self.pendingState ?: self.context[@"appState"],state)) return NO;
+    [self axs_cachekeeper_schedule_refresh:@"configuration"];
+    return YES;
+}
+- (BOOL)hasUnpublishedSubmissions {
+    @synchronized(self) {return self.submitted>self.publishedSubmissions;}
 }
 - (void)axs_cachekeeper_unregistered:(AxsCacheKeeperImageReason)reason {
     [self axs_cachekeeper_unregistered:reason methodsCheck:nil];
@@ -1238,43 +1320,42 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     }
     [self axs_cachekeeper_schedule_refresh:@"imageLoad"];
 }
-- (void)axs_cachekeeper_refresh_event:(NSUInteger)event {
+- (BOOL)axs_cachekeeper_refresh_event:(NSUInteger)event {
     // End SDK getter temporaries before completion or the next state transition,
     // including direct refreshes within a still-running worker item.
     @autoreleasepool {
-    NSUInteger generation;@synchronized(self) {generation=self.generation;}
+    NSUInteger generation,writeRevision;@synchronized(self) {generation=self.generation;writeRevision=self.writeRevision;}
     NSDictionary *context=self.provider ? self.provider() : @{};
     id state=context[@"appState"];
-    BOOL validPolicy=[context[@"valid"] boolValue] && axs_cachekeeper_state_valid(state);
+    BOOL validPolicy=[context[@"valid"] boolValue] && axs_cachekeeper_has_app_switch(state);
     NSString *supplied=[context[@"installation"] isKindOfClass:NSString.class] ? context[@"installation"] : nil;
     NSString *fingerprint=validPolicy && supplied.length ? supplied : nil;
     NSDictionary *check=axs_cachekeeper_installation_check_projection(context[@"installationCheck"]);
     BOOL skippedWhileDisabled=validPolicy && !axs_cachekeeper_app_enabled(state) && [supplied isEqual:@""] &&
         [check[@"state"] isEqual:@"notRequested"];
     @synchronized(self) {
-        if (generation!=self.generation) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return;}
-        self.context=context;
-        if (axs_cachekeeper_image_installation_changes(self.operationInstallation.length>0,fingerprint.length>0,
-                [self.operationInstallation isEqual:fingerprint],skippedWhileDisabled)) {
-            self.operationInstallation=fingerprint;
-            self.installationGeneration++;
-        }
+        if ([self axs_cachekeeper_stale_refresh:generation revision:writeRevision state:state]) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return NO;}
     }
     [self axs_cachekeeper_recoverMainView:context];
     NSArray *bindings=[self axs_cachekeeper_bindings];
     NSArray *homeBases=AxsCacheKeeperImageHomeBases(context[@"home"]);
+    NSMutableArray<AxsCacheKeeperImageDecision *> *decisions=[NSMutableArray arrayWithCapacity:bindings.count];
     NSMutableArray *relativePaths=[NSMutableArray arrayWithCapacity:bindings.count];
     for (AxsCacheKeeperImageBinding *binding in bindings)
         [relativePaths addObject:AxsCacheKeeperImageRelativeWithBases(homeBases,binding.path) ?: NSNull.null];
     for (NSUInteger index=0;index<bindings.count;index++) {
         AxsCacheKeeperImageBinding *binding=bindings[index];
         NSString *relative=relativePaths[index]==NSNull.null ? nil : relativePaths[index];
-        @synchronized(binding) {binding.restricted=NO;binding.writeEpoch=0;}binding.eligible=NO;
+        AxsCacheKeeperImageDecision *decision=[AxsCacheKeeperImageDecision new];
         NSString *reason=AxsCacheKeeperImageScopeReasonWithRelative(context,binding,relative);
-        if (reason && !binding.invalidated) binding.admissionReason=binding.initialReason ? AxsCacheKeeperImageReasonParse(binding.initialReason.UTF8String) : AxsCacheKeeperImageReasonNotChecked;
-        if (!reason && !AxsCacheKeeperImageInstanceUnchanged(binding)) reason=@"unsupportedInstance";
+        if (reason) decision.admission=binding.initialReason ? AxsCacheKeeperImageReasonParse(binding.initialReason.UTF8String) : AxsCacheKeeperImageReasonNotChecked;
+        else {
+            NSString *instanceReason=AxsCacheKeeperImageInstanceReason(binding);
+            decision.admission=instanceReason ? AxsCacheKeeperImageReasonParse(instanceReason.UTF8String) : AxsCacheKeeperImageReasonNone;
+            if (instanceReason) reason=@"unsupportedInstance";
+        }
         NSArray *identity=!reason && relative ? AxsCacheKeeperImagePathIdentity(context[@"home"],relative,NULL) : nil;
-        if (!reason && (!identity || (binding.identity && ![binding.identity isEqual:identity]))) reason=@"pathChanged";
+        if (!reason && !identity) reason=@"pathChanged";
         if (!reason && binding.contract==AxsCacheKeeperImageContractQQMusic && !binding.identity && binding.initialParentIdentity &&
             (identity.count!=binding.initialParentIdentity.count+1 || ![[identity subarrayWithRange:NSMakeRange(0,identity.count-1)] isEqual:binding.initialParentIdentity])) reason=@"pathChanged";
         if (!reason) for (NSUInteger otherIndex=0;otherIndex<bindings.count;otherIndex++) {
@@ -1282,24 +1363,36 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             NSString *otherRelative=relativePaths[otherIndex]==NSNull.null ? nil : relativePaths[otherIndex];
             if (other!=binding && (other.owner || other.pending) && AxsCacheKeeperImageOverlaps(relative,otherRelative)) {reason=@"overlappingOwners";break;}
         }
-        binding.reason=reason ?: @"none";
-        if (!reason) {
-            binding.installation=context[@"installation"];binding.relative=relative;binding.home=context[@"home"];
-            @synchronized(binding) {if (!binding.identity) binding.identity=identity;}
-            binding.eligible=YES;
-        }
+        decision.reason=reason;decision.relative=relative;decision.identity=identity;
+        [decisions addObject:decision];
     }
     @synchronized(self) {
-        if (generation!=self.generation) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return;}
+        if ([self axs_cachekeeper_stale_refresh:generation revision:writeRevision state:state]) {axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");return NO;}
+        self.pendingState=nil;
+        self.context=context;
+        [self axs_cachekeeper_adopt_installation:fingerprint skippedWhileDisabled:skippedWhileDisabled];
         uint64_t epoch=0;
         if (validPolicy && (!axs_cachekeeper_app_enabled(state) || fingerprint)) {
-            NSString *mode=axs_cachekeeper_mode(state);unsigned code=[mode isEqual:@"clean"] ? 1 : [mode isEqual:@"prevent"] ? 2 : 0;
-            @synchronized(self.writeLedger) {epoch=axs_cachekeeper_write_epoch_begin(&self.writeLedger->observation,generation,self.installationGeneration,axs_cachekeeper_app_enabled(state),code);}
+            epoch=[self axs_cachekeeper_begin_write_epoch:state];
         }
         // Commit attribution and restriction together after every owner check;
         // cancellation uses the same lock order and cannot leave a stale epoch.
-        for (AxsCacheKeeperImageBinding *binding in bindings) @synchronized(binding) {
-            binding.writeEpoch=epoch;
+        for (NSUInteger index=0;index<bindings.count;index++) @synchronized(bindings[index]) {
+            AxsCacheKeeperImageBinding *binding=bindings[index];
+            AxsCacheKeeperImageDecision *decision=decisions[index];
+            NSString *reason=decision.reason;
+            if (binding.invalidated) reason=@"unsupportedInstance";
+            else {
+                binding.admissionReason=decision.admission;
+                if (!reason && binding.identity && ![binding.identity isEqual:decision.identity]) reason=@"pathChanged";
+            }
+            binding.reason=reason ?: @"none";
+            binding.eligible=!reason;
+            if (!reason) {
+                binding.installation=fingerprint;binding.relative=decision.relative;binding.home=context[@"home"];
+                if (!binding.identity) binding.identity=decision.identity;
+            }
+            binding.writeEpoch=binding.invalidated ? 0 : epoch;
             binding.restricted=binding.eligible && axs_cachekeeper_wants_restriction(state);
             // Only a binding previously admitted for the same installation can
             // witness forwarding when the disabled policy skips disk validation.
@@ -1323,6 +1416,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     }
     axs_cachekeeper_operation_event_reason(self.operationHistory,event,self.reason);
     [self axs_cachekeeper_publish];
+    return YES;
     }
 }
 - (void)performAfterPendingWork:(void (^)(NSDictionary *,NSUInteger))completion {
@@ -1348,30 +1442,33 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     dispatch_async(self.work,^{NSUInteger event=[self axs_cachekeeper_begin_event:@"foreground" context:context current:YES];[self startObserving];[self axs_cachekeeper_refresh_event:event];axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];});
 }
 - (void)expireBackgroundTime {
-    @synchronized(self) {self.hasTime=NO;self.generation++;}
-    dispatch_async(self.work,^{self.reason=@"noBackgroundTime";[self axs_cachekeeper_publish];});
+    // 系统收回的只是清理时间。独立序号防止下一轮后台时间复活旧操作。
+    @synchronized(self) {self.hasTime=NO;self.backgroundExpiry++;}
+    dispatch_async(self.work,^{
+        @synchronized(self) {if (self.foreground || self.hasTime) return;}
+        self.reason=@"noBackgroundTime";[self axs_cachekeeper_publish];
+    });
 }
 - (void)didEnterBackgroundWithTime:(BOOL)hasTime {
     [self didEnterBackgroundWithTime:hasTime completion:nil];
 }
 - (void)didEnterBackgroundWithTime:(BOOL)hasTime completion:(void (^)(void))completion {
-    NSUInteger requestGeneration;
-    @synchronized(self) {self.foreground=NO;self.hasTime=hasTime;requestGeneration=self.generation;}
+    NSUInteger requestGeneration,expiry;
+    @synchronized(self) {self.foreground=NO;self.hasTime=hasTime;requestGeneration=self.generation;expiry=self.backgroundExpiry;}
     NSDictionary *context=[self axs_cachekeeper_operation_context];
     dispatch_async(self.work,^{
         NSUInteger event=[self axs_cachekeeper_begin_event:@"background" context:context current:YES];
-        BOOL obsolete;@synchronized(self) {obsolete=requestGeneration!=self.generation || self.foreground;}
-        if (obsolete) {
-            axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");
+        BOOL obsolete;@synchronized(self) {obsolete=requestGeneration!=self.generation || expiry!=self.backgroundExpiry || self.foreground;}
+        if (obsolete) axs_cachekeeper_operation_refresh(self.operationHistory,event,@"obsolete");
+        if (obsolete || ![self axs_cachekeeper_refresh_event:event]) {
             axs_cachekeeper_operation_finish(self.operationHistory,event);[self axs_cachekeeper_publish];
             if (completion) completion();return;
         }
-        [self axs_cachekeeper_refresh_event:event];
         for (AxsCacheKeeperImageBinding *binding in [self axs_cachekeeper_bindings]) {
             if (binding.pending) {self.reason=@"inFlight";continue;}
             if (!binding.eligible) continue;
             NSUInteger generation;BOOL allowed;
-            @synchronized(self) {generation=self.generation;allowed=requestGeneration==generation && self.hasTime && !self.foreground;}
+            @synchronized(self) {generation=self.generation;allowed=requestGeneration==generation && expiry==self.backgroundExpiry && self.hasTime && !self.foreground;}
             if (!allowed) {self.reason=@"noBackgroundTime";continue;}
             // Only this serial worker can create/finish events. Bind the child before
             // publishing pending state; reentrant observers can only enqueue later events.
@@ -1381,7 +1478,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             binding.operationEvent=event;binding.operationAction=action;
             binding.pending=YES;NSUInteger flight=++binding.flight;binding.flightDeadline=NSProcessInfo.processInfo.systemUptime+15;
             @synchronized(self) {self.queued++;}self.state=@"queued";[self axs_cachekeeper_publish];
-            dispatch_async(binding.queue,^{[self axs_cachekeeper_execute:binding generation:generation event:event action:action];});
+            dispatch_async(binding.queue,^{[self axs_cachekeeper_execute:binding generation:generation expiry:expiry event:event action:action];});
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),self.work,^{
                 if (binding.pending && binding.flight==flight) {
                     axs_cachekeeper_operation_timeout(self.operationHistory,action);
@@ -1396,7 +1493,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         if (completion) completion();
     });
 }
-- (void)axs_cachekeeper_execute:(AxsCacheKeeperImageBinding *)binding generation:(NSUInteger)generation event:(NSUInteger)event action:(NSUInteger)action {
+- (void)axs_cachekeeper_execute:(AxsCacheKeeperImageBinding *)binding generation:(NSUInteger)generation expiry:(NSUInteger)expiry event:(NSUInteger)event action:(NSUInteger)action {
     @autoreleasepool {
     AxsCacheKeeperQQImageRoot *qqGate=binding.contract==AxsCacheKeeperImageContractQQMusic ? binding.qqBinding[@"gate"] : nil;
     [qqGate enter];
@@ -1421,12 +1518,19 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
 #if AXS_CACHEKEEPER_IMAGE_TESTING
         if (AxsCacheKeeperImageBeforePluginCommitForTests) AxsCacheKeeperImageBeforePluginCommitForTests();
 #endif
+        // 采样期间可能只取消了目录选择。先复核最新范围，再复核目录身份，最后才进入 SDK。
+        NSDictionary *latest=self.provider ? self.provider() : @{};
+        reason=AxsCacheKeeperImageScopeReason(latest,binding);
+        if (!reason && ![latest[@"reportWritable"] boolValue]) reason=@"reportWriteFailed";
+        if (!reason && ![latest[@"home"] isEqual:context[@"home"]]) reason=@"pathChanged";
+    }
+    if (!reason) {
         NSString *(^admit)(void)=^NSString *{
             @synchronized(self) {
                 if (generation!=self.generation) return @"authorizationChanged";
                 if (NSProcessInfo.processInfo.systemUptime>=binding.flightDeadline) return @"deadlineExceeded";
                 if (self.foreground) return @"foregroundAgain";
-                if (!self.hasTime) return @"noBackgroundTime";
+                if (!self.hasTime || expiry!=self.backgroundExpiry) return @"noBackgroundTime";
                 self.submitted++;submitted=YES;
                 axs_cachekeeper_operation_transition(self.operationHistory,action,@"submitted",NO);
                 return nil;
@@ -1473,7 +1577,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             }
             else if (submitted) self.apiFailed++;
             else self.skipped++;
-            if (generation==self.generation && event==self.operationEvent) {
+            if (generation==self.generation && expiry==self.backgroundExpiry && event==self.operationEvent) {
                 self.reason=reason ?: @"none";
                 if (self.queued==self.completed+self.skipped+self.apiFailed) self.state=completed ? @"apiCompleted" : @"blocked";
             }
@@ -1482,6 +1586,19 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
     });
     } @finally {[qqGate leave];}
     }
+}
+- (void)axs_cachekeeper_schedule_writer_publication {
+    // 首次写入开始计时，持续写入不推迟发布。宿主写入线程不读配置、不等待回执 IO。
+    __weak typeof(self) weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),self.work,^{
+        AxsCacheKeeperImageCache *engine=weakSelf;
+        if (!engine) return;
+        AxsCacheKeeperImageWriteLedger *ledger=engine.writeLedger;
+        @synchronized(ledger) {
+            if (!axs_cachekeeper_write_due(&ledger->publication)) return;
+        }
+        [engine axs_cachekeeper_publish];
+    });
 }
 - (void)axs_cachekeeper_publish {
     // Direct and dispatch_sync calls do not inherit the queue's per-item pool.
@@ -1525,10 +1642,15 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
             NSMutableDictionary *record=[receipt mutableCopy];
             record[@"apiFailed"]=@(self.apiFailed);receipt=record;
         }
-        {NSMutableDictionary *record=[receipt mutableCopy];@synchronized(self.writeLedger) {
-            record[@"writeObservation"]=axs_cachekeeper_write_observation_record(self.writeLedger->observation);
-            record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&self.writeLedger->observation);
-        }receipt=record;}
+        AxsCacheKeeperWriteObservation snapshot;
+        @synchronized(self.writeLedger) {
+            snapshot=self.writeLedger->observation;
+            axs_cachekeeper_write_captured(&self.writeLedger->publication);
+        }
+        {NSMutableDictionary *record=[receipt mutableCopy];
+            record[@"writeObservation"]=axs_cachekeeper_write_observation_record(snapshot);
+            record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&snapshot);
+            receipt=record;}
         {NSMutableDictionary *record=[receipt mutableCopy];record[@"sdkMethodsRejectionObservation"]=self.firstSDKMethodsRejection ?: @{@"schemaVersion":@1,@"state":@"notRecorded"};receipt=record;}
         if (self.runtimeSourceObservation) {
             NSMutableDictionary *record=[receipt mutableCopy];record[@"runtimeSourceObservation"]=self.runtimeSourceObservation;receipt=record;
@@ -1544,6 +1666,9 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         self.lastReceipt=receipt;
     }
     if (self.observer) self.observer(receipt);
+    @synchronized(self) {
+        self.publishedSubmissions=[receipt[@"apiCompleted"] unsignedIntegerValue]+[receipt[@"apiFailed"] unsignedIntegerValue];
+    }
     }
     }
 }

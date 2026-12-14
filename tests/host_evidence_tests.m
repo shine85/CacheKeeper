@@ -130,6 +130,16 @@ static void CKExport(NSString *folder,NSString *bundle) {
         "capacity restoration configuration survives export without certifying persistent writes");
     restored[@"applied"]=@NO;
     CKRequire(!axs_cachekeeper_network_projection(restored),"failed restore cannot be reported as applied");
+    NSMutableDictionary *unknown=[restored mutableCopy];unknown[@"policyObservation"]=@"configurationUnavailable";
+    for (NSNumber *applied in @[@NO,@YES]) {
+        unknown[@"applied"]=applied;
+        CKRequire([unknown writeToFile:path(@"network") atomically:YES],"replace stale network receipt");
+        app=[report()[@"apps"] firstObject];
+        CKRequire([app[@"capabilities"][@"network"][@"actionState"] isEqual:@"configurationUnavailable"] &&
+            [app[@"network"][@"data"][@"applied"] isEqual:applied],"unknown configuration never certifies a user disable or restoration");
+    }
+    unknown[@"prevent"]=@YES;
+    CKRequire(!axs_cachekeeper_network_projection(unknown),"unknown policy cannot request a new limit");
     for (NSDictionary *change in @[@{@"prevent":@YES},@{@"applied":@NO},@{@"policyObservation":@"other"}]) {
         NSMutableDictionary *bad=[off mutableCopy];[bad addEntriesFromDictionary:change];
         CKRequire(!axs_cachekeeper_network_projection(bad),"contradictory off observation rejected");

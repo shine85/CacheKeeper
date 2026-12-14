@@ -231,6 +231,29 @@ class MiHomeImageRecoveryTests(unittest.TestCase):
                 expected = "observed" if interruption is None else "insufficient"
                 self.assertEqual(analyze(raw)["state"], expected)
 
+    def test_unverified_or_interrupted_policy_cannot_supply_a_recovery_pair(self):
+        for fault in ("noInstallation", "skippedReopen", "rewrittenMode", "inconsistentEmpty", "floatWriterSchema"):
+            with self.subTest(fault=fault):
+                raw = report()
+                first, blocked = raw["stateTimeline"]["samples"][:2]
+                last = image(7, [(1, True, 7, 3, 0), (2, False, 7, 0, 0), (3, False, 7, 0, 1)])
+                raw["stateTimeline"]["samples"] = [first, blocked, last]
+                frames = [raw["savedBefore"]["apps"][0]["image"]["data"], first["data"], blocked["data"], last["data"]]
+                if fault == "noInstallation":
+                    for data in frames:
+                        for row in data["ownerEpochPolicies"] + data["writeObservation"]["epochs"]:
+                            row["installation"] = 0
+                elif fault == "skippedReopen":
+                    for rows in (last["data"]["ownerEpochPolicies"], last["data"]["writeObservation"]["epochs"]):
+                        rows[-1]["installation"] += 1
+                elif fault == "rewrittenMode":
+                    last["data"]["ownerEpochPolicies"][0]["mode"] = "clean"
+                elif fault == "inconsistentEmpty":
+                    last["data"]["writeObservation"]["epochs"][-1]["data"].update(emptyAttempts=1, emptyAllowed=1)
+                else:
+                    last["data"]["writeObservation"]["schemaVersion"] = 3.0
+                self.assertNotEqual(analyze(raw)["state"], "observed")
+
     def test_late_publication_after_stale_initial_receipt_is_not_a_measured_write(self):
         raw = report()
         first = raw["stateTimeline"]["samples"][0]

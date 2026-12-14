@@ -189,6 +189,10 @@ def atomic_json(path, value):
             time.sleep(.01 * (2 ** attempt))
 
 
+def finalized_result(path):
+    return path.is_dir() and not (path / 'Staging').exists() and (path / 'Info.plist').is_file()
+
+
 def archive_candidates(root):
     output = root / 'tmp/input-ui-tests'
     candidates = [output / name for pair in RESULTS for name in pair]
@@ -224,7 +228,7 @@ def archive_worker(root):
                     continue
                 if path.is_symlink():
                     raise ValueError('artifact root is a symlink')
-                if path.suffix == '.xcresult' and ((path / 'Staging').exists() or not (path / 'Info.plist').is_file()):
+                if path.suffix == '.xcresult' and not finalized_result(path):
                     summary['unavailable'].append(dict(path=str(path.relative_to(root)), reason='xcresultNotFinalized'))
                     continue
                 files = [path] if path.is_file() else sorted(path.rglob('*'))
@@ -266,6 +270,7 @@ class UIRun:
         self.output.mkdir(parents=True, exist_ok=True)
         self.started = time.monotonic()
         self.failures = []
+        self.requested_results = {}
         self.summary = dict(state='running', processGroupsSettled=True, budgetSeconds=RUNNER_BUDGET_SECONDS, commandBudgetSeconds=command_budget_seconds(),
                             stages=[], suites={name: 'notRun' for name in SUITES})
         self.save()
@@ -317,6 +322,9 @@ class UIRun:
         self.save()
 
     def step(self, name, command, timeout):
+        if '-resultBundlePath' in command:
+            bundle = pathlib.Path(command[command.index('-resultBundlePath') + 1])
+            self.requested_results[bundle] = name
         try:
             self.command(name, command, timeout)
             if name in self.summary['suites']:
@@ -417,9 +425,18 @@ class UIRun:
             try:
                 if shared_ready and self.summary['state'] != 'cancelled':
                     for result, screenshots in RESULTS:
-                        if (self.output / result).exists():
-                            self.step(f'attachments {result}', ['xcrun', 'xcresulttool', 'export', 'attachments',
-                                      '--path', str(self.output / result), '--output-path', str(self.output / screenshots)], BUDGETS['export'])
+                        bundle = self.output / result
+                        suite = self.requested_results.get(bundle)
+                        if suite is None:
+                            continue
+                        if not finalized_result(bundle):
+                            if self.summary['suites'][suite] == 'passed':
+                                self.summary['suites'][suite] = 'failed'
+                            self.summary.setdefault('unfinishedResults', []).append(result)
+                            self.fail(result, 'xcresultNotFinalized')
+                            continue
+                        self.step(f'attachments {result}', ['xcrun', 'xcresulttool', 'export', 'attachments',
+                                  '--path', str(bundle), '--output-path', str(self.output / screenshots)], BUDGETS['export'])
             except Cancelled as error:
                 self.summary.update(state='cancelled', signal=error.signum)
             except GroupCleanupError as error:

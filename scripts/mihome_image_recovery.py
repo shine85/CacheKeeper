@@ -56,6 +56,19 @@ class Frame:
     counters: dict
 
 
+def verify_writer_counts(record, expected):
+    # 与生产端 v3 一致，空和非空互斥，未分类的写入允许留在总数中。
+    require(record.get("overflow") is False, "evidenceTruncated")
+    total = (record["blocked"], record["allowed"])
+    empty = (record["emptyBlocked"], record["emptyAllowed"])
+    nonempty = (record["nonemptyBlocked"], record["nonemptyAllowed"])
+    for decisions, attempts in ((total, "attempts"), (empty, "emptyAttempts"), (nonempty, "nonemptyAttempts")):
+        require(all(number(n) for n in (*decisions, record[attempts])) and sum(decisions) == record[attempts],
+                "ownerCounterMismatch")
+    require(list(nonempty) == expected and all(e + n <= t for e, n, t in zip(empty, nonempty, total)),
+            "ownerCounterMismatch")
+
+
 def owner_frame(data, observed, *, compact=False):
     require(data.get("sdk") == "SDWebImage", "imageSDKUnknown")
     runtime = data["runtimeInfo"]
@@ -70,7 +83,9 @@ def owner_frame(data, observed, *, compact=False):
     writer = data.get("writeObservation")
     if not writer and compact:
         writer = data.get("writerSummary")
-    require(isinstance(writer, dict) and writer.get("schemaVersion", writer.get("sourceSchemaVersion")) == 3
+    require(isinstance(writer, dict), "writerEvidenceUnavailable")
+    schema = writer.get("schemaVersion", writer.get("sourceSchemaVersion") if compact else None)
+    require(number(schema) and schema == 3
             and writer.get("allowedMeaning") == "originalCallForwarded" and writer.get("payloadBasis") == "lengthAtHookEntry"
             and writer.get("attemptBasis") == "dataAndKeyNonNil" and writer.get("scope") == "boundWriterDecisions"
             and writer.get("diskPersistence") == "notMeasured", "writerEvidenceUnavailable")
@@ -91,7 +106,7 @@ def owner_frame(data, observed, *, compact=False):
         require(epoch.get("omitted") is False, "evidenceTruncated")
         enabled = rule["enabled"]
         require(type(enabled) is bool and rule["identityState"] == ("verified" if enabled else "notRevalidated")
-                and rule["mode"] in ("auto", "clean", "prevent") and number(rule["installation"])
+                and rule["mode"] in ("auto", "clean", "prevent") and number(rule["installation"], int(enabled))
                 and number(rule["configuration"]), "epochPolicyInvalid")
         policy = tuple(rule[k] for k in POLICY)
         require(not rules or (policy[0] >= rules[-1][0] and policy[1] >= rules[-1][1] and policy != rules[-1]),
@@ -115,14 +130,7 @@ def owner_frame(data, observed, *, compact=False):
             detail = detailed[index]
             require(all(type(detail[k]) is type(rule[k]) and detail[k] == rule[k] for k in POLICY), "epochMismatch")
             for pos, kind in enumerate(("data", "extended")):
-                record = detail[kind]
-                require(record.get("overflow") is False, "evidenceTruncated")
-                nonempty = (record["nonemptyBlocked"], record["nonemptyAllowed"])
-                require(all(number(n) for n in (*nonempty, record["nonemptyAttempts"], record["blocked"],
-                            record["allowed"], record["attempts"])) and list(nonempty) == sums[2*pos:2*pos+2]
-                        and sum(nonempty) == record["nonemptyAttempts"] and nonempty[0] <= record["blocked"]
-                        and nonempty[1] <= record["allowed"] and record["allowed"] + record["blocked"] == record["attempts"],
-                        "ownerCounterMismatch")
+                verify_writer_counts(detail[kind], sums[2*pos:2*pos+2])
     return Frame(observed, updated, (runtime["packageVersion"], first), rules, counts)
 
 

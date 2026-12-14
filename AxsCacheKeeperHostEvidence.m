@@ -69,8 +69,9 @@ NSDictionary *axs_cachekeeper_network_projection(id value) {
     NSMutableDictionary *out=[@{@"prevent":@([value[@"prevent"] boolValue]),@"applied":@([value[@"applied"] boolValue]),@"effectVerification":@"notVerified",@"updatedState":value[@"updated"] ? @"recorded" : @"notRecorded"} mutableCopy];
     if (value[@"policyObservation"]) {
         id observation=value[@"policyObservation"];
-        if (!([observation isEqual:@"disabledInProcess"] || [observation isEqual:@"capacityRestoreReported"]) || [value[@"prevent"] boolValue] ||
-            ![value[@"applied"] boolValue] || !value[@"updated"] || !value[@"runtimeInfo"]) return nil;
+        if ([value[@"prevent"] boolValue] || !value[@"updated"] || !value[@"runtimeInfo"]) return nil;
+        if (![observation isEqual:@"configurationUnavailable"] &&
+            (!([observation isEqual:@"disabledInProcess"] || [observation isEqual:@"capacityRestoreReported"]) || ![value[@"applied"] boolValue])) return nil;
         out[@"policyObservation"]=observation;
     }
     if (value[@"updated"]) out[@"updated"]=@([value[@"updated"] timeIntervalSince1970]);
