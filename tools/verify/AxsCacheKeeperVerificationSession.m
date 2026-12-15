@@ -204,7 +204,7 @@ static NSDictionary *axs_cachekeeper_session_child_diagnostic(NSData *data,BOOL 
             @"prerequisite-observations-invalid",@"prerequisite-read-failed",
             @"prerequisite-same-object-invalid",@"production-hook-disable-failed",
             @"production-hook-enable-failed",@"response-payload-or-metadata-mismatch",
-            @"response-public-fields-mismatch",@"restricted-response-persisted",
+            @"response-public-fields-mismatch",@"restricted-response-persisted",@"shared-capacity-mismatch",
             @"result-publication-failed",@"system-cache-already-interposed",
             @"system-cache-implementation-unresolved",@"system-cache-selector-unavailable",
             @"system-hook-dependency-unavailable",@"task-current-request-unavailable",

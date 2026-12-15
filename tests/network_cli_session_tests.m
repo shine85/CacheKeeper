@@ -16,6 +16,12 @@ int main(int argc,const char **argv) {
             [phase[@"childDiagnostic"][@"state"] isEqual:@"structuredFailure"] &&
             [phase[@"childDiagnostic"][@"reason"] isEqual:@"cli-output-mismatch"]) :
             ([report[@"state"] isEqual:@"passed"] && [report[@"phases"] count]==8);
+        if(strcmp(argv[4],"disable-failed")==0) {
+            NSDictionary *last=[report[@"phases"] lastObject];
+            ok=[report[@"state"] isEqual:@"failed"] && [report[@"phases"] count]==3 &&
+                [last[@"phase"] isEqual:@"producer"] && [last[@"exitCode"] isEqual:@1] &&
+                [last[@"childDiagnostic"][@"reason"] isEqual:@"production-hook-disable-failed"];
+        }
         if(!ok){fputs("FAIL: real CLI session contract\n",stderr);return 1;}
         return 0;
     }

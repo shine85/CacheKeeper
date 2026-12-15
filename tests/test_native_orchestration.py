@@ -61,6 +61,32 @@ class NativeOrchestrationTests(unittest.TestCase):
         self.assertIn("python3 tests/run_native_tests.py --output tmp/native-results", execution)
         self.assertIn("if: always()", job.split("      - name: 保存原生回归日志与汇总\n", 1)[1])
 
+    def test_network_verification_prepares_suspended_tasks_before_policy_changes(self):
+        source = (ROOT / 'tools/verify/AxsCacheKeeperNetworkVerification.m').read_text(encoding='utf-8')
+        entry = source.split('static NSDictionary *axs_cachekeeper_verify_entry(', 1)[1].split('static NSMutableDictionary *', 1)[0]
+        for lifecycle in ('ephemeralSessionConfiguration', 'sessionWithConfiguration:', 'dataTaskWithRequest:', 'invalidateAndCancel', ' cancel]'):
+            self.assertNotIn(lifecycle, entry, lifecycle + ' inside a measured stage')
+        self.assertIn('task.currentRequest.URL', entry)
+        self.assertNotIn(' resume]', source)
+        phase = source.split('NSDictionary *axs_cachekeeper_verify_network(', 1)[1]
+        self.assertEqual(phase.count('sessionWithConfiguration:'), 1)
+        self.assertLess(phase.index('dataTaskWithRequest:'), phase.index('axs_cachekeeper_configure_network_cache(YES)'))
+        self.assertGreater(phase.index('invalidateAndCancel'), phase.index('failureCleanupDisabled'))
+
+    def test_network_verification_keeps_first_restore_evidence_before_cleanup(self):
+        source = (ROOT / 'tools/verify/AxsCacheKeeperNetworkVerification.m').read_text(encoding='utf-8')
+        self.assertIn('@"disableEvidence"', source)
+        self.assertLess(source.index('@"disableEvidence"'), source.index('@"production-hook-disable-failed"'))
+        self.assertGreater(source.index('@"cleanupEvidence"'), source.index('@"failureCleanupDisabled"'))
+        cache = (ROOT / 'AxsCacheKeeperNetworkCache.m').read_text(encoding='utf-8')
+        snapshot = cache.split('NSDictionary *axs_cachekeeper_network_capacity_evidence(', 1)[1]
+        self.assertNotIn('.diskCapacity', snapshot)
+        for reason in ('setterException', 'readbackException', 'capacityMismatch'):
+            self.assertIn('@"' + reason + '"', cache, 'missing verification outcome ' + reason)
+        self.assertEqual(cache.count('=cache.diskCapacity;'), 2, 'one initial read and one setter readback')
+        for field in ('restorationUnverified', 'pending', 'dirty', 'active', 'reconcileScheduled'):
+            self.assertIn('state.' + field, snapshot)
+
     def test_network_cache_configuration_requires_every_installed_original(self):
         source = (ROOT / "AxsCacheKeeperNetworkCache.m").read_text(encoding="utf-8")
         start = source.index("BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {")

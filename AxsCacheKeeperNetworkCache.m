@@ -19,6 +19,10 @@
 @property(nonatomic) uint64_t nativeCompletions;
 @property(nonatomic) BOOL failed;
 @property(nonatomic) uint64_t failedRevision,failedPolicy;
+#if defined(AXS_CACHEKEEPER_VERIFY_SOURCE)
+@property(nonatomic,copy) NSString *lastWriteOutcome;
+@property(nonatomic,strong) NSNumber *lastReadback;
+#endif
 @end
 @implementation AxsCacheKeeperNetworkCapacity
 @end
@@ -131,6 +135,7 @@ static BOOL axs_cachekeeper_apply_capacity(NSURLCache *cache,AxsCacheKeeperNetwo
     }
     BOOL finished=NO,setterCompleted=NO,readable=NO,matches=NO,applied=NO;
     uint64_t checkedCompletions=0;
+    NSUInteger observed=0;
     @try {
         axs_cachekeeper_original_set_capacity(cache,@selector(setDiskCapacity:),desired);
         setterCompleted=YES;
@@ -140,7 +145,10 @@ static BOOL axs_cachekeeper_apply_capacity(NSURLCache *cache,AxsCacheKeeperNetwo
             checkedCompletions=state.nativeCompletions;
         }
         // Never ask a partially initialized cache for its capacity.
-        if (readable) matches=cache.diskCapacity==desired;
+        if (readable) {
+            observed=cache.diskCapacity;
+            matches=observed==desired;
+        }
         finished=YES;
     } @finally {
         @synchronized(axs_cachekeeper_cache_lock) {
@@ -148,6 +156,15 @@ static BOOL axs_cachekeeper_apply_capacity(NSURLCache *cache,AxsCacheKeeperNetwo
             if (!setterCompleted) state.nativeCompletions++;
             BOOL readUnchanged=checkedCompletions==state.nativeCompletions;
             BOOL current=revision==state.revision && policy==axs_cachekeeper_policy_revision;
+#if defined(AXS_CACHEKEEPER_VERIFY_SOURCE)
+            // 只记录本次写入已经取得的读回，明确区分异常、未完成和容量不符。
+            state.lastReadback=finished && readable ? @(observed) : nil;
+            if (!setterCompleted) state.lastWriteOutcome=@"setterException";
+            else if (!finished) state.lastWriteOutcome=@"readbackException";
+            else if (!readable) state.lastWriteOutcome=@"initializing";
+            else if (!current || !readUnchanged || state.active) state.lastWriteOutcome=@"concurrentChange";
+            else state.lastWriteOutcome=matches ? @"matched" : @"capacityMismatch";
+#endif
             if (finished && current && readable && readUnchanged && matches && !state.active) {
                 state.dirty=NO;state.failed=NO;
                 if (!axs_cachekeeper_prevent_network && !state.restorationUnverified) state.pending=NO;
@@ -456,3 +473,30 @@ BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {
         return applied && (!prevent || shared!=nil);
     }
 }
+
+#if defined(AXS_CACHEKEEPER_VERIFY_SOURCE)
+NSDictionary *axs_cachekeeper_network_capacity_evidence(NSURLCache *shared) {
+    // 失败后只看已有账本，避免再次调入可能抛异常或仍在执行的 Foundation getter。
+    @synchronized (axs_cachekeeper_cache_lock) {
+        NSUInteger extra=0,active=0,pending=0,dirty=0,unknown=0,failed=0,scheduled=0,initializing=0;
+        for (NSURLCache *cache in axs_cachekeeper_capacities.keyEnumerator.allObjects) {
+            if (cache==shared) continue;
+            AxsCacheKeeperNetworkCapacity *other=[axs_cachekeeper_capacities objectForKey:cache];
+            extra++;active+=other.active!=0;pending+=other.pending;dirty+=other.dirty;
+            unknown+=other.restorationUnverified;failed+=axs_cachekeeper_failed_current(other);
+            scheduled+=other.reconcileScheduled;
+        }
+        for (AxsCacheKeeperNetworkInitialization *frame=axs_cachekeeper_initializations;frame;frame=frame->next)
+            if (frame==frame->root) initializing++;
+        AxsCacheKeeperNetworkCapacity *state=[axs_cachekeeper_capacities objectForKey:shared];
+        return @{@"prevent":@(axs_cachekeeper_prevent_network),@"initializing":@(initializing),
+            @"shared":@{@"tracked":@(state!=nil),@"desiredBytes":state.hasDesired ? @(state.desired) : NSNull.null,
+                @"lastWriteOutcome":state.lastWriteOutcome ?: @"notObserved",@"lastReadbackBytes":state.lastReadback ?: NSNull.null,
+                @"active":@(state.active),@"pending":@(state.pending),@"dirty":@(state.dirty),
+                @"failed":@(axs_cachekeeper_failed_current(state)),@"restorationUnverified":@(state.restorationUnverified),
+                @"reconcileScheduled":@(state.reconcileScheduled)},
+            @"otherCaches":@{@"count":@(extra),@"active":@(active),@"pending":@(pending),@"dirty":@(dirty),
+                @"failed":@(failed),@"restorationUnverified":@(unknown),@"reconcileScheduled":@(scheduled)}};
+    }
+}
+#endif

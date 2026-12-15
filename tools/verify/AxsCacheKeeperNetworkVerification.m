@@ -265,45 +265,39 @@ static NSCachedURLResponse *axs_cachekeeper_verify_lookup(NSURLCache *cache,NSUR
     @synchronized(lock) { return found; }
 }
 static NSDictionary *axs_cachekeeper_verify_entry(NSURLCache *cache,NSString *fixture,NSString *entry,
-    NSString *stage,BOOL write,BOOL expectedHit,NSURLCacheStoragePolicy policy) {
+    NSString *stage,NSDictionary<NSString *,NSURLSessionDataTask *> *tasks,BOOL write,BOOL expectedHit,NSURLCacheStoragePolicy policy) {
     NSString *name=[NSString stringWithFormat:@"%@-%@",entry,stage];
     NSURLRequest *request=axs_cachekeeper_verify_request(fixture,name);
-    NSURLSession *session=nil;NSURLSessionDataTask *task=nil;
+    NSURLSessionDataTask *task=nil;
     if ([entry isEqual:@"task"]) {
-        NSURLSessionConfiguration *configuration=NSURLSessionConfiguration.ephemeralSessionConfiguration;
-        configuration.URLCache=cache;
-        session=[NSURLSession sessionWithConfiguration:configuration];
-        task=[session dataTaskWithRequest:request];
-        // A suspended task has a currentRequest on supported Apple Foundation.
-        // Never resume it: all payload is manufactured locally, no HTTP occurs.
+        task=tasks[stage];
+        axs_cachekeeper_verify_require(task && task.state==NSURLSessionTaskStateSuspended &&
+            [task.currentRequest.URL isEqual:request.URL],@"task-current-request-unavailable");
     }
-    @try {
-        if (task) axs_cachekeeper_verify_require(task.currentRequest!=nil,@"task-current-request-unavailable");
-        if (write) {
-            NSCachedURLResponse *response=axs_cachekeeper_verify_response(request,name,policy);
-            if (task) [cache storeCachedResponse:response forDataTask:task];
-            else [cache storeCachedResponse:response forRequest:request];
-        }
-        NSCachedURLResponse *saved=nil;NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+3;
-        do {
-            saved=axs_cachekeeper_verify_lookup(cache,request,task);
-            if (saved || !expectedHit) break;
-            [NSThread sleepForTimeInterval:0.02];
-        } while (NSProcessInfo.processInfo.systemUptime<deadline);
-        axs_cachekeeper_verify_require(expectedHit ? saved!=nil : saved==nil,
-            expectedHit ? @"expected-cache-hit-missing" : @"restricted-response-persisted");
-        if (saved) {
-            axs_cachekeeper_verify_require([saved.data isEqual:axs_cachekeeper_verify_payload()] &&
-                [saved.userInfo[@"fixture"] isEqual:name] && [saved.response isKindOfClass:NSHTTPURLResponse.class],@"response-payload-or-metadata-mismatch");
-            NSHTTPURLResponse *http=(NSHTTPURLResponse *)saved.response;
-            axs_cachekeeper_verify_require(http.statusCode==200 && [http.URL isEqual:request.URL] &&
-                [http.allHeaderFields[@"Content-Type"] isEqual:@"application/octet-stream"],@"response-public-fields-mismatch");
-        }
-        return @{@"entry":entry,@"stage":stage,@"outcome":saved ? @"hit" : @"miss",
-            @"payloadBytes":@(saved.data.length),@"objectIdentity":[NSString stringWithFormat:@"%@:%p",axs_cachekeeper_verify_process_token(),(__bridge void *)cache],
-            @"storagePolicy":saved ? @(saved.storagePolicy) : NSNull.null,
-            @"readCompleted":@YES,@"taskResumed":@NO};
-    } @finally { [task cancel];[session invalidateAndCancel]; }
+    if (write) {
+        NSCachedURLResponse *response=axs_cachekeeper_verify_response(request,name,policy);
+        if (task) [cache storeCachedResponse:response forDataTask:task];
+        else [cache storeCachedResponse:response forRequest:request];
+    }
+    NSCachedURLResponse *saved=nil;NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+3;
+    do {
+        saved=axs_cachekeeper_verify_lookup(cache,request,task);
+        if (saved || !expectedHit) break;
+        [NSThread sleepForTimeInterval:0.02];
+    } while (NSProcessInfo.processInfo.systemUptime<deadline);
+    axs_cachekeeper_verify_require(expectedHit ? saved!=nil : saved==nil,
+        expectedHit ? @"expected-cache-hit-missing" : @"restricted-response-persisted");
+    if (saved) {
+        axs_cachekeeper_verify_require([saved.data isEqual:axs_cachekeeper_verify_payload()] &&
+            [saved.userInfo[@"fixture"] isEqual:name] && [saved.response isKindOfClass:NSHTTPURLResponse.class],@"response-payload-or-metadata-mismatch");
+        NSHTTPURLResponse *http=(NSHTTPURLResponse *)saved.response;
+        axs_cachekeeper_verify_require(http.statusCode==200 && [http.URL isEqual:request.URL] &&
+            [http.allHeaderFields[@"Content-Type"] isEqual:@"application/octet-stream"],@"response-public-fields-mismatch");
+    }
+    return @{@"entry":entry,@"stage":stage,@"outcome":saved ? @"hit" : @"miss",
+        @"payloadBytes":@(saved.data.length),@"objectIdentity":[NSString stringWithFormat:@"%@:%p",axs_cachekeeper_verify_process_token(),(__bridge void *)cache],
+        @"storagePolicy":saved ? @(saved.storagePolicy) : NSNull.null,
+        @"readCompleted":@YES,@"taskResumed":@NO};
 }
 
 static NSMutableDictionary *axs_cachekeeper_verify_result(NSString *phase,NSString *initializerKind) {
@@ -323,6 +317,7 @@ NSDictionary *axs_cachekeeper_verify_cli_rejection(NSString *phase,NSString *ini
 NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *phase,NSString *initializerKind) {
     NSMutableDictionary *result=axs_cachekeeper_verify_result(phase,initializerKind);
     int rootFD=-1;BOOL mayPublish=NO,enabled=NO;NSString *reportName=nil;
+    NSURLSession *session=nil;NSURLCache *shared=nil;
     @try {
         axs_cachekeeper_verify_require([@[@"control-producer",@"control-verifier",@"producer",@"verifier"] containsObject:phase ?: @""],@"invalid-phase");
         axs_cachekeeper_verify_require([@[@"path",@"url"] containsObject:initializerKind ?: @""],@"invalid-initializer");
@@ -367,43 +362,67 @@ NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *pha
         NSMutableDictionary *caches=[NSMutableDictionary dictionary];
         for (NSString *entry in @[@"request",@"task"]) caches[entry]=axs_cachekeeper_verify_cache(root,
             [NSString stringWithFormat:@"%@-%@",prefix,entry],initializerKind,producing,rootFD);
+        if (producing && !control) {
+            shared=axs_cachekeeper_verify_cache(root,@"shared",initializerKind,YES,rootFD);
+            [NSURLCache setSharedURLCache:shared];
+        }
+        // 会话配置本身可能创建额外的临时缓存。所有任务在首次启用前创建，
+        // 只向自有缓存直接读写，整个切换期间保持挂起，退出时统一取消。
+        NSArray *stages=control ? (producing ? @[@"control",@"memory-control"] : @[@"control"]) :
+            @[@"allowed",@"restricted",@"restored"];
+        NSURLSessionConfiguration *configuration=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.URLCache=caches[@"task"];
+        session=[NSURLSession sessionWithConfiguration:configuration];
+        NSMutableDictionary<NSString *,NSURLSessionDataTask *> *tasks=[NSMutableDictionary dictionary];
+        for (NSString *stage in stages) {
+            NSURLRequest *request=axs_cachekeeper_verify_request(result[@"fixtureIdentity"],[@"task-" stringByAppendingString:stage]);
+            NSURLSessionDataTask *task=[session dataTaskWithRequest:request];
+            axs_cachekeeper_verify_require(task!=nil,@"task-current-request-unavailable");
+            tasks[stage]=task;
+        }
         NSMutableArray *observations=result[@"observations"];
         if (control) {
             for (NSString *entry in @[@"request",@"task"]) [observations addObject:
-                axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"control",producing,YES,NSURLCacheStorageAllowed)];
+                axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"control",tasks,producing,YES,NSURLCacheStorageAllowed)];
             if (producing) {
                 NSMutableArray *memoryControls=[NSMutableArray array];result[@"unhookedMemoryControls"]=memoryControls;
                 for (NSString *entry in @[@"request",@"task"]) [memoryControls addObject:
-                    axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"memory-control",YES,YES,NSURLCacheStorageAllowedInMemoryOnly)];
+                    axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"memory-control",tasks,YES,YES,NSURLCacheStorageAllowedInMemoryOnly)];
             }
         } else if (producing) {
-            // configure_network_cache also tracks sharedURLCache. Replace the
-            // process's shared object before enabling so its entire IO is owned.
-            NSURLCache *shared=axs_cachekeeper_verify_cache(root,@"shared",initializerKind,YES,rootFD);
-            [NSURLCache setSharedURLCache:shared];
 #if !defined(AXS_CACHEKEEPER_VERIFY_TEST_SHIM)
             Dl_info hook={0},own={0};
             axs_cachekeeper_verify_require(dladdr(axs_cachekeeper_verify_function_address((const void *)&MSHookMessageEx),&hook)!=0 && hook.dli_fname!=NULL &&
                 dladdr(axs_cachekeeper_verify_function_address((const void *)&axs_cachekeeper_verify_network),&own)!=0 && hook.dli_fbase!=own.dli_fbase,@"system-hook-dependency-unavailable");
             result[@"hookLibrary"]=[[NSString stringWithUTF8String:hook.dli_fname] lastPathComponent];
 #endif
-            for (NSString *stage in @[@"allowed",@"restricted",@"restored"]) {
+            NSMutableDictionary *capacities=[NSMutableDictionary dictionary];result[@"sharedDiskCapacity"]=capacities;
+            for (NSString *stage in stages) {
                 if ([stage isEqual:@"restricted"]) {
                     result[@"productionHooksRequested"]=@YES;enabled=YES;
-                    axs_cachekeeper_verify_require(axs_cachekeeper_configure_network_cache(YES),@"production-hook-enable-failed");
+                    BOOL applied=axs_cachekeeper_configure_network_cache(YES);
+                    if (!applied) result[@"enableEvidence"]=axs_cachekeeper_network_capacity_evidence(shared);
+                    axs_cachekeeper_verify_require(applied,@"production-hook-enable-failed");
                 } else if ([stage isEqual:@"restored"]) {
-                    axs_cachekeeper_verify_require(axs_cachekeeper_configure_network_cache(NO),@"production-hook-disable-failed");enabled=NO;
+                    BOOL restored=axs_cachekeeper_configure_network_cache(NO);
+                    result[@"disableEvidence"]=axs_cachekeeper_network_capacity_evidence(shared);
+                    axs_cachekeeper_verify_require(restored,@"production-hook-disable-failed");
                 }
+                NSUInteger actual=shared.diskCapacity;
+                capacities[stage]=@(actual);
+                NSUInteger expected=[stage isEqual:@"restricted"] ? 0 : AxsCacheKeeperVerificationCapacity;
+                axs_cachekeeper_verify_require(NSURLCache.sharedURLCache==shared && actual==expected,@"shared-capacity-mismatch");
+                if ([stage isEqual:@"restored"]) enabled=NO;
                 for (NSString *entry in @[@"request",@"task"]) [observations addObject:
-                    axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,stage,YES,YES,NSURLCacheStorageAllowed)];
+                    axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,stage,tasks,YES,YES,NSURLCacheStorageAllowed)];
             }
         } else {
             for (NSString *entry in @[@"request",@"task"]) {
                 // Positive reads open and validate the same persisted database
                 // before the negative lookup can count as an actual absence.
-                NSDictionary *allowed=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"allowed",NO,YES,NSURLCacheStorageAllowed);
-                NSDictionary *restored=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"restored",NO,YES,NSURLCacheStorageAllowed);
-                NSDictionary *restricted=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"restricted",NO,NO,NSURLCacheStorageAllowed);
+                NSDictionary *allowed=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"allowed",tasks,NO,YES,NSURLCacheStorageAllowed);
+                NSDictionary *restored=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"restored",tasks,NO,YES,NSURLCacheStorageAllowed);
+                NSDictionary *restricted=axs_cachekeeper_verify_entry(caches[entry],result[@"fixtureIdentity"],entry,@"restricted",tasks,NO,NO,NSURLCacheStorageAllowed);
                 [observations addObjectsFromArray:@[allowed,restricted,restored]];
             }
         }
@@ -419,7 +438,9 @@ NSDictionary *axs_cachekeeper_verify_network(NSString *fixtureRoot,NSString *pha
         if (enabled) {
             @try { result[@"failureCleanupDisabled"]=@(axs_cachekeeper_configure_network_cache(NO)); }
             @catch (NSException *exception) { (void)exception;result[@"failureCleanupDisabled"]=@NO; }
+            result[@"cleanupEvidence"]=axs_cachekeeper_network_capacity_evidence(shared);
         }
+        [session invalidateAndCancel];
     }
     if (mayPublish && !axs_cachekeeper_verify_write_json(rootFD,reportName,result)) {
         result[@"state"]=@"failed";result[@"reason"]=@"result-publication-failed";

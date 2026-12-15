@@ -47,7 +47,7 @@ def main():
     (root / 'tmp').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='network-verification-tests-', dir=root / 'tmp') as directory:
         work = Path(directory).resolve()
-        flags = ['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-Wall', '-Wextra',
+        flags = ['xcrun', 'clang', '@' + str(root / 'CacheKeeperARCFlags.rsp'), '-fblocks', '-Wall', '-Wextra',
                  '-Werror=format', '-Werror=implicit-function-declaration',
                  '-DAXS_CACHEKEEPER_VERIFY_TEST_SHIM=1',
                  '-DAXS_CACHEKEEPER_VERIFY_SOURCE="' + source + '"',
@@ -143,6 +143,52 @@ def main():
         retained_fixture.rmdir()
         failure_home.rmdir()
         session_home.rmdir()
+        production = (root / 'AxsCacheKeeperNetworkCache.m').read_text(encoding='utf-8-sig')
+        # Refuse the real shared-cache restore once or persistently. Even a
+        # successful cleanup must never convert the first failed phase to green.
+        setter = 'axs_cachekeeper_original_set_capacity(cache,@selector(setDiskCapacity:),desired);'
+        assert production.count(setter) == 1
+        readback = 'observed=cache.diskCapacity;\n            matches=observed==desired;'
+        assert production.count(readback) == 1
+        reject = '@throw [NSException exceptionWithName:@"Rejected" reason:nil userInfo:nil];'
+        restoring = 'desired && cache==NSURLCache.sharedURLCache'
+        for fault, target, replacement, outcome, recovered in (
+            ('once', setter, f'static unsigned attempts; if ({restoring} && ++attempts==1) {reject}\n{setter}', 'setterException', True),
+            ('persistent', setter, f'if ({restoring}) {reject}\n{setter}', 'setterException', False),
+            ('getter', readback, f'if ({restoring}) {reject}\n{readback}', 'readbackException', False),
+            ('mismatch', setter, setter.replace(',desired);', ',0);'), 'capacityMismatch', False),
+        ):
+            altered = work / ('reject-' + fault + '.m')
+            altered.write_text(production.replace(target, replacement), encoding='utf-8')
+            broken = work / ('reject-' + fault)
+            subprocess.run(flags + [str(root / 'tools/verify/main.m'), str(core), str(altered), '-o', str(broken)],
+                           check=True, timeout=60)
+            home = private_work / ('session-reject-' + fault)
+            home.mkdir(mode=0o700)
+            observed = subprocess.run([str(session), str(broken), str(home), source, 'disable-failed'],
+                                      capture_output=True, text=True, timeout=60)
+            assert observed.returncode == 0, observed.stdout + observed.stderr
+            stopped = json.loads(observed.stdout)
+            assert not stopped['fixtureCleanupPerformed'] and len(stopped['fixtures']) == 1
+            directory = home / stopped['fixtures'][0]['relativePath']
+            failed = stopped['phases'][-1]['result']
+            assert failed == json.loads((directory / 'phase-producer.json').read_bytes())
+            assert not (directory / 'phase-verifier.json').exists()
+            assert failed['reason'] == 'production-hook-disable-failed' and failed['state'] == 'failed'
+            assert [(x['stage'], x['entry'], x['storagePolicy']) for x in failed['observations']] == [
+                (stage, entry, policy) for stage, policy in [('allowed', 0), ('restricted', 1)]
+                for entry in ('request', 'task')]
+            assert failed['failureCleanupDisabled'] is recovered
+            first = failed['disableEvidence']
+            assert first['shared']['pending'] and first['shared']['dirty']
+            assert first['shared']['lastWriteOutcome'] == outcome
+            assert first['shared']['failed'] == (fault != 'mismatch')
+            assert first['shared']['lastReadbackBytes'] == (0 if fault == 'mismatch' else None)
+            assert first['shared']['desiredBytes'] == 8388608 and not first['prevent']
+            cleanup = failed['cleanupEvidence']['shared']
+            assert cleanup['pending'] is not recovered
+            assert cleanup['lastWriteOutcome'] == ('matched' if recovered else outcome)
+            print('PASS: real CLI retains first disable failure, cleanup:', fault, recovered)
         private_temporary.cleanup()
         atexit.unregister(private_temporary.cleanup)
 
@@ -166,13 +212,16 @@ def main():
                 assert report['evidenceScope'] == 'macos-algorithm-shim'
                 persisted = json.loads((path / ('phase-' + phase + '.json')).read_text())
                 assert persisted == report
+                if phase == 'producer':
+                    assert report['sharedDiskCapacity'] == {'allowed': 8388608, 'restricted': 0, 'restored': 8388608}
+                    assert [item['storagePolicy'] for item in report['observations']] == [0, 0, 1, 1, 0, 0]
+                    assert all(item['taskResumed'] is False for item in report['observations'])
             reads = report['observations']
             assert len(reads) == 6
             assert all(item['outcome'] == ('miss' if item['stage'] == 'restricted' else 'hit') for item in reads)
             run(path, 'verifier', kind, 'failed')
-        # These mutations break the actual production store boundary or disable
-        # transition. The new oracle must fail on disk behavior, not a mock call.
-        production = (root / 'AxsCacheKeeperNetworkCache.m').read_text(encoding='utf-8-sig')
+        # A false disable success must fail the capacity check. The two store
+        # mutations must still reach and fail independent disk verification.
         mutations = (
             ('unrestricted-store',
              'if (!prevent || response.storagePolicy!=NSURLCacheStorageAllowed) return response;',
@@ -181,6 +230,10 @@ def main():
             ('lost-disable',
              'BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) {',
              'BOOL axs_cachekeeper_configure_network_cache(BOOL prevent) { if (!prevent) return YES;',
+             'shared-capacity-mismatch'),
+            ('lost-store-restore',
+             'prevent=axs_cachekeeper_prevent_network; }',
+             'prevent=YES; }',
              'expected-cache-hit-missing'),
         )
         for name, before, after, reason in mutations:
@@ -191,11 +244,29 @@ def main():
             bad_binary = work / name
             subprocess.run(flags + [str(test), str(core), str(mutated), '-o', str(bad_binary)], check=True, timeout=60)
             path = fixture(name)
-            for phase in ('control-producer', 'control-verifier', 'producer'):
+            for phase in ('control-producer', 'control-verifier'):
                 run(path, phase, 'path', executable=bad_binary)
-            report = run(path, 'verifier', 'path', 'failed', bad_binary)
+            if name == 'lost-disable':
+                report = run(path, 'producer', 'path', 'failed', bad_binary)
+                assert report['sharedDiskCapacity']['restored'] == 0
+                assert report['disableEvidence']['prevent'] and len(report['observations']) == 4
+            else:
+                run(path, 'producer', 'path', executable=bad_binary)
+                report = run(path, 'verifier', 'path', 'failed', bad_binary)
             assert report['reason'] == reason, report
             print('PASS: precise production behavior RED:', name, reason)
+        # A missing task used to silently run the request path under a task label.
+        task_lookup = 'task=tasks[stage];'
+        implementation = core.read_text(encoding='utf-8')
+        assert implementation.count(task_lookup) == 1
+        no_task = work / 'no-task.m'
+        no_task.write_text(implementation.replace(task_lookup, 'task=tasks[@"absent"];'), encoding='utf-8')
+        no_task_binary = work / 'no-task-test'
+        subprocess.run(flags + ['-I' + str(core.parent), str(test), str(no_task), dependencies[1],
+                                '-o', str(no_task_binary)], check=True, timeout=60)
+        rejected = run(fixture('no-task'), 'control-producer', 'path', 'failed', no_task_binary)
+        assert rejected['reason'] == 'task-current-request-unavailable'
+        assert [item['entry'] for item in rejected['observations']] == ['request']
         timeout = fixture('timeout')
         run(timeout, 'control-producer', 'path', 'task-read-timeout')
         same_process = fixture('same-process')
