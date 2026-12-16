@@ -300,6 +300,25 @@ class MiHomeImageRecoveryTests(unittest.TestCase):
         raw["stateTimeline"]["samples"] = []
         self.assertNotEqual(analyze(raw)["state"], "observed")
 
+    def test_unknown_owner_nonempty_write_remains_counted_but_never_attributed(self):
+        raw = report()
+        sample = raw["stateTimeline"]["samples"][-1]
+        data = sample["data"]
+        writer = data["writeObservation"]["epochs"][-1]
+        owners = data["ownerWriteEvidence"]["epochs"][-1]
+
+        # Model the producer contract from AxsCacheKeeperImageWriteObservation.h:
+        # the hook decision is retained, but owner=0 marks the epoch incomplete.
+        writer["data"] = counts(forwarded=2)
+        owners.update(omitted=True, owners=[])
+        readiness = analyze(raw)
+
+        self.assertNotEqual(readiness["state"], "observed")
+        self.assertEqual(readiness["reason"], "evidenceTruncated")
+        self.assertEqual(writer["data"]["nonemptyAllowed"], 2)
+        self.assertTrue(owners["omitted"])
+        self.assertEqual(owners["owners"], [])
+
     def test_distinct_instance_producer_installation_writer_and_window(self):
         for changed in ("owner", "producer", "installation", "writer", "wrongTarget", "outside", "truncated", "omitted", "pid"):
             with self.subTest(changed=changed):

@@ -94,8 +94,11 @@ int main(void) {
     assert(owners.epochs[1].ownerCount==2 && owners.epochs[1].owners[0].identifier==42 &&
            owners.epochs[1].owners[0].forwarded[0]==1 && owners.epochs[1].owners[1].identifier==43 &&
            owners.epochs[1].owners[1].forwarded[1]==1 && !owners.epochs[1].ownersOmitted);
+    uint64_t forwardedBeforeUnknownOwner=owners.epochs[1].writers[0].nonemptyAllowed;
     axs_cachekeeper_write_observe_owner(&owners,off,0,false,true,0);
-    assert(owners.epochs[1].ownersOmitted && owners.epochs[1].owners[0].forwarded[0]==1);
+    assert(owners.epochs[1].writers[0].nonemptyAllowed==forwardedBeforeUnknownOwner+1 &&
+           owners.epochs[1].ownersOmitted && owners.epochs[1].ownerCount==2 &&
+           owners.epochs[1].owners[0].forwarded[0]==1 && owners.epochs[1].owners[1].forwarded[0]==0);
     for(uint64_t id=100;id<106;id++)axs_cachekeeper_write_observe_owner(&owners,on,0,true,true,id);
     assert(owners.epochs[0].ownerCount==AXS_CACHEKEEPER_WRITE_OWNER_CAP && owners.epochs[0].ownersOmitted &&
            owners.epochs[0].writers[0].nonemptyBlocked==7 && owners.epochs[0].owners[0].blocked[0]==1);
