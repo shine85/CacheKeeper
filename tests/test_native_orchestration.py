@@ -55,9 +55,9 @@ class NativeOrchestrationTests(unittest.TestCase):
         execution_budget = step_budget(execution)
         # #274 built dependencies from source in 22m49s; preserve the original
         # full 35-minute native allowance plus checkout/upload headroom.
-        self.assertGreaterEqual(dependency_budget, 30)
+        self.assertGreaterEqual(dependency_budget, 45)
         self.assertGreaterEqual(execution_budget, 35)
-        self.assertGreaterEqual(job_budget, dependency_budget + execution_budget + 5)
+        self.assertGreaterEqual(job_budget, dependency_budget + execution_budget + 10)
         self.assertIn("python3 tests/run_native_tests.py --output tmp/native-results", execution)
         self.assertIn("if: always()", job.split("      - name: 保存原生回归日志与汇总\n", 1)[1])
 
