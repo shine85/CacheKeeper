@@ -3,10 +3,10 @@
 #include <stdlib.h>
 #include "AxsCacheKeeperImageWriteObservation.h"
 static void check_owner_outcome_precedence(void) {
-    // Each case follows the production order: invalidation, trace gate, epoch gate,
-    // assigned ordinal, invalidation, trace/epoch gates, then weak-owner and instance checks.
+    // The final nonzero ordinal is authoritative; otherwise classify only the
+    // evidence actually established by the writer path.
     assert(axs_cachekeeper_image_owner_outcome_classify(false,false,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable);
-    assert(axs_cachekeeper_image_owner_outcome_classify(true,true,false,true,false,false,true)==AxsCacheKeeperImageOwnerOutcomeInvalidated);
+    assert(axs_cachekeeper_image_owner_outcome_classify(true,true,false,true,false,false,true)==AxsCacheKeeperImageOwnerOutcomeAttributed);
     assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,false,false)==AxsCacheKeeperImageOwnerOutcomeTraceDisabled);
     assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,false,false,false)==AxsCacheKeeperImageOwnerOutcomeTraceDisabled);
     assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,false,true,false)==AxsCacheKeeperImageOwnerOutcomeEpochMismatch);
