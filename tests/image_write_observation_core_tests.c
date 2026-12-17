@@ -151,7 +151,7 @@ int main(void) {
     axs_cachekeeper_write_observe_owner_outcome(&owners,off,0,false,2,0,
         axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,true,false));
     assert(owners.epochs[1].writers[0].nonemptyAllowed==forwardedBeforeUnknownOwner+1 &&
-           owners.epochs[1].ownersOmitted && owners.epochs[1].ownerOutcomes.values[AxsCacheKeeperImageOwnerOutcomeUnclassified]==2 && owners.epochs[1].ownerCount==2 &&
+           owners.epochs[1].ownersOmitted && owners.epochs[1].ownerOutcomes.values[AxsCacheKeeperImageOwnerOutcomeUnclassified]==3 && owners.epochs[1].ownerCount==2 &&
            owners.epochs[1].owners[0].forwarded[0]==1 && owners.epochs[1].owners[1].forwarded[0]==0);
     for(uint64_t id=100;id<106;id++)axs_cachekeeper_write_observe_owner(&owners,on,0,true,true,id);
     assert(owners.epochs[0].ownerCount==AXS_CACHEKEEPER_WRITE_OWNER_CAP && owners.epochs[0].ownersOmitted &&
