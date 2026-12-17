@@ -2,6 +2,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "AxsCacheKeeperImageWriteObservation.h"
+static void check_owner_outcome_precedence(void) {
+    // Each case follows the production order: invalidation, trace gate, epoch gate,
+    // assigned ordinal, invalidation, trace/epoch gates, then weak-owner and instance checks.
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,false,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable);
+    assert(axs_cachekeeper_image_owner_outcome_classify(true,true,false,true,false,false,true)==AxsCacheKeeperImageOwnerOutcomeInvalidated);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,false,false)==AxsCacheKeeperImageOwnerOutcomeTraceDisabled);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,false,false,false)==AxsCacheKeeperImageOwnerOutcomeTraceDisabled);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,false,true,false)==AxsCacheKeeperImageOwnerOutcomeEpochMismatch);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,false,true,false,false,true,false)==AxsCacheKeeperImageOwnerOutcomeEpochMismatch);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,false,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,false,true,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable);
+    assert(axs_cachekeeper_image_owner_outcome_classify(true,false,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeAttributed);
+    assert(axs_cachekeeper_image_owner_outcome_classify(true,true,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeAttributed);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,true,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeInstanceCheckFailed);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,true,false)==AxsCacheKeeperImageOwnerOutcomeUnclassified);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,true,true)==AxsCacheKeeperImageOwnerOutcomeInvalidated);
+    assert(axs_cachekeeper_image_owner_outcome_classify(true,false,false,true,true,true,false)==AxsCacheKeeperImageOwnerOutcomeAttributed);
+    assert(axs_cachekeeper_image_owner_outcome_classify(false,true,true,true,true,true,false)==AxsCacheKeeperImageOwnerOutcomeUnclassified);
+    AxsCacheKeeperImageOwnerOutcomeCounts counts={0};
+    axs_cachekeeper_image_owner_outcome_record(&counts,AxsCacheKeeperImageOwnerOutcomeUnclassified);
+    assert(counts.values[AxsCacheKeeperImageOwnerOutcomeUnclassified]==1 && counts.total==1 && !counts.overflow);
+    counts.values[AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable]=AXS_CACHEKEEPER_WRITE_MAX;
+    counts.total=AXS_CACHEKEEPER_WRITE_MAX-1;
+    axs_cachekeeper_image_owner_outcome_record(&counts,AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable);
+    assert(counts.overflow && counts.total==AXS_CACHEKEEPER_WRITE_MAX-1 &&
+        counts.values[AxsCacheKeeperImageOwnerOutcomeOwnerUnavailable]==AXS_CACHEKEEPER_WRITE_MAX);
+}
 static void observe(AxsCacheKeeperWriteObservation *value,uint64_t epoch,unsigned writer,bool blocked,bool nonempty) {
 #if AXS_CACHEKEEPER_WRITE_PAYLOAD_OBSERVATION
     axs_cachekeeper_write_observe_payload(value,epoch,writer,blocked,nonempty);
@@ -31,6 +58,7 @@ static void check_publication(void) {
 #endif
 }
 int main(void) {
+    check_owner_outcome_precedence();
     check_publication();
     // The runtime supplies an empty fingerprint both when disabled and when verification fails.
     assert(!axs_cachekeeper_image_installation_changes(true,false,false,true));
@@ -76,6 +104,31 @@ int main(void) {
     assert(counts->nonemptyAttempts==AXS_CACHEKEEPER_WRITE_MAX && counts->nonemptyBlocked==1 && !counts->overflow);
     observe(&payloads,payloadEpoch,0,true,true);
     assert(counts->nonemptyAttempts==AXS_CACHEKEEPER_WRITE_MAX && counts->nonemptyBlocked==1 && counts->overflow);
+    AxsCacheKeeperWriteObservation saturation={0};
+    uint64_t saturationEpoch=axs_cachekeeper_write_epoch_begin(&saturation,1,1,true,2);
+    AxsCacheKeeperWriteCounts *saturated=&saturation.epochs[0].writers[0];
+    *saturated=(AxsCacheKeeperWriteCounts){.attempts=AXS_CACHEKEEPER_WRITE_MAX-1,.allowed=AXS_CACHEKEEPER_WRITE_MAX-1,
+        .emptyAttempts=AXS_CACHEKEEPER_WRITE_MAX-1,.emptyAllowed=AXS_CACHEKEEPER_WRITE_MAX-1};
+    axs_cachekeeper_write_observe_owner_outcome(&saturation,saturationEpoch,0,false,1,0,AxsCacheKeeperImageOwnerOutcomeUnclassified);
+    assert(saturated->attempts==AXS_CACHEKEEPER_WRITE_MAX && saturated->emptyAttempts==AXS_CACHEKEEPER_WRITE_MAX &&
+        !saturated->overflow && saturation.epochs[0].ownerOutcomes.total==0);
+    axs_cachekeeper_write_observe_owner_outcome(&saturation,saturationEpoch,0,false,2,42,AxsCacheKeeperImageOwnerOutcomeAttributed);
+    assert(saturated->attempts==AXS_CACHEKEEPER_WRITE_MAX && saturated->allowed==AXS_CACHEKEEPER_WRITE_MAX &&
+        saturated->blocked==0 && saturated->overflow && saturated->nonemptyAttempts==0 && saturated->nonemptyAllowed==0 &&
+        saturated->nonemptyBlocked==0 && saturated->emptyAttempts==AXS_CACHEKEEPER_WRITE_MAX &&
+        saturated->emptyAllowed==AXS_CACHEKEEPER_WRITE_MAX && saturated->emptyBlocked==0 &&
+        saturation.epochs[0].ownersOmitted && saturation.epochs[0].ownerOutcomes.total==0 && saturation.epochs[0].ownerCount==0);
+    // These exact counters satisfy the serialized payload validator's partition and overflow rules.
+    assert(saturated->allowed<=saturated->attempts && saturated->blocked==saturated->attempts-saturated->allowed &&
+        saturated->overflow && saturated->attempts==AXS_CACHEKEEPER_WRITE_MAX &&
+        saturated->nonemptyAllowed<=saturated->nonemptyAttempts &&
+        saturated->nonemptyBlocked==saturated->nonemptyAttempts-saturated->nonemptyAllowed &&
+        saturated->emptyAllowed<=saturated->emptyAttempts &&
+        saturated->emptyBlocked==saturated->emptyAttempts-saturated->emptyAllowed &&
+        saturated->nonemptyAttempts<=saturated->attempts &&
+        saturated->emptyAttempts<=saturated->attempts-saturated->nonemptyAttempts &&
+        saturated->nonemptyAllowed<=saturated->allowed && saturated->emptyAllowed<=saturated->allowed-saturated->nonemptyAllowed &&
+        saturated->nonemptyBlocked<=saturated->blocked && saturated->emptyBlocked<=saturated->blocked-saturated->nonemptyBlocked);
 #else
     AxsCacheKeeperWriteObservation payloads={0};
     observe(&payloads,axs_cachekeeper_write_epoch_begin(&payloads,1,1,true,2),0,true,true);
@@ -95,9 +148,10 @@ int main(void) {
            owners.epochs[1].owners[0].forwarded[0]==1 && owners.epochs[1].owners[1].identifier==43 &&
            owners.epochs[1].owners[1].forwarded[1]==1 && !owners.epochs[1].ownersOmitted);
     uint64_t forwardedBeforeUnknownOwner=owners.epochs[1].writers[0].nonemptyAllowed;
-    axs_cachekeeper_write_observe_owner(&owners,off,0,false,true,0);
+    axs_cachekeeper_write_observe_owner_outcome(&owners,off,0,false,2,0,
+        axs_cachekeeper_image_owner_outcome_classify(false,true,false,false,true,true,false));
     assert(owners.epochs[1].writers[0].nonemptyAllowed==forwardedBeforeUnknownOwner+1 &&
-           owners.epochs[1].ownersOmitted && owners.epochs[1].ownerCount==2 &&
+           owners.epochs[1].ownersOmitted && owners.epochs[1].ownerOutcomes.values[AxsCacheKeeperImageOwnerOutcomeUnclassified]==2 && owners.epochs[1].ownerCount==2 &&
            owners.epochs[1].owners[0].forwarded[0]==1 && owners.epochs[1].owners[1].forwarded[0]==0);
     for(uint64_t id=100;id<106;id++)axs_cachekeeper_write_observe_owner(&owners,on,0,true,true,id);
     assert(owners.epochs[0].ownerCount==AXS_CACHEKEEPER_WRITE_OWNER_CAP && owners.epochs[0].ownersOmitted &&

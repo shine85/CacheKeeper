@@ -90,11 +90,12 @@ static void ck_write_status_roundtrip(AxsCacheKeeperWriteObservation observation
 static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     AxsCacheKeeperWriteObservation observation={0};
     uint64_t first=axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
-    ck_write_status_payload(&observation,first,0,true,YES);
-    ck_write_status_payload(&observation,first,1,false,YES);
+    AxsCacheKeeperImageOwnerOutcome attributed=axs_cachekeeper_image_owner_outcome_classify(YES,YES,YES,YES,YES,YES,NO);
+    axs_cachekeeper_write_observe_owner_outcome(&observation,first,0,YES,2,12,attributed);
+    axs_cachekeeper_write_observe_owner_outcome(&observation,first,1,NO,2,12,attributed);
     ck_write_status_payload(&observation,first,0,false,NO);
     uint64_t second=axs_cachekeeper_write_epoch_begin(&observation,2,1,false,2);
-    ck_write_status_payload(&observation,second,0,false,YES);
+    axs_cachekeeper_write_observe_owner_outcome(&observation,second,0,NO,2,12,attributed);
     NSDictionary *writer=axs_cachekeeper_write_observation_record(observation);
     NSMutableDictionary *receipt=[baseReceipt mutableCopy];receipt[@"writeObservation"]=writer;
     for (NSNumber *schema in @[@1,@2,@3]) {
@@ -108,8 +109,16 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     NSDictionary *two=@{@"epoch":@2,@"owners":@[resumed],@"omitted":@NO};
     NSDictionary *evidence=@{@"schemaVersion":@1,@"scope":@"singleImageCacheEngine",@"epochs":@[one,two]};
     receipt[@"ownerWriteEvidence"]=evidence;
+    NSDictionary *attribution=axs_cachekeeper_owner_attribution_record(&observation);
+    receipt[@"ownerAttribution"]=attribution;
+    ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerAttribution"] isEqual:attribution],
+        "versioned owner decision outcomes reconcile with every classified writer epoch");
     ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerWriteEvidence"] isEqual:evidence],
         "complete nonempty decisions for the same owner survive mode changes and export");
+    ck_write_status_require([attribution[@"scope"] isEqual:@"finalOwnerDecision"] &&
+        [attribution[@"epochs"][0][@"outcomes"][@"attributed"] isEqual:@1] &&
+        [attribution[@"epochs"][1][@"outcomes"][@"attributed"] isEqual:@1],
+        "diagnostics classify the same final owner ordinals without re-reading weak owners");
     for (NSDictionary *legacy in @[ck_write_status_legacy(writer,1),ck_write_status_legacy(writer,2)]) {
         receipt[@"writeObservation"]=legacy;
         ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence requires classified writer counts");
@@ -117,6 +126,32 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     [receipt removeObjectForKey:@"writeObservation"];
     ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence requires its writer sibling");
     receipt[@"writeObservation"]=writer;
+    NSMutableDictionary *badAttribution=[attribution mutableCopy];[receipt removeObjectForKey:@"ownerAttribution"];
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence rejects missing attribution diagnostics");
+    receipt[@"ownerAttribution"]=badAttribution;
+    NSMutableArray *badEpochs=[attribution[@"epochs"] mutableCopy];NSMutableDictionary *badOutcome=[badEpochs[0] mutableCopy];
+    badOutcome[@"outcomes"]=@{@"attributed":@0};badEpochs[0]=badOutcome;badAttribution[@"epochs"]=badEpochs;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"diagnostics reject unknown or missing outcome enum keys");
+    badEpochs=[attribution[@"epochs"] mutableCopy];badOutcome=[badEpochs[0] mutableCopy];
+    badOutcome[@"outcomes"]=[attribution[@"epochs"][0][@"outcomes"] mutableCopy];badOutcome[@"outcomes"][@"unclassified"]=@1;
+    badEpochs[0]=badOutcome;badAttribution=[attribution mutableCopy];badAttribution[@"epochs"]=badEpochs;receipt[@"ownerAttribution"]=badAttribution;
+    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"an explicit unclassified bucket may coexist with other classifications");
+    receipt[@"ownerAttribution"]=attribution;
+    NSMutableDictionary *badCounter=[attribution mutableCopy];
+    NSMutableArray *counterEpochs=[attribution[@"epochs"] mutableCopy];NSMutableDictionary *counterRow=[counterEpochs[0] mutableCopy];
+    NSMutableDictionary *outcomes=[counterRow[@"outcomes"] mutableCopy];outcomes[@"attributed"]=@YES;counterRow[@"outcomes"]=outcomes;
+    counterEpochs[0]=counterRow;badCounter[@"epochs"]=counterEpochs;receipt[@"ownerAttribution"]=badCounter;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"outcome counters reject boolean-shaped numbers");
+    receipt[@"ownerAttribution"]=attribution;
+    badCounter=[attribution mutableCopy];counterEpochs=[attribution[@"epochs"] mutableCopy];counterRow=[counterEpochs[0] mutableCopy];
+    counterRow[@"overflow"]=@YES;
+    counterEpochs[0]=counterRow;badCounter[@"epochs"]=counterEpochs;receipt[@"ownerAttribution"]=badCounter;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"overflow cannot be claimed below the saturated total");
+    receipt[@"ownerAttribution"]=attribution;
+    badCounter=[attribution mutableCopy];NSMutableDictionary *unattributed=[attribution[@"unattributed"] mutableCopy];
+    unattributed[@"unclassified"]=@1;badCounter[@"unattributed"]=unattributed;receipt[@"ownerAttribution"]=badCounter;
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"unattributed outcomes reconcile with unattributed writer attempts");
+    receipt[@"ownerAttribution"]=attribution;
     NSMutableDictionary *partial=[one mutableCopy];partial[@"owners"]=@[];partial[@"omitted"]=@YES;
     NSMutableDictionary *changed=[evidence mutableCopy];changed[@"epochs"]=@[partial,two];receipt[@"ownerWriteEvidence"]=changed;
     ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"a partial epoch may omit unattributed decisions");

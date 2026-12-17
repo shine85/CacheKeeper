@@ -140,6 +140,53 @@ def _writer(app,stage):
     return result
 
 
+CAPACITY_ERROR_GROUP_CAP=32
+CAPACITY_ERROR_STAGES={'rootStat','rootRecheck','entryStat','entryRecheck','rootOpen','entryOpen','enumerate','closeDirectory'}
+CAPACITY_ERROR_REASONS={'identityChanged','permissionDenied','readFailure','closeFailure'}
+CAPACITY_ROLES={'home','group','extension'}
+CAPACITY_OWNER=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,254}')
+
+
+def _capacity_errors(capacity):
+    # Counts belong to each root measurement; owners/roles are context sets, not
+    # independently attributable copies of that root-level count.
+    roots=capacity.get('roots') if type(capacity) is dict else None
+    if type(roots) is not list:return dict(state='notObserved',groups=[],omittedGroups=0,omittedCount=0)
+    grouped={};omitted=0;omitted_groups=0
+    for root in roots[:4096]:
+        if (type(root) is not dict or type(root.get('owners')) is not list or
+                type(root.get('roles')) is not list or type(root.get('measurement')) is not dict):
+            continue
+        roles=sorted({role for role in root['roles'] if type(role) is str and role in CAPACITY_ROLES})
+        owners=sorted({owner for owner in root['owners'] if type(owner) is str and CAPACITY_OWNER.fullmatch(owner)})
+        measurement=root['measurement']
+        errors=measurement.get('cursorErrors')
+        if type(errors) is not dict or type(errors.get('errors')) is not list:continue
+        detail_rows=errors['errors'][:16]
+        if len(errors['errors'])>16:omitted_groups=min(2**32-1,omitted_groups+len(errors['errors'])-16)
+        for error in detail_rows:
+            if type(error) is not dict:continue
+            stage=error.get('stage');reason=error.get('reason');domain=error.get('errorDomain')
+            code=error.get('errorCode');count=error.get('count')
+            if (stage not in CAPACITY_ERROR_STAGES or reason not in CAPACITY_ERROR_REASONS or domain!='posix' or
+                    type(code) is not int or not 0<=code<=255 or type(count) is not int or not 1<=count<=2**32-1):
+                continue
+            key=(stage,reason,domain,code)
+            if key in grouped:
+                row=grouped[key]
+                row['count']=min(2**32-1,row['count']+count)
+                row['owners'].update(owners);row['roles'].update(roles)
+            elif len(grouped)<CAPACITY_ERROR_GROUP_CAP:
+                grouped[key]=dict(count=count,owners=set(owners),roles=set(roles))
+            else:
+                omitted=min(2**32-1,omitted+count);omitted_groups=min(2**32-1,omitted_groups+1)
+    if len(roots)>4096:omitted_groups=min(2**32-1,omitted_groups+len(roots)-4096)
+    samples=[dict(owners=sorted(value['owners']),roles=sorted(value['roles']),stage=key[0],reason=key[1],
+                  errorDomain=key[2],errorCode=key[3],count=value['count'])
+             for key,value in sorted(grouped.items())]
+    return dict(state='partial' if omitted_groups else 'available',groups=samples,omittedGroups=omitted_groups,omittedCount=omitted)
+
+
 def _actions(app):
     state,data=_wrapped(app,'imageDiskCache')
     if state!='available' or data is None: return []
@@ -377,7 +424,10 @@ def _host(app):
 def _outcome(stage,writer,capacity,present):
     if not present: return 'notObserved'
     if stage=='disabled': return 'insufficientEvidence'
-    if stage=='prevent' and writer['status']=='observed': return 'passed' if writer['nonempty']['blocked']>0 else 'failed'
+    if stage=='prevent' and writer['status'] in ('observed','notTriggered'):
+        counts=writer.get('nonempty',dict(attempts=0,blocked=0,allowed=0))
+        if counts['attempts']==0: return 'insufficientEvidence'
+        return 'passed' if counts['allowed']==0 and counts['blocked']==counts['attempts'] else 'failed'
     if stage=='clean' and writer['status']=='observed': return 'passed' if writer['nonempty']['allowed']>0 else 'failed'
     return writer['status']
 
@@ -409,7 +459,7 @@ def analyze_phase_reports(sources,*,bundles=None):
         _need(type(cap.get('state','notMeasured')) is str,'phaseCapacity')
         collection=data['collection']; loaded[stage]=dict(path=Path(path).name,sha256=digest,generatedAt=data['generatedAt'],
             observation='savedRecords' if collection.get('mode')=='savedRecords' else 'unknown',rescanned=collection['rescanned'],
-            capacityState=cap.get('state','notMeasured'),freshness=cap.get('freshness','unknown'),installationMatch=cap.get('installationMatch','unknown'),apps=apps)
+            capacityState=cap.get('state','notMeasured'),freshness=cap.get('freshness','unknown'),installationMatch=cap.get('installationMatch','unknown'),capacityErrors=_capacity_errors(cap),apps=apps)
     result=[]
     for name,bundle in TARGETS:
         if bundle not in targets: continue

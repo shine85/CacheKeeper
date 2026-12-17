@@ -146,6 +146,54 @@ class PhaseTests(unittest.TestCase):
         compact=phase.gurd_from_phone_report(dict(savedAfter=dict(apps=[app])))
         self.assertEqual(compact['earlierOperationsOmitted'],15)
         self.assertEqual((compact['operations'][0]['sampling'],compact['operations'][0]['afterErrorCode']),('afterIncomplete',13))
+    def test_capacity_error_summary_preserves_eperm_without_paths_and_keeps_partial(self):
+        data=make_report('com.baidu.netdisk','clean',0,0,0)
+        music='com.apple.Music';capacity=data['capacityMeasurement']
+        capacity.update(state='partial',totalRoots=1,completedRoots=0,failedRoots=1,entries=[dict(bundle=music,rootIds=[1065],state='registered')])
+        capacity['roots']=[dict(id=1065,owners=[music],roles=['group'],measurement=dict(state='partial',logicalBytes=0,allocatedBytes=0,entries=0,nodes=[],
+            cursorErrors=dict(enumerationErrors=0,statErrors=1,omittedErrorCount=0,errorsTruncated=False,
+                errors=[dict(stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=1,count=1,path='/private/MUST_NOT_EXPORT')])))]
+        result=phase.analyze_phase_reports([('prevent',self.write('capacity-eperm',data))],bundles=BUNDLES)
+        stage=next(row for row in result['apps'] if row['bundle']=='com.baidu.netdisk')['stages']['prevent']
+        self.assertEqual(stage['capacityState'],'partial')
+        self.assertEqual(result['sources']['prevent']['capacityErrors'],dict(state='available',omittedGroups=0,omittedCount=0,groups=[dict(
+            owners=[music],roles=['group'],stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=1,count=1)]))
+        self.assertNotIn('/private/',json.dumps(result));self.assertNotIn('1065',json.dumps(result))
+
+    def test_capacity_error_summary_is_bounded_and_whitelists_fields(self):
+        music='com.apple.Music';data=make_report('com.baidu.netdisk','clean',0,0,0);capacity=data['capacityMeasurement']
+        capacity['roots']=[dict(id=1,owners=[music],roles=['group'],measurement=dict(cursorErrors=dict(errors=[
+            dict(stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=1,count=1,path='private'),
+            dict(stage='secretStage',reason='permissionDenied',errorDomain='posix',errorCode=1,count=1)])))]
+        result=phase.analyze_phase_reports([('prevent',self.write('capacity-whitelist',data))],bundles=BUNDLES)
+        stage=next(row for row in result['apps'] if row['bundle']=='com.baidu.netdisk')['stages']['prevent']
+        self.assertEqual(len(result['sources']['prevent']['capacityErrors']['groups']),1);self.assertNotIn('path',json.dumps(result['sources']['prevent']['capacityErrors']))
+        summary=phase._capacity_errors(dict(roots=[dict(owners=[music],roles=['group'],measurement=dict(cursorErrors=dict(errors=[
+            dict(stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=i,count=1)]))) for i in range(40)]))
+        self.assertEqual(len(summary['groups']),phase.CAPACITY_ERROR_GROUP_CAP)
+        self.assertEqual(summary['state'],'partial');self.assertEqual(summary['omittedGroups'],8);self.assertEqual(summary['omittedCount'],8)
+
+    def test_capacity_error_count_is_reported_once_for_owner_and_role_sets(self):
+        errors=[dict(stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=1,count=7)]
+        roots=[
+            dict(id='PRIVATE_ROOT_A',owners=['com.apple.Music','com.apple.MobileSMS'],roles=['group','extension'],measurement=dict(cursorErrors=dict(errors=errors))),
+            dict(id='PRIVATE_ROOT_B',owners=['com.apple.Music','com.apple.MobileSMS'],roles=['group','extension'],measurement=dict(cursorErrors=dict(errors=errors))),
+        ]
+        summary=phase._capacity_errors(dict(roots=roots))
+        self.assertEqual(summary['groups'],[dict(owners=['com.apple.MobileSMS','com.apple.Music'],roles=['extension','group'],
+            stage='entryStat',reason='permissionDenied',errorDomain='posix',errorCode=1,count=14)])
+        encoded=json.dumps(summary)
+        self.assertNotIn('PRIVATE_ROOT',encoded)
+        self.assertNotIn('root',encoded.lower())
+
+    def test_prevent_requires_nonempty_attempts_and_zero_allowed(self):
+        for attempts,blocked,allowed,expected in ((0,0,0,'insufficientEvidence'),(3,3,0,'passed'),(3,2,1,'failed')):
+            with self.subTest(attempts=attempts,blocked=blocked,allowed=allowed):
+                path=self.write('prevent-%d-%d-%d'%(attempts,blocked,allowed),make_report('com.baidu.netdisk','prevent',attempts,blocked,allowed))
+                result=phase.analyze_phase_reports([('prevent',path)],bundles=BUNDLES)
+                row=next(app for app in result['apps'] if app['bundle']=='com.baidu.netdisk')
+                self.assertEqual(row['stages']['prevent']['outcome'],expected)
+
     def test_three_stage_writer_signals_and_disabled_not_triggered(self):
         paths=[self.write('p',make_report('com.baidu.netdisk','prevent',30,29,1)),self.write('c',make_report('com.baidu.netdisk','clean',31,0,31)),self.write('d',make_report('com.baidu.netdisk','clean',0,0,0,False,'notRevalidated','appDisabled'))]
         result=phase.analyze_phase_reports([('prevent',paths[0]),('clean',paths[1]),('disabled',paths[2])],bundles=BUNDLES)
@@ -285,7 +333,7 @@ class PhaseTests(unittest.TestCase):
                 self.assertEqual(row['writer']['status'],expected)
                 if enabled: self.assertEqual(row['writer']['nonempty'],dict(attempts=attempts,blocked=blocked,allowed=allowed))
                 self.assertEqual(row['outcome'],'insufficientEvidence')
-                self.assertEqual(row['writerOutcomes']['data'],'passed' if enabled else 'insufficientEvidence')
-                self.assertEqual(row['writerOutcomes']['extended'],'notTriggered' if enabled else 'insufficientEvidence')
+                self.assertEqual(row['writerOutcomes']['data'],('failed' if blocked or allowed else 'insufficientEvidence') if stage=='prevent' else ('passed' if enabled else 'insufficientEvidence'))
+                self.assertEqual(row['writerOutcomes']['extended'],'insufficientEvidence' if stage=='prevent' else 'notTriggered' if stage=='clean' else 'insufficientEvidence')
                 self.assertEqual(result['effectVerification'],'notPerformed')
 if __name__=='__main__':unittest.main()

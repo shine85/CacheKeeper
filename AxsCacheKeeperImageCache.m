@@ -535,6 +535,8 @@ static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned 
         restricted=binding.restricted;epoch=binding.writeEpoch;traceOwner=binding.traceWriteOwner;
     }
     __attribute__((objc_precise_lifetime)) id owner=nonempty && traceOwner ? binding.owner : nil;
+    BOOL ownerPresent=owner!=nil,validationEligible=mayBlock && restricted && engine && binding.disk==disk;
+    BOOL instanceCheckExecuted=NO;
     // A disk may outlive or be detached from its owner. Read only the admitted
     // in-memory disk getter; keep its receiver alive through the counting decision.
     BOOL sameDisk=NO;
@@ -551,7 +553,7 @@ static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned 
         BOOL valid=NO,blocked=NO,schedule=NO;
         if (mayBlock && restricted && binding.contract==AxsCacheKeeperImageContractFixedSerialLegacy && !AxsCacheKeeperImageExecutable().header)
             [engine requestDiscoveryRefresh];
-        else if (mayBlock && restricted && engine && binding.disk==disk) valid=AxsCacheKeeperImageInstanceUnchanged(binding);
+        else if (validationEligible) {instanceCheckExecuted=YES;valid=AxsCacheKeeperImageInstanceUnchanged(binding);}
         @synchronized(binding) {
             BOOL retryIdentity=valid && binding.restricted && !binding.invalidated && binding.writeEpoch!=checkedEpoch;
             checkedEpoch=binding.writeEpoch;
@@ -563,7 +565,9 @@ static BOOL AxsCacheKeeperImageWriteClassified(id disk,unsigned writer,unsigned 
             if (engine && binding.disk==disk && ledger) @synchronized(ledger) {
                 uint64_t number=(sameDisk || (owner && valid)) && sameEpoch && binding.traceWriteOwner && !binding.invalidated &&
                     (!mayBlock || !restricted || valid) ? binding.operationOwner : 0;
-                axs_cachekeeper_write_observe_classified(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number);
+                AxsCacheKeeperImageOwnerOutcome outcome=axs_cachekeeper_image_owner_outcome_classify(number!=0,ownerPresent,
+                    instanceCheckExecuted,valid,sameEpoch,binding.traceWriteOwner,binding.invalidated);
+                axs_cachekeeper_write_observe_owner_outcome(&ledger->observation,sameEpoch ? epoch : 0,writer,blocked,payload,number,outcome);
                 schedule=axs_cachekeeper_write_dirty(&ledger->publication);
             }
         }
@@ -1656,6 +1660,7 @@ static NSDictionary *AxsCacheKeeperImageInstalledRelation(NSDictionary *installa
         {NSMutableDictionary *record=[receipt mutableCopy];
             record[@"writeObservation"]=axs_cachekeeper_write_observation_record(snapshot);
             record[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&snapshot);
+            record[@"ownerAttribution"]=axs_cachekeeper_owner_attribution_record(&snapshot);
             receipt=record;}
         {NSMutableDictionary *record=[receipt mutableCopy];record[@"sdkMethodsRejectionObservation"]=self.firstSDKMethodsRejection ?: @{@"schemaVersion":@1,@"state":@"notRecorded"};receipt=record;}
         if (self.runtimeSourceObservation) {

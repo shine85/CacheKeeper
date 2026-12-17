@@ -103,13 +103,14 @@ static void axs_cachekeeper_coverage_owner_evidence(NSString *base) {
     NSDictionary *image=@{@"schemaVersion":@1,@"sdk":@"SDWebImage",@"state":@"disabled",@"reason":@"none",@"observed":@1,@"eligible":@0,@"restricted":@0,
         @"writesBlocked":@0,@"queued":@1,@"submitted":@1,@"apiCompleted":@0,@"apiFailed":@1,@"skipped":@0,@"pending":@0,@"bytesState":@"notMeasured",
         @"updated":[NSDate dateWithTimeIntervalSince1970:120],@"runtimeInfo":@{@"schemaVersion":@1,@"packageVersion":@"0.7.2-252.1",@"firstObserved":@100},
-        @"writeObservation":axs_cachekeeper_write_observation_record(observation),@"ownerWriteEvidence":axs_cachekeeper_owner_write_evidence_record(&observation)};
+        @"writeObservation":axs_cachekeeper_write_observation_record(observation),@"ownerWriteEvidence":axs_cachekeeper_owner_write_evidence_record(&observation),
+        @"ownerAttribution":axs_cachekeeper_owner_attribution_record(&observation)};
     axs_cachekeeper_standalone_require([image writeToFile:path atomically:YES],"save two owner epochs");
     NSDictionary *saved=axs_cachekeeper_diagnose_saved(folder,@[bundle]);
     NSDictionary *envelope=saved[@"apps"][0][@"image"],*data=envelope[@"data"];
     NSArray *policies=data[@"ownerEpochPolicies"];
     axs_cachekeeper_standalone_require([envelope[@"detailScope"] isEqual:@"technicalSummary"] &&
-        [data[@"ownerWriteEvidence"] isEqual:owners] && policies.count==2 &&
+        [data[@"ownerWriteEvidence"] isEqual:owners] && [data[@"ownerAttribution"] isEqual:axs_cachekeeper_owner_attribution_record(&observation)] && policies.count==2 &&
         [policies[0][@"epoch"] isEqual:@(first)] && [policies[0][@"mode"] isEqual:@"prevent"] && [policies[0][@"enabled"] isEqual:@YES] &&
         [policies[1][@"epoch"] isEqual:@(second)] && [policies[1][@"enabled"] isEqual:@NO] && [policies[1][@"installation"] isEqual:@4],
         "ordinary app retains owner evidence and policies for both epochs in one saved image");
@@ -126,7 +127,7 @@ static void axs_cachekeeper_coverage_owner_evidence(NSString *base) {
     axs_cachekeeper_standalone_require(axs_cachekeeper_diagnose_write_json(report,folder,&error),"write compact owner evidence report");
     NSData *bytes=[NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"report.json"]];
     NSDictionary *json=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil],*compact=json[@"savedAfter"][@"apps"][0][@"image"][@"data"];
-    axs_cachekeeper_standalone_require([compact[@"ownerWriteEvidence"] isEqual:owners] && [compact[@"ownerEpochPolicies"] isEqual:policies] &&
+    axs_cachekeeper_standalone_require([compact[@"ownerWriteEvidence"] isEqual:owners] && [compact[@"ownerAttribution"] isEqual:data[@"ownerAttribution"]] && [compact[@"ownerEpochPolicies"] isEqual:policies] &&
         [json[@"stateTimeline"][@"outputOmittedSamples"] isEqual:@1],"compact report keeps receipt evidence and marks unavailable live timeline");
 }
 #endif

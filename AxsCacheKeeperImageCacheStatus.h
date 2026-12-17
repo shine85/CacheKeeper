@@ -236,6 +236,10 @@ static inline NSDictionary *axs_cachekeeper_image_cache_raw_projection(id value)
         if (!axs_cachekeeper_owner_write_evidence_valid(value[@"ownerWriteEvidence"],writer)) return nil;
         keys=[keys arrayByAddingObject:@"ownerWriteEvidence"];
     }
+    if (value[@"ownerAttribution"]) {
+        if (!axs_cachekeeper_owner_attribution_valid(value[@"ownerAttribution"],writer)) return nil;
+        keys=[keys arrayByAddingObject:@"ownerAttribution"];
+    }
 #endif
     if (value[@"instanceAdmission"]) keys=[keys arrayByAddingObject:@"instanceAdmission"];
     if (value[@"apiFailed"]) {

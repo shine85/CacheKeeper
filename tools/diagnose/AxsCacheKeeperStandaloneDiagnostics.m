@@ -98,6 +98,7 @@ static void AxsCacheKeeperDiagnoseCopyImageEvidence(NSDictionary *data,NSMutable
         policies=rows;
     }
     summary[@"ownerWriteEvidence"]=data[@"ownerWriteEvidence"];
+    if (data[@"ownerAttribution"]) summary[@"ownerAttribution"]=data[@"ownerAttribution"];
     summary[@"ownerEpochPolicies"]=policies;
 }
 static void AxsCacheKeeperDiagnoseCopyRecentGurdOperations(NSDictionary *data,NSMutableDictionary *summary) {
