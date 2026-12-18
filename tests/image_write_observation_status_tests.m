@@ -97,20 +97,17 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     uint64_t second=axs_cachekeeper_write_epoch_begin(&observation,2,1,false,2);
     axs_cachekeeper_write_observe_owner_outcome(&observation,second,0,NO,2,12,attributed);
     NSDictionary *writer=axs_cachekeeper_write_observation_record(observation);
-    NSMutableDictionary *receipt=[baseReceipt mutableCopy];receipt[@"writeObservation"]=writer;
+    NSDictionary *evidence=axs_cachekeeper_owner_write_evidence_record(&observation);
+    NSDictionary *attribution=axs_cachekeeper_owner_attribution_record(&observation);
+    NSMutableDictionary *receipt=[baseReceipt mutableCopy];
+    receipt[@"writeObservation"]=writer;receipt[@"ownerWriteEvidence"]=evidence;receipt[@"ownerAttribution"]=attribution;
     for (NSNumber *schema in @[@1,@2,@3]) {
         receipt[@"writeObservation"]=[schema isEqual:@3] ? writer : ck_write_status_legacy(writer,schema.unsignedIntegerValue);
+        [receipt removeObjectForKey:@"ownerWriteEvidence"];[receipt removeObjectForKey:@"ownerAttribution"];
         NSDictionary *old=axs_cachekeeper_image_cache_projection(receipt);
         ck_write_status_require(old && !old[@"ownerWriteEvidence"],"older receipts omit owner evidence through export");
     }
-    NSDictionary *owner=@{@"owner":@12,@"dataBlocked":@1,@"dataForwarded":@0,@"extendedBlocked":@0,@"extendedForwarded":@1};
-    NSDictionary *resumed=@{@"owner":@12,@"dataBlocked":@0,@"dataForwarded":@1,@"extendedBlocked":@0,@"extendedForwarded":@0};
-    NSDictionary *one=@{@"epoch":@1,@"owners":@[owner],@"omitted":@NO};
-    NSDictionary *two=@{@"epoch":@2,@"owners":@[resumed],@"omitted":@NO};
-    NSDictionary *evidence=@{@"schemaVersion":@1,@"scope":@"singleImageCacheEngine",@"epochs":@[one,two]};
-    receipt[@"ownerWriteEvidence"]=evidence;
-    NSDictionary *attribution=axs_cachekeeper_owner_attribution_record(&observation);
-    receipt[@"ownerAttribution"]=attribution;
+    receipt[@"writeObservation"]=writer;receipt[@"ownerWriteEvidence"]=evidence;receipt[@"ownerAttribution"]=attribution;
     ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerAttribution"] isEqual:attribution],
         "versioned owner decision outcomes reconcile with every classified writer epoch");
     ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerWriteEvidence"] isEqual:evidence],
@@ -208,21 +205,48 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
         ck_write_status_require(!axs_cachekeeper_image_cache_projection(receipt),"unexpected private fields reject the entire export");
         [level removeObjectForKey:@"path"];
     }
-    AxsCacheKeeperWriteCounts *data=&observation.epochs[0].writers[0];
-    *data=(AxsCacheKeeperWriteCounts){.attempts=5,.blocked=5,.nonemptyAttempts=5,.nonemptyBlocked=5};
-    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
-    NSMutableArray *owners=[NSMutableArray new];row[@"owners"]=owners;row[@"omitted"]=@YES;
-    for (unsigned i=0;i<5;i++) {
-        NSMutableDictionary *slot=[entry mutableCopy];slot[@"owner"]=@(i+1);[owners addObject:slot];
+    AxsCacheKeeperWriteObservation bounded={0};
+    uint64_t boundedEpoch=axs_cachekeeper_write_epoch_begin(&bounded,1,1,true,2);
+    for (uint64_t ownerID=1;ownerID<=5;ownerID++)
+        axs_cachekeeper_write_observe_owner_outcome(&bounded,boundedEpoch,0,YES,2,ownerID,attributed);
+    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(bounded);
+    receipt[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&bounded);
+    receipt[@"ownerAttribution"]=axs_cachekeeper_owner_attribution_record(&bounded);
+    NSDictionary *boundedEvidence=axs_cachekeeper_image_cache_raw_projection(receipt);
+    ck_write_status_require(boundedEvidence!=nil,"production observation with five owners passes raw receipt validation");
+    if (boundedEvidence) {
+        NSDictionary *boundedOwnerEpoch=boundedEvidence[@"ownerWriteEvidence"][@"epochs"][0];
+        NSArray *boundedOwners=boundedOwnerEpoch[@"owners"];
+        ck_write_status_require(boundedOwners.count==AXS_CACHEKEEPER_WRITE_OWNER_CAP &&
+            [boundedOwnerEpoch[@"omitted"] boolValue],
+            "fifth owner is capped and omission is recorded by the production observation");
+        ck_write_status_require([boundedEvidence[@"ownerAttribution"][@"epochs"][0][@"outcomes"][@"attributed"] unsignedLongLongValue]==5,
+            "owner outcome totals retain all five decisions despite bounded detail");
     }
-    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"five distinct owner slots exceed the bound even with matching counts");
-    [owners removeLastObject];
-    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"four distinct owners fit a partial receipt");
-    *data=(AxsCacheKeeperWriteCounts){.attempts=AXS_CACHEKEEPER_WRITE_MAX,.allowed=AXS_CACHEKEEPER_WRITE_MAX,.overflow=true};
-    row[@"owners"]=@[other];row[@"omitted"]=@NO;
+    AxsCacheKeeperWriteObservation fourOwners={0};
+    uint64_t fourEpoch=axs_cachekeeper_write_epoch_begin(&fourOwners,1,1,true,2);
+    for (uint64_t ownerID=1;ownerID<=4;ownerID++)
+        axs_cachekeeper_write_observe_owner_outcome(&fourOwners,fourEpoch,0,YES,2,ownerID,attributed);
+    receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(fourOwners);
+    receipt[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&fourOwners);
+    receipt[@"ownerAttribution"]=axs_cachekeeper_owner_attribution_record(&fourOwners);
+    NSDictionary *fourEvidence=axs_cachekeeper_image_cache_raw_projection(receipt);
+    ck_write_status_require(fourEvidence && fourEvidence[@"ownerWriteEvidence"][@"epochs"][0][@"owners"].count==4 &&
+        ![fourEvidence[@"ownerWriteEvidence"][@"epochs"][0][@"omitted"] boolValue],
+        "four producer-observed owners form a complete receipt");
+    receipt[@"writeObservation"]=writer;receipt[@"ownerWriteEvidence"]=evidence;receipt[@"ownerAttribution"]=attribution;
+    AxsCacheKeeperWriteCounts *data=&observation.epochs[0].writers[0];
+    *data=(AxsCacheKeeperWriteCounts){.attempts=AXS_CACHEKEEPER_WRITE_MAX,.allowed=AXS_CACHEKEEPER_WRITE_MAX,
+        .nonemptyAttempts=AXS_CACHEKEEPER_WRITE_MAX,.nonemptyAllowed=AXS_CACHEKEEPER_WRITE_MAX,.overflow=true};
+    observation.epochs[0].ownerOutcomes.values[AxsCacheKeeperImageOwnerOutcomeAttributed]=AXS_CACHEKEEPER_WRITE_MAX;
+    observation.epochs[0].ownerOutcomes.total=AXS_CACHEKEEPER_WRITE_MAX;
+    observation.epochs[0].ownerOutcomes.overflow=true;
     receipt[@"writeObservation"]=axs_cachekeeper_write_observation_record(observation);
+    receipt[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observation);
+    receipt[@"ownerAttribution"]=axs_cachekeeper_owner_attribution_record(&observation);
     ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"epoch writer overflow prevents claiming complete owner evidence");
-    row[@"omitted"]=@YES;
+    observation.epochs[0].ownersOmitted=true;
+    receipt[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&observation);
     ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"overflow in one epoch allows a partial owner record only for that epoch");
 #if AXS_CACHEKEEPER_OWNER_WRITES
     AxsCacheKeeperWriteObservation terminal={0};

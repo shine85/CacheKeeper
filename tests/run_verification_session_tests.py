@@ -129,10 +129,9 @@ def observe_candidate(green, base, detach):
              runtimeInfo=runtime, installationCheck={'state': 'verified', 'errorCode': 0}, observed=1, eligible=1,
              restricted=1, writesBlocked=0, queued=0, submitted=0, apiCompleted=0, skipped=0, pending=0,
              updated=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).replace(tzinfo=None), bytesState='notMeasured')
-        zero=dict(attempts=0,allowed=0,blocked=0,nonemptyAttempts=0,nonemptyAllowed=0,nonemptyBlocked=0,emptyAttempts=0,emptyAllowed=0,emptyBlocked=0,overflow=False)
-        epoch=dict(epoch=1,configuration=1,installation=1,enabled=True,mode='prevent',identityState='verified',data=zero,extended=zero)
-        image_data['writeObservation']=dict(schemaVersion=3,scope='boundWriterDecisions',attemptBasis='dataAndKeyNonNil',allowedMeaning='originalCallForwarded',payloadBasis='lengthAtHookEntry',unclassifiedMeaning='totalMinusEmptyAndNonempty',diskPersistence='notMeasured',lastEpoch=1,droppedEpochs=0,truncated=False,overflow=False,epochs=[epoch],unattributed=dict(data=zero,extended=zero))
-        image_data['ownerWriteEvidence']=dict(schemaVersion=1,scope='singleImageCacheEngine',epochs=[dict(epoch=1,owners=[],omitted=False)])
+        producer_fixture = base / 'image-observation-fixture.plist'
+        subprocess.run([str(green), 'write-image-fixture', str(producer_fixture)], check=True, timeout=10)
+        image_data.update(plistlib.loads(producer_fixture.read_bytes()))
         save(status / (mi + '.imagecache.plist'), image_data)
         save(config, {mi: {'enabled': True, 'mode': 'prevent'},qq:{'enabled':False}})
         if not detach:

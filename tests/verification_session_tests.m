@@ -22,6 +22,20 @@ static NSString *axs_cachekeeper_session_directory(NSString *base,NSString *name
 static NSDictionary *axs_cachekeeper_session_read(NSString *path) {
     NSData *data=[NSData dataWithContentsOfFile:path];return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
 }
+static NSDictionary *axs_cachekeeper_session_image_observation_fixture(void) {
+    AxsCacheKeeperWriteObservation observation={0};
+    axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
+    return @{@"writeObservation":axs_cachekeeper_write_observation_record(observation),
+        @"ownerWriteEvidence":axs_cachekeeper_owner_write_evidence_record(&observation),
+        @"ownerAttribution":axs_cachekeeper_owner_attribution_record(&observation)};
+}
+static int axs_cachekeeper_session_write_image_fixture(NSString *path) {
+    NSDictionary *fixture=axs_cachekeeper_session_image_observation_fixture();NSError *error=nil;
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:fixture format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
+    axs_cachekeeper_session_require(data!=nil,"serialize producer-generated image observation fixture");
+    axs_cachekeeper_session_require([data writeToFile:path options:NSDataWritingAtomic error:&error],"write producer-generated image observation fixture");
+    return 0;
+}
 // This executable is also the protocol child. It exercises actual spawn/exit/files;
 // its declared evidence scope deliberately cannot be accepted as an iOS Hook test.
 static int axs_cachekeeper_session_child(int argc,char *argv[]) {
@@ -499,6 +513,7 @@ static void axs_cachekeeper_session_collection(NSString *base,BOOL failure) {
 }
 int main(int argc,char *argv[]) {@autoreleasepool {
     if(argc>1 && !strcmp(argv[1],"--phase"))return axs_cachekeeper_session_child(argc,argv);
+    if(argc==3 && !strcmp(argv[1],"write-image-fixture"))return axs_cachekeeper_session_write_image_fixture(@(argv[2]));
 #if !defined(AXS_CACHEKEEPER_SESSION_BASELINE) && !defined(AXS_CACHEKEEPER_TARGET_READINESS_BASELINE)
     if(argc==5 && !strcmp(argv[1],"preparing-disconnect"))
         return axs_cachekeeper_session_preparing_disconnect(@(argv[2]),atoi(argv[3]),atoi(argv[4]));
