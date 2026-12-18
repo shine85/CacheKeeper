@@ -99,6 +99,10 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     NSDictionary *writer=axs_cachekeeper_write_observation_record(observation);
     NSDictionary *evidence=axs_cachekeeper_owner_write_evidence_record(&observation);
     NSDictionary *attribution=axs_cachekeeper_owner_attribution_record(&observation);
+    NSArray *evidenceEpochs=evidence[@"epochs"];
+    NSDictionary *one=evidenceEpochs[0];
+    NSDictionary *two=evidenceEpochs[1];
+    NSDictionary *owner=one[@"owners"][0];
     NSMutableDictionary *receipt=[baseReceipt mutableCopy];
     receipt[@"writeObservation"]=writer;receipt[@"ownerWriteEvidence"]=evidence;receipt[@"ownerAttribution"]=attribution;
     for (NSNumber *schema in @[@1,@2,@3]) {
@@ -231,9 +235,14 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     receipt[@"ownerWriteEvidence"]=axs_cachekeeper_owner_write_evidence_record(&fourOwners);
     receipt[@"ownerAttribution"]=axs_cachekeeper_owner_attribution_record(&fourOwners);
     NSDictionary *fourEvidence=axs_cachekeeper_image_cache_raw_projection(receipt);
-    ck_write_status_require(fourEvidence && fourEvidence[@"ownerWriteEvidence"][@"epochs"][0][@"owners"].count==4 &&
-        ![fourEvidence[@"ownerWriteEvidence"][@"epochs"][0][@"omitted"] boolValue],
-        "four producer-observed owners form a complete receipt");
+    ck_write_status_require(fourEvidence!=nil,"four producer-observed owners pass raw receipt validation");
+    if (fourEvidence) {
+        NSDictionary *fourOwnerEpoch=fourEvidence[@"ownerWriteEvidence"][@"epochs"][0];
+        NSArray *fourOwnerRows=fourOwnerEpoch[@"owners"];
+        ck_write_status_require(fourOwnerRows.count==AXS_CACHEKEEPER_WRITE_OWNER_CAP &&
+            ![fourOwnerEpoch[@"omitted"] boolValue],
+            "four producer-observed owners form a complete receipt");
+    }
     receipt[@"writeObservation"]=writer;receipt[@"ownerWriteEvidence"]=evidence;receipt[@"ownerAttribution"]=attribution;
     AxsCacheKeeperWriteCounts *data=&observation.epochs[0].writers[0];
     *data=(AxsCacheKeeperWriteCounts){.attempts=AXS_CACHEKEEPER_WRITE_MAX,.allowed=AXS_CACHEKEEPER_WRITE_MAX,
