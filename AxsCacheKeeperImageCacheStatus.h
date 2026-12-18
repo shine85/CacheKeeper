@@ -232,6 +232,7 @@ static inline NSDictionary *axs_cachekeeper_image_cache_raw_projection(id value)
         keys=[keys arrayByAddingObject:@"writeObservation"];
     }
 #if AXS_CACHEKEEPER_OWNER_WRITES
+    if ((value[@"ownerWriteEvidence"]!=nil)!=(value[@"ownerAttribution"]!=nil)) return nil;
     if (value[@"ownerWriteEvidence"]) {
         if (!axs_cachekeeper_owner_write_evidence_valid(value[@"ownerWriteEvidence"],writer)) return nil;
         keys=[keys arrayByAddingObject:@"ownerWriteEvidence"];

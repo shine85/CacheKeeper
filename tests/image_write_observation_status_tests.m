@@ -128,6 +128,9 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     receipt[@"writeObservation"]=writer;
     NSMutableDictionary *badAttribution=[attribution mutableCopy];[receipt removeObjectForKey:@"ownerAttribution"];
     ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"owner evidence rejects missing attribution diagnostics");
+    receipt[@"ownerAttribution"]=attribution;[receipt removeObjectForKey:@"ownerWriteEvidence"];
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"attribution rejects missing owner evidence");
+    receipt[@"ownerWriteEvidence"]=evidence;
     receipt[@"ownerAttribution"]=badAttribution;
     NSMutableArray *badEpochs=[attribution[@"epochs"] mutableCopy];NSMutableDictionary *badOutcome=[badEpochs[0] mutableCopy];
     badOutcome[@"outcomes"]=@{@"attributed":@0};badEpochs[0]=badOutcome;badAttribution[@"epochs"]=badEpochs;
