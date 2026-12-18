@@ -138,7 +138,7 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     badEpochs=[attribution[@"epochs"] mutableCopy];badOutcome=[badEpochs[0] mutableCopy];
     badOutcome[@"outcomes"]=[attribution[@"epochs"][0][@"outcomes"] mutableCopy];badOutcome[@"outcomes"][@"unclassified"]=@1;
     badEpochs[0]=badOutcome;badAttribution=[attribution mutableCopy];badAttribution[@"epochs"]=badEpochs;receipt[@"ownerAttribution"]=badAttribution;
-    ck_write_status_require(axs_cachekeeper_image_cache_raw_projection(receipt)!=nil,"an explicit unclassified bucket may coexist with other classifications");
+    ck_write_status_require(!axs_cachekeeper_image_cache_raw_projection(receipt),"an explicit unclassified bucket cannot coexist with other classifications");
     receipt[@"ownerAttribution"]=attribution;
     NSMutableDictionary *badCounter=[attribution mutableCopy];
     NSMutableArray *counterEpochs=[attribution[@"epochs"] mutableCopy];NSMutableDictionary *counterRow=[counterEpochs[0] mutableCopy];

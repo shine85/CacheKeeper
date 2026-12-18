@@ -276,6 +276,7 @@ static void axs_cachekeeper_session_target_readiness(NSString *base,BOOL current
     AxsCacheKeeperWriteObservation observation={0};axs_cachekeeper_write_epoch_begin(&observation,1,1,true,2);
     NSDictionary *image=@{@"runtimeInfo":runtime,@"updated":@120,@"sdk":@"SDWebImage",@"eligible":@1,
         @"restricted":@1,@"writeObservation":axs_cachekeeper_write_observation_record(observation),
+        @"ownerAttribution":axs_cachekeeper_owner_attribution_record(&observation),
         @"ownerWriteEvidence":axs_cachekeeper_owner_write_evidence_record(&observation),
         @"state":@"ready",@"reason":@"none",@"installationCheck":@{@"state":@"verified",@"errorCode":@0}};
     NSDictionary *process=@{@"candidateBundles":@[mi],@"association":@"executableName",@"pid":@5,@"startedSeconds":@100,@"startedMicroseconds":@0};
