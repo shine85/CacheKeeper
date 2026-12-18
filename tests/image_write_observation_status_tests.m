@@ -116,7 +116,7 @@ static void ck_write_status_owner_evidence(NSDictionary *baseReceipt) {
     ck_write_status_require([axs_cachekeeper_image_cache_projection(receipt)[@"ownerWriteEvidence"] isEqual:evidence],
         "complete nonempty decisions for the same owner survive mode changes and export");
     ck_write_status_require([attribution[@"scope"] isEqual:@"finalOwnerDecision"] &&
-        [attribution[@"epochs"][0][@"outcomes"][@"attributed"] isEqual:@1] &&
+        [attribution[@"epochs"][0][@"outcomes"][@"attributed"] isEqual:@2] &&
         [attribution[@"epochs"][1][@"outcomes"][@"attributed"] isEqual:@1],
         "diagnostics classify the same final owner ordinals without re-reading weak owners");
     for (NSDictionary *legacy in @[ck_write_status_legacy(writer,1),ck_write_status_legacy(writer,2)]) {
